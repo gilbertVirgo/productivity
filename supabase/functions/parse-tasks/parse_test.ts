@@ -19,18 +19,24 @@ const ok: Caller = async () => ({
   ],
 });
 
-Deno.test("clean keeps good tasks, drops empty titles, nulls unknown project and bad estimate", () => {
+Deno.test("clean keeps good tasks, drops empty titles, nulls unknown project and bad estimate, keeps new-project suggestions only without a project", () => {
   const raw = { tasks: [
     { title: "A", project_id: P[0].id, estimate_min: 30, estimate_guessed: true },
     { title: "", project_id: null, estimate_min: null, estimate_guessed: false },
     { title: "B", project_id: "nope", estimate_min: 2000, estimate_guessed: true },
     { title: "C", project_id: null, estimate_min: 12.5, estimate_guessed: false },
+    { title: "D", project_id: null, new_project: "  Acme Rebrand ", estimate_min: null, estimate_guessed: false },
+    { title: "E", project_id: P[0].id, new_project: "Ignored", estimate_min: null, estimate_guessed: false },
+    { title: "F", project_id: null, new_project: "   ", estimate_min: null, estimate_guessed: false },
     "junk",
   ] };
   assertEquals(clean(raw, P), [
-    { title: "A", project_id: P[0].id, estimate_min: 30, estimate_guessed: true },
-    { title: "B", project_id: null, estimate_min: null, estimate_guessed: false },
-    { title: "C", project_id: null, estimate_min: null, estimate_guessed: false },
+    { title: "A", project_id: P[0].id, new_project: null, estimate_min: 30, estimate_guessed: true },
+    { title: "B", project_id: null, new_project: null, estimate_min: null, estimate_guessed: false },
+    { title: "C", project_id: null, new_project: null, estimate_min: null, estimate_guessed: false },
+    { title: "D", project_id: null, new_project: "Acme Rebrand", estimate_min: null, estimate_guessed: false },
+    { title: "E", project_id: P[0].id, new_project: null, estimate_min: null, estimate_guessed: false },
+    { title: "F", project_id: null, new_project: null, estimate_min: null, estimate_guessed: false },
   ]);
 });
 
@@ -44,8 +50,8 @@ Deno.test("200 with cleaned tasks", async () => {
   const r = await handle(req({ transcript: "send invoice, call bank", projects: P }), ok);
   assertEquals(r.status, 200);
   assertEquals(await r.json(), { tasks: [
-    { title: "Send invoice", project_id: P[0].id, estimate_min: 15, estimate_guessed: false },
-    { title: "Call bank", project_id: null, estimate_min: null, estimate_guessed: false },
+    { title: "Send invoice", project_id: P[0].id, new_project: null, estimate_min: 15, estimate_guessed: false },
+    { title: "Call bank", project_id: null, new_project: null, estimate_min: null, estimate_guessed: false },
   ] });
 });
 

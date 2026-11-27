@@ -10,13 +10,16 @@ public struct NotSignedIn: LocalizedError {
 public struct ParsedTask: Codable, Equatable, Sendable {
     public var title: String
     public var projectID: UUID?
+    /// Suggested name for a project the speaker named that doesn't exist yet.
+    public var newProject: String?
     public var estimateMin: Int?
     public var estimateGuessed: Bool
-    public init(title: String, projectID: UUID?, estimateMin: Int?, estimateGuessed: Bool) {
-        self.title = title; self.projectID = projectID; self.estimateMin = estimateMin; self.estimateGuessed = estimateGuessed
+    public init(title: String, projectID: UUID?, newProject: String? = nil, estimateMin: Int?, estimateGuessed: Bool) {
+        self.title = title; self.projectID = projectID; self.newProject = newProject
+        self.estimateMin = estimateMin; self.estimateGuessed = estimateGuessed
     }
     enum CodingKeys: String, CodingKey {
-        case title, projectID = "project_id", estimateMin = "estimate_min", estimateGuessed = "estimate_guessed"
+        case title, projectID = "project_id", newProject = "new_project", estimateMin = "estimate_min", estimateGuessed = "estimate_guessed"
     }
 }
 
@@ -25,11 +28,13 @@ public struct DraftTask: Identifiable, Equatable, Sendable {
     public var id: UUID
     public var title: String
     public var projectID: UUID?
+    /// Name of a project to create on save. Used only while `projectID` is nil.
+    public var newProject: String?
     public var estimateMin: Int?
     public var estimateGuessed: Bool
     public var checked: Bool
-    public init(title: String, projectID: UUID?, estimateMin: Int?, estimateGuessed: Bool, checked: Bool = true) {
-        id = UUID(); self.title = title; self.projectID = projectID
+    public init(title: String, projectID: UUID?, newProject: String? = nil, estimateMin: Int?, estimateGuessed: Bool, checked: Bool = true) {
+        id = UUID(); self.title = title; self.projectID = projectID; self.newProject = newProject
         self.estimateMin = estimateMin; self.estimateGuessed = estimateGuessed; self.checked = checked
     }
 }
@@ -46,14 +51,22 @@ public enum VoiceTasks {
         return .success(t)
     }
 
-    /// Projects the phone or Mac doesn't know become "Choose project".
+    /// Projects the phone or Mac doesn't know become "Choose project", or the suggested new project.
     public static func drafts(_ parsed: [ParsedTask], projectIDs: Set<UUID>) -> [DraftTask] {
         parsed.compactMap { p in
             let title = p.title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !title.isEmpty else { return nil }
-            return DraftTask(title: title, projectID: p.projectID.flatMap { projectIDs.contains($0) ? $0 : nil },
+            let pid = p.projectID.flatMap { projectIDs.contains($0) ? $0 : nil }
+            let np = p.newProject?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return DraftTask(title: title, projectID: pid, newProject: pid == nil && np?.isEmpty == false ? np : nil,
                              estimateMin: p.estimateMin, estimateGuessed: p.estimateMin != nil && p.estimateGuessed)
         }
+    }
+
+    /// The new project a row will create on save, or nil.
+    public static func newProjectName(_ d: DraftTask) -> String? {
+        guard d.projectID == nil, let n = d.newProject?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty else { return nil }
+        return n
     }
 
     /// Network/AI failure: the transcript becomes one editable task.
@@ -67,7 +80,7 @@ public enum VoiceTasks {
     public static func canSave(_ drafts: [DraftTask]) -> Bool {
         let checked = drafts.filter(\.checked)
         return !checked.isEmpty && checked.allSatisfy {
-            $0.projectID != nil && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ($0.projectID != nil || newProjectName($0) != nil) && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 }

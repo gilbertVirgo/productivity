@@ -58,9 +58,25 @@ final class DictateModel {
     }
 
     func save(in ctx: ModelContext) throws -> Int {
+        createNewProjects(in: ctx)
         let n = try VoiceSave.save(rows, projects: projects, in: ctx)
         startOver()
         return n
+    }
+
+    /// Turns each checked row's new-project name into a project (reusing one with the same name) before saving.
+    private func createNewProjects(in ctx: ModelContext) {
+        for i in rows.indices where rows[i].checked {
+            guard let name = VoiceTasks.newProjectName(rows[i]) else { continue }
+            if let p = projects.first(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) {
+                rows[i].projectID = p.id
+            } else {
+                let p = Project.makeNew(in: ctx)
+                p.name = name
+                projects.append(p)
+                rows[i].projectID = p.id
+            }
+        }
     }
 
     func heard(_ text: String) {

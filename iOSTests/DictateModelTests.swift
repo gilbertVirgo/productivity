@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftData
 import Core
 import StintData
 @testable import Stint
@@ -100,5 +101,20 @@ import StintData
         #expect(!model.edited)
         model.rows[0].title = "Changed"
         #expect(model.edited)
+    }
+
+    @Test func saveCreatesSuggestedProjectsOnceAndReusesSameName() throws {
+        let c = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        PhoneSyncTests.containers.append(c)
+        let ctx = c.mainContext
+        let old = Project(name: "Northwind"); ctx.insert(old)
+        model.projects = [old]
+        model.rows = [DraftTask(title: "Logo", projectID: nil, newProject: "Acme", estimateMin: nil, estimateGuessed: false),
+                      DraftTask(title: "Invoice", projectID: nil, newProject: "acme", estimateMin: nil, estimateGuessed: false),
+                      DraftTask(title: "Call", projectID: nil, newProject: "northwind", estimateMin: nil, estimateGuessed: false)]
+        #expect(try model.save(in: ctx) == 3)
+        let all = try ctx.fetch(FetchDescriptor<Project>(sortBy: [SortDescriptor(\.name)]))
+        #expect(all.map(\.name) == ["Acme", "Northwind"])
+        #expect(all[0].tasks.count == 2 && all[1].tasks.count == 1)
     }
 }

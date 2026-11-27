@@ -72,6 +72,9 @@ struct DictateView: View {
                     let c = Color(hex: p.colorHex)
                     Text(p.name).font(.caption).padding(.horizontal, 8).padding(.vertical, 2)
                         .background(c.opacity(0.15), in: Capsule()).foregroundStyle(c)
+                } else if let n = VoiceTasks.newProjectName(d) {
+                    Label("New: \(n)", systemImage: "plus").font(.caption).padding(.horizontal, 8).padding(.vertical, 2)
+                        .background(Theme.accent.opacity(0.15), in: Capsule()).foregroundStyle(Theme.accent)
                 } else {
                     Text("Choose project").font(.caption).foregroundStyle(Theme.warn)
                 }
@@ -93,11 +96,16 @@ struct DictateView: View {
             .accessibilityLabel(d.wrappedValue.checked ? "Included" : "Left out")
             VStack(alignment: .leading, spacing: 6) {
                 TextField("Task", text: d.title)
-                Picker("Project", selection: d.projectID) {
-                    Text("Choose project").tag(UUID?.none)
-                    ForEach(projects) { Text($0.name).tag(Optional($0.id)) }
+                Picker("Project", selection: choice(d)) {
+                    Text("Choose project").tag(ProjectChoice.none)
+                    ForEach(projects) { Text($0.name).tag(ProjectChoice.existing($0.id)) }
+                    Text("New project…").tag(ProjectChoice.new)
                 }
-                .foregroundStyle(d.wrappedValue.projectID == nil && d.wrappedValue.checked ? Theme.warn : .primary)
+                .foregroundStyle(!hasProject(d.wrappedValue) && d.wrappedValue.checked ? Theme.warn : .primary)
+                if d.wrappedValue.projectID == nil, d.wrappedValue.newProject != nil {
+                    TextField("New project name", text: Binding(get: { d.wrappedValue.newProject ?? "" }, set: { d.wrappedValue.newProject = $0 }))
+                        .textFieldStyle(.roundedBorder)
+                }
                 HStack {
                     TextField("Minutes", value: Binding(
                         get: { d.wrappedValue.estimateMin },
@@ -112,6 +120,26 @@ struct DictateView: View {
         }
     }
 
+    private enum ProjectChoice: Hashable { case none, existing(UUID), new }
+
+    private func hasProject(_ d: DraftTask) -> Bool { d.projectID != nil || VoiceTasks.newProjectName(d) != nil }
+
+    /// Existing project wins; otherwise a non-nil `newProject` means "create this one on save".
+    private func choice(_ d: Binding<DraftTask>) -> Binding<ProjectChoice> {
+        Binding(
+            get: {
+                if let id = d.wrappedValue.projectID { return .existing(id) }
+                return d.wrappedValue.newProject == nil ? .none : .new
+            },
+            set: {
+                switch $0 {
+                case .none: d.wrappedValue.projectID = nil; d.wrappedValue.newProject = nil
+                case let .existing(id): d.wrappedValue.projectID = id // keeps the typed name in case they switch back
+                case .new: d.wrappedValue.projectID = nil; d.wrappedValue.newProject = d.wrappedValue.newProject ?? ""
+                }
+            })
+    }
+
     // MARK: notes, caption, typing
 
     @ViewBuilder private var notes: some View {
@@ -119,9 +147,6 @@ struct DictateView: View {
             if let message = model.message { Text(message).foregroundStyle(Theme.warn) }
             if case let .unavailable(why) = model.speech.mode { Text(why).foregroundStyle(Theme.warn) }
             if model.edited { Text("Recording again will re-sort your tasks.").foregroundStyle(.secondary) }
-            if model.phase == .review && projects.isEmpty {
-                Text("Add a project first, then add these tasks.").foregroundStyle(Theme.warn)
-            }
         }
         .font(.footnote)
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -49,4 +49,15 @@ import Foundation
         d[0].checked = false
         #expect(!VoiceTasks.canSave(d))              // nothing checked
     }
+
+    @Test func newProjectSuggestionOnlyWithoutKnownProjectAndCountsForSave() throws {
+        let json = #"{"title":"Draft logo","project_id":null,"new_project":" Acme ","estimate_min":null,"estimate_guessed":false}"#
+        let p = try JSONDecoder().decode(ParsedTask.self, from: Data(json.utf8))
+        var d = VoiceTasks.drafts([p, ParsedTask(title: "B", projectID: a, newProject: "Ignored", estimateMin: nil, estimateGuessed: false)],
+                                  projectIDs: [a])
+        #expect(d.map(\.newProject) == ["Acme", nil])
+        #expect(VoiceTasks.canSave(d))
+        d[0].newProject = "  "
+        #expect(!VoiceTasks.canSave(d))
+    }
 }

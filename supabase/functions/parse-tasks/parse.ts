@@ -1,13 +1,20 @@
 import { role } from "../_shared/auth.ts";
 export const MAX_TRANSCRIPT = 4000; // Unicode scalars; the apps count the same way
 export type Project = { id: string; name: string };
-export type ParsedTask = { title: string; project_id: string | null; estimate_min: number | null; estimate_guessed: boolean };
+export type ParsedTask = {
+  title: string;
+  project_id: string | null;
+  /** Suggested name for a project the speaker named that isn't in the list. Only when project_id is null. */
+  new_project: string | null;
+  estimate_min: number | null;
+  estimate_guessed: boolean;
+};
 export type Caller = (transcript: string, projects: Project[]) => Promise<unknown>;
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
-/** Keeps well-formed tasks: non-empty title, known project or null, whole-minute estimate 1–1440 or null. */
+/** Keeps well-formed tasks: non-empty title, known project or null (else a suggested new project name or null), whole-minute estimate 1–1440 or null. */
 export function clean(raw: unknown, projects: Project[]): ParsedTask[] {
   const items = (raw as { tasks?: unknown } | null)?.tasks;
   if (!Array.isArray(items)) throw new Error("response has no tasks array");
@@ -18,9 +25,10 @@ export function clean(raw: unknown, projects: Project[]): ParsedTask[] {
     const title = typeof o.title === "string" ? o.title.trim().slice(0, 200) : "";
     if (!title) return [];
     const pid = typeof o.project_id === "string" && known.has(o.project_id) ? o.project_id : null;
+    const np = pid === null && typeof o.new_project === "string" ? o.new_project.trim().slice(0, 60) : "";
     const m = o.estimate_min;
     const est = typeof m === "number" && Number.isInteger(m) && m >= 1 && m <= 1440 ? m : null;
-    return [{ title, project_id: pid, estimate_min: est, estimate_guessed: est !== null && o.estimate_guessed === true }];
+    return [{ title, project_id: pid, new_project: np || null, estimate_min: est, estimate_guessed: est !== null && o.estimate_guessed === true }];
   });
 }
 
