@@ -22,6 +22,9 @@ final class PhoneSync {
     /// "Waiting for your Mac…" while a command is pending; afterwards the rejection or "Mac not reachable".
     var commandStatus: String?
     var waiting = false
+    /// A Stop or switch is in flight: what to show meanwhile (`.some(nil)` = stopped). Refreshes
+    /// hold off until it settles, so widgets and the Live Activity only ever see what the server confirmed.
+    private var optimistic: RunningSession??
     let configured: Bool
     let cal = PeriodCalendar(timeZone: .current)
     @ObservationIgnored let live = LiveActivities()
@@ -222,6 +225,7 @@ final class PhoneSync {
                 let rows = try await engine.sessionTotals(since: cal.weekInterval(containing: .now).start)
                 let run = try await engine.runningSession()
                 guard gen == generation else { return }
+                guard optimistic == nil else { return } // `send` refreshes when it settles
                 apply(week: rows, running: run, now: .now)
                 lastSync = .now; lastError = nil
                 publish()
@@ -273,12 +277,29 @@ final class PhoneSync {
         guard let engine, let userID else { return }
         guard !waiting else { commandStatus = "Still waiting on your last request…"; return }
         waiting = true; defer { waiting = false }
-        commandStatus = "Waiting for your Mac…"
+        // Optimistic Stop/switch: the round trip takes ~1.5 s; a rejection puts the old state back (and DeskView shakes).
+        let before = running, gen = generation
+        commandStatus = nil
+        switch cmd {
+        case .stop: optimistic = .some(nil)
+        case let .switchTo(pid): optimistic = RunningSession(id: UUID(), projectID: pid, firstTaskID: nil,
+                                                              startedAt: .now, lastSeen: .now, events: [])
+        default: commandStatus = "Waiting for your Mac…"
+        }
+        if let o = optimistic { running = o }
+        var accepted = false
+        defer {
+            if optimistic != nil {
+                optimistic = nil
+                if !accepted, gen == generation { running = before; syncSoon() }
+            }
+        }
         do {
             let id = try await engine.sendCommand(cmd, userID: userID)
             // awaitCommandOutcome ignores cancellation: a cancelled sleep returns at once, so make the poll throw
             // (it counts as pending, no network) and discard the outcome below.
-            let outcome = await awaitCommandOutcome(attempts: 10, sleep: { try? await Task.sleep(for: .seconds(1)) },
+            // 0.3 s polls (≈10 s total, the Mac's acceptance cutoff): the Mac usually acts within a few hundred ms.
+            let outcome = await awaitCommandOutcome(attempts: 33, sleep: { try? await Task.sleep(for: .milliseconds(300)) },
                                                     poll: { try Task.checkCancellation(); return try await engine.command(id) })
             guard !Task.isCancelled else {
                 // §6.3: an abandoned command must not run later. Unstructured so the delete isn't cancelled too.
@@ -286,7 +307,15 @@ final class PhoneSync {
                 commandStatus = nil; return
             }
             switch outcome {
-            case .accepted: commandStatus = nil; syncSoon()
+            case .accepted:
+                accepted = true
+                commandStatus = nil
+                // Show the new state now; the full refresh (~15 serial requests) follows.
+                do {
+                    let run = try await engine.runningSession()
+                    if gen == generation { running = run }
+                } catch {} // a failed fetch leaves it to the refresh
+                syncSoon()
             case .rejected(let reason): commandStatus = reason
             case .unreachable: commandStatus = "Mac not reachable"
             }

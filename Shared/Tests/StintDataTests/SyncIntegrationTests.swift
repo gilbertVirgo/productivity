@@ -176,6 +176,32 @@ struct SyncIntegrationTests {
         try await client.auth.signOut()
     }
 
+    /// A Mac reset leaves the old install's open session on the server; only rows with no local record get closed.
+    @Test func closeStrayOpenSessionsKeepsOwnedOnes() async throws {
+        let (client, uid) = try await signedInClient()
+        let old = try ctx(), mac = try ctx()
+        let now = Date.now
+        let p = Project(name: "Northwind", now: now.addingTimeInterval(-7200)); old.insert(p)
+        let none = try JSONEncoder().encode([AllowEntry]())
+        let stray = SessionRecord(projectID: p.id, firstTaskID: nil, plannedMin: 25, startedAt: now.addingTimeInterval(-3600), allowData: none)
+        old.insert(stray); try old.save()
+        try await SyncEngine(client: client, context: old, defaults: defaults()).push(userID: uid)
+
+        let engine = SyncEngine(client: client, context: mac, defaults: defaults())
+        try await engine.pull()
+        let owned = SessionRecord(projectID: p.id, firstTaskID: nil, plannedMin: 25, startedAt: now.addingTimeInterval(-60), allowData: none)
+        mac.insert(owned); try mac.save()
+        try await engine.push(userID: uid)
+
+        #expect(try await engine.closeStrayOpenSessions() == 1)
+        #expect(try await engine.closeStrayOpenSessions() == 0)
+        let run = try #require(try await engine.runningSession())
+        #expect(run.id == owned.id)
+        let closed = try await engine.sessionTotals(since: now.addingTimeInterval(-7200)).first { $0.sessionID == stray.id }
+        #expect(closed?.endedAt != nil)
+        try await client.auth.signOut()
+    }
+
     @Test func shareLinkLifecycleAndPage() async throws {
         let (client, _) = try await signedInClient()
         let engine = SyncEngine(client: client, context: try ctx(), defaults: defaults())

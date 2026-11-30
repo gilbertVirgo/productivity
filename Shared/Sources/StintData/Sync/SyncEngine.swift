@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import Supabase
+import Core
 import os
 
 /// Push local dirty rows / pull remote changes / subscribe to realtime. Conflict rule: last-write-wins on `updated_at`
@@ -258,5 +259,21 @@ public final class SyncEngine {
         let events: [SessionEventRow] = try await client.from("session_event").select().eq("session_id", value: s.id)
             .order("at", ascending: true).execute().value
         return RunningSession(row: s, events: events)
+    }
+
+    /// Mac side: ends server sessions left open that this Mac has no local record of (another install's, or one
+    /// orphaned by a local reset). Nothing else would ever close them, and the phone shows the newest as running.
+    /// Ends each at its last checkpoint. Returns how many were closed.
+    @discardableResult
+    public func closeStrayOpenSessions() async throws -> Int {
+        let open: [SessionRow] = try await client.from("session").select().is("ended_at", value: nil).execute().value
+        let local = Set(try context.fetch(FetchDescriptor<SessionRecord>()).map(\.id))
+        let strays = open.filter { !local.contains($0.id) }
+        for s in strays {
+            try await client.from("session")
+                .update(["ended_at": Self.iso(s.updatedAt), "end_kind": StretchEnd.stopped.rawValue, "updated_at": Self.iso(.now)])
+                .eq("id", value: s.id).execute()
+        }
+        return strays.count
     }
 }

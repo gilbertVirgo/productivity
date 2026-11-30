@@ -48,8 +48,11 @@ final class SyncCoordinator {
     // MARK: auth
 
     private func resume() async {
-        guard let client, let s = try? await client.auth.session else { return }
-        await signedIn(s.user)
+        // `session` throws when the stored token expired and the refresh fails (offline at login); the stored session
+        // still says who is signed in, and the client's auto-refresh retries. Bailing here left sync dead until relaunch.
+        guard let client, let user = (try? await client.auth.session)?.user ?? client.auth.currentSession?.user
+        else { Self.log.notice("resume: no stored session"); return }
+        await signedIn(user)
     }
 
     func sendCode(email: String) async {
@@ -220,6 +223,11 @@ final class SyncCoordinator {
                     }
                     let cmd = SessionCommand.parse(row)
                     var done = cmd.map { Self.perform($0, on: app) } ?? false
+                    if !done, cmd == .stop, !app.isTracking {
+                        // The phone sees a running session this Mac doesn't own (orphaned on the server): stopping it means closing it there.
+                        let n = try await engine.closeStrayOpenSessions()
+                        if n > 0 { Self.log.notice("stop closed \(n) stray open session(s)"); done = true }
+                    }
                     if !done, let cmd, case .switchTo = cmd {
                         // The project may have been created on the phone moments ago: pull once and retry.
                         await syncNow()
@@ -229,6 +237,12 @@ final class SyncCoordinator {
                         done = Self.perform(cmd, on: app)
                     }
                     if done {
+                        // Push first: the phone reads the session feed as soon as it sees the ack, so the ack must
+                        // mean "the server shows it". A failed push still acks; the next sync catches up.
+                        if let userID {
+                            do { try await engine.push(userID: userID) }
+                            catch { Self.log.error("push before ack: \(error.localizedDescription, privacy: .public)") }
+                        }
                         try await engine.deleteCommand(row.id) // deleting is the acknowledgement
                     } else {
                         if cmd == nil { Self.log.error("unparseable command \(row.kind, privacy: .public)") }
