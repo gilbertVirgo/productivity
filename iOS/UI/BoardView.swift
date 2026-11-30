@@ -15,10 +15,14 @@ struct BoardView: View {
     @State private var editing: TaskItem?
     @State private var editTitle = ""
     @State private var created: Project?
+    @State private var day = Date.now
 
     var body: some View {
-        // Re-read each minute so completed cards drop off at midnight.
-        TimelineView(.everyMinute) { tl in content(sync.board(tasks, now: tl.date)) }
+        // Redraw at midnight so completed cards drop off. Not a TimelineView around the whole screen: with NowBar's
+        // 1s TimelineView inside it, every tick stalled the main thread ~0.75s and scrolling froze under the finger.
+        let _ = day
+        content(sync.board(tasks))
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in day = .now }
     }
 
     private func content(_ board: Board) -> some View {
