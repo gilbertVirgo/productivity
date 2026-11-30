@@ -2,11 +2,6 @@ import AppKit
 import SwiftUI
 import Core
 
-func offTaskLine(elapsedSec: Int) -> String {
-    let s = max(0, elapsedSec)
-    return "Off task so far \(remainingText(s)) · −\(s / 60 * -PointRules.perOfftaskMinute) pts"
-}
-
 func appName(_ bundleID: String) -> String {
     if let n = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.localizedName { return n }
     if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
@@ -27,7 +22,7 @@ final class NudgePanelController {
 
     func show(_ app: AppState) {
         guard panel == nil else { return }
-        let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 340, height: 10),
+        let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 10),
                         styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
                         backing: .buffered, defer: false)
         p.level = .floating; p.isFloatingPanel = true; p.hidesOnDeactivate = false
@@ -54,57 +49,36 @@ struct NudgeView: View {
     @Environment(AppState.self) private var app
 
     var body: some View {
-        if let n = app.nudge {
-            let name = n.host ?? appName(n.bundleID)
-            VStack(alignment: .leading, spacing: 10) {
-                Text("\(name) isn't on \(app.project?.name ?? "this project")'s list").font(.headline)
-                Text("Off-task time doesn't count toward your goal and costs \(-PointRules.perOfftaskMinute) points a minute.")
-                    .font(.callout).foregroundStyle(.secondary)
-                Text(offTaskLine(elapsedSec: Int(app.now.timeIntervalSince(n.startedAt))))
-                    .font(.callout.monospacedDigit()).foregroundStyle(Theme.warn)
-                HStack {
-                    Button("Back to \(app.tracker.engine?.lastOnTaskBundleID.map(appName) ?? "work")") { app.backToTask() }
-                        .buttonStyle(.borderedProminent)
-                    Button("It's work: allow for \(app.project?.menuTitle ?? "this project")") { app.allowCurrent() }
-                }
-            }
-            .padding(16).frame(width: 340, alignment: .leading)
-        }
+        if app.nudge != nil { OffTaskDial(size: 132).frame(width: 400).stintLook().ignoresSafeArea() }
     }
 }
 
-/// "Looks like Freelance — switch?" (spec 2026-11-26 §5.4; mockup "Mac · suggested switch").
+/// "Looks like Halden" (spec 2026-11-26 §5.4), then the undo that follows it.
 struct SuggestView: View {
     @Environment(AppState.self) private var app
 
     var body: some View {
         Group {
             if let s = app.suggestion, let to = app.findProject(s.projectID) {
-                let here = app.project?.menuTitle ?? "this project"
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .top, spacing: 12) {
-                        ProjectIcon(name: to.name, colorHex: to.colorHex, icon: to.icon, size: 36)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Looks like \(to.name)").font(.headline)
-                            Text("\(s.host ?? appName(s.bundleID)) is on \(to.name)'s list. You're tracking \(app.project?.name ?? "another project").")
-                                .font(.callout).foregroundStyle(.secondary)
-                        }
+                    Text("Looks like \(to.name)").font(.stint(21, .bold))
+                    Text("\(s.host ?? appName(s.bundleID)) is on \(to.name)’s list. You’re tracking \(app.project?.name ?? "another project"). If you ignore this, the time counts as off task.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button("Switch from \(clockText(s.since))") { app.acceptSuggestion() }.buttonStyle(BlockStyle(filled: true))
+                        Button("Stay on \(app.project?.menuTitle ?? "this")") { app.staySuggestion() }.buttonStyle(BlockStyle())
                     }
-                    HStack {
-                        Button("Switch from \(s.since.formatted(date: .omitted, time: .shortened))") { app.acceptSuggestion() }
-                            .buttonStyle(.borderedProminent).tint(Color(hex: to.colorHex))
-                        Button("Stay on \(here)") { app.staySuggestion() }
-                    }
-                    Text("Ignore it and the time stays on \(here) as off-task.").font(.caption).foregroundStyle(.secondary)
                 }
             } else if let u = app.undo, let to = app.project {
-                HStack {
-                    Text("Switched to \(to.name) · counted from \(u.since.formatted(date: .omitted, time: .shortened))")
-                    Spacer()
-                    Button("Undo") { app.undoSwitch() }
+                HStack(spacing: 12) {
+                    Text("\(to.name)").bold() + Text(", counted from \(clockText(u.since))")
+                    Spacer(minLength: 0)
+                    Button("Undo") { app.undoSwitch() }.buttonStyle(BlockStyle(fills: false))
                 }
             }
         }
-        .padding(16).frame(width: 340, alignment: .leading)
+        .padding(16).frame(width: 400, alignment: .leading)
+        .overlay(alignment: .top) { Rule() }.overlay(alignment: .bottom) { Rule() }
+        .stintLook().ignoresSafeArea()
     }
 }

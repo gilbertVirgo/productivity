@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>ATSApplicationFontsPath</key>
+	<string>.</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -33,6 +35,8 @@
 	<string>Stint reads the website in your current Safari or Chrome tab to tell whether you're on task. It never reads page content.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Stint listens while you dictate tasks. Audio stays on this device.</string>
+	<key>NSRequiresAquaSystemAppearance</key>
+	<true/>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Stint turns your dictation into text on this device, then into a task list.</string>
 	<key>StintShareURL</key>

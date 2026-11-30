@@ -9,23 +9,58 @@ extension Color {
     }
 }
 
+/// DESIGN.md. Light only.
 enum Theme {
-    static let accent = Color(hex: "#0064D2")
-    static let warn = Color(hex: "#A84F00")
+    static let ink = Color(hex: "#1B1A12")
+    static let paper = Color(hex: "#FFFFFF")
+    /// Yellow means tracking. Nothing else in the app uses it.
+    static let signal = Color(hex: "#F5CB00")
+    static let grey = Color(hex: "#E7E5DA")
+    static let line = Color(hex: "#D5D2BD")
+    /// Second text colour. Never on `signal`.
+    static let soft = Color(hex: "#5A5843")
+    static let error = Color(hex: "#B3261E")
+    static let labelWidth: CGFloat = 92
 }
 
+extension Font {
+    /// Archivo at one of the steps 13, 15, 17, 21, 26. Scales with Dynamic Type.
+    static func stint(_ size: CGFloat = 17, _ weight: Font.Weight = .regular) -> Font {
+        let style: Font.TextStyle = size < 15 ? .footnote : size < 17 ? .subheadline : size < 21 ? .body : size < 26 ? .title3 : .title2
+        return .custom(stintFace(weight), size: size, relativeTo: style).monospacedDigit()
+    }
+
+    /// Fixed size, for pictures and the lock screen.
+    static func stintFixed(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .custom(stintFace(weight), fixedSize: size).monospacedDigit()
+    }
+
+    /// The dial's figures. Fixed: the dial scales to its width only.
+    static func dial(_ size: CGFloat) -> Font { .custom("ArchivoExtraCondensed-Bold", fixedSize: size).monospacedDigit() }
+
+    private static func stintFace(_ w: Font.Weight) -> String {
+        w == .bold ? "Archivo-Bold" : w == .semibold ? "Archivo-SemiBold" : "Archivo-Regular"
+    }
+}
+
+/// Default project colours. Stored and synced, no longer shown.
 enum ProjectColor {
-    // teal, amber, purple, blue, rose
     static let all = ["#0F7B6C", "#B7671F", "#6E56CF", "#2F6FB5", "#B5476A"]
 }
 
-func remainingText(_ sec: Int) -> String {
+/// A running clock: "37:10", "1:02:10".
+func runningText(_ sec: Int) -> String {
     let s = max(0, sec)
-    return String(format: "%d:%02d", s / 60, s % 60)
+    return s < 3600 ? String(format: "%d:%02d", s / 60, s % 60) : String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
 }
 
-/// "3.5" (hours, one decimal) from seconds.
-func hours(_ sec: Int) -> String { String(format: "%.1f", Double(sec) / 3600) }
+/// Finished time: "1h 42m", "37m".
+func spentText(_ sec: Int) -> String {
+    let m = max(0, sec) / 60
+    return m < 60 ? "\(m)m" : String(format: "%dh %02dm", m / 60, m % 60)
+}
 
-/// "1:42": hours and minutes, for time-on-project labels.
-func hoursMinutes(_ sec: Int) -> String { String(format: "%d:%02d", max(0, sec) / 3600, max(0, sec) / 60 % 60) }
+/// A goal: "16h", "1h 30m".
+func goalText(_ sec: Int) -> String { sec % 3600 == 0 ? "\(sec / 3600)h" : spentText(sec) }
+
+func clockText(_ d: Date) -> String { d.formatted(date: .omitted, time: .shortened) }

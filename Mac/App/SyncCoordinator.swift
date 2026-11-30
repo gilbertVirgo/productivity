@@ -133,11 +133,6 @@ final class SyncCoordinator {
 
     // MARK: sync
 
-    func parseTasks(_ transcript: String, projects: [Project]) async throws -> [ParsedTask] {
-        guard let engine, userID != nil else { throw NotSignedIn() }
-        return try await engine.parseTasks(transcript: transcript, projects: projects)
-    }
-
     // MARK: friends
 
     private var shareBaseURL: String { Self.shareBase(info: Bundle.main.infoDictionary) }

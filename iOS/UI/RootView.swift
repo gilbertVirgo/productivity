@@ -1,23 +1,31 @@
 import SwiftUI
+import StintData
 
-enum Cover: String, Identifiable { case plan, windDown; var id: String { rawValue } }
+/// `plan` makes the day's plan (or shows its picture); `speak` adds tasks to whatever is there already.
+enum Cover: String, Identifiable { case plan, speak, windDown; var id: String { rawValue } }
+enum Screen { case day, week }
+enum PhoneSheet: String, Identifiable { case settings, newProject; var id: String { rawValue } }
 
-/// One main screen (spec 2026-11-27 §5): the board. Progress and Settings are sheets; planning and wind-down are
-/// full-screen covers.
+/// Day and Week; Settings is a sheet; speaking, planning and wind-down are full-screen covers.
 struct RootView: View {
     @Environment(PhoneSync.self) private var sync
     @Environment(Pings.self) private var pings
+    @Environment(\.modelContext) private var ctx
     @State private var cover: Cover?
-    @State private var sheet: BoardSheet?
+    @State private var sheet: PhoneSheet?
+    @State private var screen = Screen.day
+    @State private var created: Project?
     private var signedIn: Bool { if case .signedIn = sync.state { true } else { false } }
     /// A ping waits while someone is dictating, or mid-project.
-    private var waits: Bool { pings.busy || sheet == .dictate || sheet == .newProject }
+    private var waits: Bool { pings.busy || sheet == .newProject }
 
     var body: some View {
         content
+            .background(Theme.paper.ignoresSafeArea())
+            .foregroundStyle(Theme.ink).tint(Theme.ink).font(.stint())
             .onChange(of: signedIn, initial: true) { was, now in
                 // Launch starts signed out until the session resumes: only a real sign-out clears the pings.
-                if now { pings.start() } else if was { pings.stop(); cover = nil; sheet = nil }
+                if now { pings.start() } else if was { pings.stop(); cover = nil; sheet = nil; screen = .day }
             }
             .task(id: Trigger(route: pings.route, ready: signedIn && !waits)) { await follow() }
     }
@@ -41,13 +49,76 @@ struct RootView: View {
 
     @ViewBuilder private var content: some View {
         if signedIn {
-            BoardView(cover: $cover, sheet: $sheet)
-                .fullScreenCover(item: $cover) { c in
+            Group {
+                switch screen {
+                case .day:
+                    BoardView(cover: $cover, nav: nav) { created = Project.makeNew(in: ctx); ctx.saveLogged(); sheet = .newProject }
+                case .week:
+                    WeekView(windDown: { cover = .windDown })
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            nav.padding(.horizontal, 16).background(Theme.paper).overlay(alignment: .top) { Rule() }
+                        }
+                }
+            }
+            .fullScreenCover(item: $cover) { c in
+                Group {
                     switch c {
                     case .plan: PlanDayView(close: { cover = nil })
+                    case .speak: PlanDayView(adding: true, close: { cover = nil })
                     case .windDown: WindDownView(close: { cover = nil })
                     }
                 }
+                .foregroundStyle(Theme.ink).tint(Theme.ink).font(.stint())
+            }
+            .sheet(item: $sheet) { s in
+                Group {
+                    switch s {
+                    case .settings: SettingsSheet()
+                    case .newProject: if let created { NavigationStack { ProjectEditorView(project: created, isNew: true, close: { sheet = nil }) } }
+                    }
+                }
+                .foregroundStyle(Theme.ink).tint(Theme.ink).font(.stint()).presentationBackground(Theme.paper)
+            }
         } else { SignInView() }
+    }
+
+    private var nav: NavRow { NavRow(screen: $screen) { sheet = .settings } }
+}
+
+/// The last row of both screens.
+struct NavRow: View {
+    @Binding var screen: Screen
+    let settings: () -> Void
+    var body: some View {
+        HStack(spacing: 0) {
+            tab("Day", .day)
+            tab("Week", .week)
+            Spacer(minLength: 0)
+            Button("Settings", action: settings).buttonStyle(WordStyle(weight: .regular))
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+
+    private func tab(_ title: String, _ s: Screen) -> some View {
+        Button { screen = s } label: { Text(title).frame(minWidth: Theme.labelWidth, alignment: .leading) }
+            .buttonStyle(WordStyle(weight: screen == s ? .bold : .regular))
+            .accessibilityAddTraits(screen == s ? .isSelected : [])
+    }
+}
+
+/// Covers and sheets: leave on the left, title, one more word on the right.
+struct TopRow<Trailing: View>: View {
+    let title: String
+    let leave: String
+    let close: () -> Void
+    @ViewBuilder var trailing: Trailing
+    var body: some View {
+        ZStack {
+            Text(title).font(.stint(17, .semibold)).lineLimit(1).accessibilityAddTraits(.isHeader)
+            HStack { Button(leave, action: close).buttonStyle(WordStyle(weight: .regular)); Spacer(); trailing }
+        }
+        .padding(.horizontal, 16)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .background(Theme.paper)
     }
 }

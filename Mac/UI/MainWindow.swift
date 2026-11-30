@@ -1,41 +1,193 @@
 import StintData
 import SwiftUI
 import SwiftData
+import Core
 
 enum MainSection: String, CaseIterable, Identifiable {
-    case today = "Today", projects = "Projects", rewards = "Rewards", friends = "Friends", account = "Account"
+    case day = "Day", week = "Week", settings = "Settings"
     var id: String { rawValue }
-    var icon: String {
-        switch self { case .today: "sun.max"; case .projects: "folder"; case .rewards: "gift"; case .friends: "person.2"; case .account: "person.crop.circle" }
-    }
 }
 
 struct MainWindow: View {
-    @Environment(\.modelContext) private var ctx
-    @Query private var events: [PointEvent]   // observed so the balance refreshes
-    @State private var section: MainSection? = .today
+    @State private var section = MainSection.day
 
     var body: some View {
-        NavigationSplitView {
-            List(MainSection.allCases, selection: $section) { Label($0.rawValue, systemImage: $0.icon).tag($0) }
-                .safeAreaInset(edge: .bottom) {
-                    HStack {
-                        Text("Points").foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(Ledger.balance(ctx))").font(.headline.monospacedDigit())
-                    }.padding(12)
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(MainSection.allCases) { s in
+                    Button { section = s } label: { Text(s.rawValue).frame(maxWidth: .infinity, alignment: .leading) }
+                        .buttonStyle(WordStyle(weight: section == s ? .bold : .regular))
+                        .accessibilityAddTraits(section == s ? .isSelected : [])
                 }
-                .navigationSplitViewColumnWidth(min: 160, ideal: 180, max: 220)
-        } detail: {
-            switch section ?? .today {
-            case .today: TodayView()
-            case .projects: ProjectsView()
-            case .rewards: RewardsView()
-            case .friends: FriendsView()
-            case .account: AccountView()
+                Spacer()
+            }
+            .padding(.horizontal, 16).padding(.top, 48).frame(width: 140)
+            Theme.ink.frame(width: 2)
+            Group {
+                switch section {
+                case .day: DayScreen()
+                case .week: WeekScreen()
+                case .settings: SettingsScreen()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+        .ignoresSafeArea()
+        .frame(minWidth: 900, minHeight: 600)
+        .stintLook()
+    }
+}
+
+extension View {
+    func stintLook() -> some View {
+        font(.stint(15)).foregroundStyle(Theme.ink).tint(Theme.ink).textFieldStyle(.plain).background(Theme.paper.ignoresSafeArea())
+    }
+}
+
+/// The menu bar panel with more room.
+private struct DayScreen: View {
+    @Environment(AppState.self) private var app
+    @Query private var tasks: [TaskItem]
+    @Query(filter: #Predicate<Project> { $0.archivedAt == nil }, sort: \Project.name) private var projects: [Project]
+
+    var body: some View {
+        let board = app.board()
+        VStack(spacing: 0) {
+            MacDial(current: board.current, projects: projects, size: 176, top: 28)
+            DayLineView(line: app.dayLine(tasks), now: app.now, running: app.isFocusing).padding(16)
+            ScrollView { MacTaskList(board: board, projects: projects).padding(.horizontal, 16) }
+            Rule()
+            MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.tracker.currentID)
+                .padding(.horizontal, 16).frame(height: 48)
+        }
+        .onAppear { app.now = Date() }
+    }
+}
+
+struct WeekScreen: View {
+    @Environment(AppState.self) private var app
+    @Environment(\.modelContext) private var ctx
+    @Query(filter: #Predicate<Project> { $0.archivedAt == nil }, sort: \Project.name) private var projects: [Project]
+    @Query private var allProjects: [Project]
+    @Query private var sessions: [SessionRecord]   // observed so numbers refresh when a session closes
+    @Query(sort: \GoalResultRecord.periodStart, order: .reverse) private var results: [GoalResultRecord]
+
+    private let cal = PeriodCalendar(timeZone: .current)
+
+    var body: some View {
+        let week = cal.weekInterval(containing: app.now)
+        let summaries = Ledger.summaries(ctx, since: week.start)
+        let secs = projects.map { focused($0, summaries, week) }
+        let planned = projects.compactMap(\.weeklyHoursGoal).reduce(0, +)
+        VStack(spacing: 0) {
+            Dial(tone: .paper, left: "This week", right: weekRange(week), figure: spentText(secs.reduce(0, +)),
+                 task: planned > 0 ? "of \(goalText(Int(planned * 3600))) planned" : "No weekly goals yet", size: 152)
+                .padding(.top, 28)
+            ScrollView {
+                HStack(alignment: .top, spacing: 40) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        Heading("This week").padding(.bottom, -12)
+                        if projects.isEmpty { Text("Add a project in Settings to see your week.") }
+                        ForEach(Array(zip(projects, secs)), id: \.0.id) { p, s in
+                            GoalBar(name: p.name, sec: s, goalSec: p.weeklyHoursGoal.map { Int($0 * 3600) })
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: 22) {
+                        let past = weekResults(results)
+                        if past.isEmpty {
+                            VStack(spacing: 0) { Heading("Last week"); Row(opens: true) { Text("Results appear after a week with goals closes.") } }
+                        }
+                        ForEach(past) { w in
+                            VStack(spacing: 0) {
+                                Heading(weekTitle(w.weekStart, now: app.now))
+                                ForEach(Array(w.results.enumerated()), id: \.element.id) { i, r in
+                                    ResultRow(result: r, name: allProjects.first { $0.id == r.projectID }?.name ?? "Project", opens: i == 0)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 24)
             }
         }
-        .frame(minWidth: 900, minHeight: 600)
-        .tint(Theme.accent)
+        .onAppear { app.now = Date() }
+    }
+
+    private func focused(_ p: Project, _ summaries: [SessionSummary], _ week: DateInterval) -> Int {
+        var sec = focusedSec(summaries, projectID: p.id, in: week)
+        if let e = app.tracker.engine, app.project?.id == p.id, e.startedAt >= week.start, e.startedAt < week.end {
+            sec += e.totals(at: app.now).focusedSec
+        }
+        return sec
+    }
+}
+
+/// Projects, friends and account in one list; the chosen one on the right.
+struct SettingsScreen: View {
+    private enum Pane: Hashable { case project(UUID), friends, account }
+    @Environment(\.modelContext) private var ctx
+    @Environment(SyncCoordinator.self) private var sync
+    @Query(filter: #Predicate<Project> { $0.archivedAt == nil }, sort: \Project.createdAt) private var projects: [Project]
+    @State private var pane: Pane?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(spacing: 0) {
+                        Heading("Projects")
+                        ForEach(Array(projects.enumerated()), id: \.element.id) { i, p in
+                            item(.project(p.id)) {
+                                Row(opens: i == 0, bold: false) {
+                                    Text(p.name).font(.stint(15, shown == .project(p.id) ? .bold : .regular)).lineLimit(1)
+                                } value: { Text(p.weeklyHoursGoal.map { "\(goalText(Int($0 * 3600))) a week" } ?? "No goal") }
+                                .overlay(alignment: .leading) { ProjectIcon(name: p.name, icon: p.icon, size: 15).frame(width: 24, alignment: .leading) }
+                            }
+                        }
+                        Button {
+                            let p = Project.makeNew(in: ctx)
+                            ctx.saveLogged()
+                            pane = .project(p.id)
+                        } label: { Row(opens: projects.isEmpty) { Text("New project").font(.stint(15, .semibold)) }.contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                    }
+                    VStack(spacing: 0) {
+                        item(.friends) { Row("Friends", opens: true, bold: shown == .friends) { Text("Shared links") } }
+                        item(.account) { Row("Account", opens: true, bold: shown == .account) { Text(accountText).lineLimit(1) } }
+                    }
+                }
+                .padding(.horizontal, 16).padding(.top, 44).padding(.bottom, 16)
+            }
+            .frame(width: 320)
+            Theme.line.frame(width: 1)
+            ScrollView {
+                Group {
+                    switch shown {
+                    case .project(let id): if let p = projects.first(where: { $0.id == id }) { ProjectEditor(project: p) { pane = nil }.id(p.id) }
+                    case .friends: FriendsView()
+                    case .account, nil: AccountView()
+                    }
+                }
+                .padding(.horizontal, 24).padding(.top, 44).padding(.bottom, 24)
+                .frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private var shown: Pane? {
+        if case .project(let id) = pane, !projects.contains(where: { $0.id == id }) { return projects.first.map { .project($0.id) } }
+        return pane ?? projects.first.map { .project($0.id) }
+    }
+
+    private var accountText: String {
+        guard case .signedIn = sync.state else { return "Not signed in" }
+        return sync.lastError == nil ? "Signed in" : "Not synced"
+    }
+
+    private func item(_ p: Pane, @ViewBuilder _ label: () -> some View) -> some View {
+        Button { pane = p } label: { label().contentShape(Rectangle()) }
+            .buttonStyle(.plain).accessibilityAddTraits(shown == p ? .isSelected : [])
     }
 }

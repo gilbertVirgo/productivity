@@ -9,7 +9,7 @@ import Core
 final class SpeechCapture {
     enum Mode: Equatable { case idle, recording, finishing, unavailable(String) }
     var mode: Mode = .idle
-    /// Mic loudness, 0…1, for the listening orb.
+    /// Mic loudness, 0…1, for the voice level.
     var level: Float = 0
     /// The take's transcript so far (text from before the take, then everything heard).
     @ObservationIgnored var onText: ((String) -> Void)?

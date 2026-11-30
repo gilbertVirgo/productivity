@@ -6,28 +6,52 @@ import Core
 struct LiveSessionWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: StintActivityAttributes.self) { ctx in
-            LockScreen(state: ctx.state).padding().activityBackgroundTint(LockScreen.ground).activitySystemActionForegroundColor(.white)
+            LockScreen(state: ctx.state)
+                .activityBackgroundTint(Look(ctx.state.status).ground).activitySystemActionForegroundColor(Look(ctx.state.status).figure)
         } dynamicIsland: { ctx in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { Text(ctx.state.projectName).font(.headline).lineLimit(1) }
-                DynamicIslandExpandedRegion(.trailing) { Clock(state: ctx.state).font(.title3) }
+                DynamicIslandExpandedRegion(.leading) { Text(ctx.state.projectName).font(.stintFixed(17, .semibold)).lineLimit(1) }
+                DynamicIslandExpandedRegion(.trailing) { Clock(state: ctx.state).font(.dial(34)).frame(maxWidth: 110, alignment: .trailing) }
                 DynamicIslandExpandedRegion(.bottom) {
-                    if let t = ctx.state.taskTitle { Text(t).font(.callout).lineLimit(1) } else { Status(state: ctx.state) }
+                    Text(Look.words(ctx.state)).font(.stintFixed(17)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 }
             } compactLeading: {
-                Image(systemName: symbol(ctx.state.status)).foregroundStyle(statusTint(ctx.state.status))
+                Text(ctx.state.projectName.prefix(8)).font(.stintFixed(15, .bold)).foregroundStyle(Theme.signal).lineLimit(1)
             } compactTrailing: {
-                Clock(state: ctx.state).frame(maxWidth: 52)
+                Clock(state: ctx.state).font(.stintFixed(15, .bold)).foregroundStyle(Theme.signal).frame(maxWidth: 56)
             } minimal: {
-                Image(systemName: symbol(ctx.state.status)).foregroundStyle(statusTint(ctx.state.status))
+                Image(systemName: ctx.state.icon ?? "timer").foregroundStyle(Theme.signal)
             }
+            .keylineTint(Theme.signal)
+        }
+    }
+}
+
+/// Ground and figures by state, the same as the dial in the app.
+private struct Look {
+    let ground: Color, figure: Color
+    init(_ s: LiveSessionState.Status) {
+        switch s {
+        case .focused: (ground, figure) = (Theme.signal, Theme.ink)
+        case .offTask: (ground, figure) = (Theme.ink, Theme.signal)
+        case .onBreak, .paused: (ground, figure) = (Theme.grey, Theme.ink)
+        case .ended: (ground, figure) = (Theme.paper, Theme.ink)
+        }
+    }
+
+    static func words(_ s: LiveSessionState) -> String {
+        switch s.status {
+        case .focused: s.taskTitle ?? "Focused"
+        case .offTask: "Off task"
+        case .onBreak: "On break"
+        case .paused: "Paused"
+        case .ended: "Stopped"
         }
     }
 }
 
 private struct LockScreen: View {
     let state: LiveSessionState
-    static let ground = Color(hex: "#0E1622")
     /// The phone's own copy of the day: pushes from the Mac don't carry it.
     private var day: DayLine? {
         let s = SnapshotStore.defaultURL.flatMap(SnapshotStore.read(from:))
@@ -35,88 +59,36 @@ private struct LockScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            session
-            if let l = day { dayLine(l) }
-        }
-        .foregroundStyle(.white)
-        .environment(\.colorScheme, .dark)
-    }
-
-    private func dayLine(_ l: DayLine) -> some View {
-        let clock = Date.FormatStyle(date: .omitted, time: .shortened)
-        let live = state.countFromDate.map { (since: $0, color: Color(hex: PictureColor.readable(state.colorHex))) }
-        var bright = l
-        bright.stretches = l.stretches.map { .init(start: $0.start, end: $0.end, colorHex: PictureColor.readable($0.colorHex)) }
-        return VStack(spacing: 2) {
-            DayLineBar(line: bright, now: .now, height: 14, track: Color(hex: "#34404F"), live: live, tickSpace: 10)
-            HStack {
-                Text(l.from.formatted(clock)); Spacer(); Text(doneText(l)); Spacer(); Text(l.to.formatted(clock))
-            }
-            .font(.caption).foregroundStyle(Color(hex: "#D5DEE8"))
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private var session: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Image(systemName: state.icon ?? "circle.fill").foregroundStyle(Color(hex: state.colorHex))
-                    Text(state.projectName).font(.headline).lineLimit(1)
+        let look = Look(state.status)
+        VStack(spacing: 6) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(state.projectName).font(.stintFixed(15, .semibold)).lineLimit(1)
+                    Text(Look.words(state)).font(.stintFixed(17, .bold)).lineLimit(2)
                 }
-                if let t = state.taskTitle { Text(t).font(.subheadline).lineLimit(1) }
-                Status(state: state)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Clock(state: state).font(.dial(64)).minimumScaleFactor(0.4).lineLimit(1)
+                    .frame(maxWidth: 170, alignment: .trailing).padding(.vertical, -8)
             }
-            Spacer()
-            Clock(state: state).font(.system(size: 34, weight: .semibold))
+            if let l = day {
+                DayLineBar(line: l, height: 12, ink: look.figure, ticks: false, live: state.countFromDate.map { (since: $0, ground: look.ground) })
+                HStack { Text(clockText(l.from)); Spacer(); Text(doneText(l)); Spacer(); Text(clockText(l.to)) }
+                    .font(.stintFixed(15)).lineLimit(1)
+            }
         }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .foregroundStyle(look.figure)
+        .environment(\.colorScheme, .light)
     }
 }
 
-/// Counts up from the stretch start without pushes. Stopped (break, paused, off task): a still focused-time number.
+/// Counts up from the stint's start without pushes. Stopped (break, paused, off task): a still focused-time number.
 private struct Clock: View {
     let state: LiveSessionState
     var body: some View {
         Group {
-            if let from = state.countFromDate {
-                Text(from, style: .timer)
-            } else if state.status == .ended {
-                Image(systemName: "checkmark.circle.fill")
-            } else {
-                Text(remainingText(state.focusedSec))
-            }
+            if let from = state.countFromDate { Text(from, style: .timer) } else { Text(runningText(state.focusedSec)) }
         }
-        .monospacedDigit()
         .multilineTextAlignment(.trailing)
     }
 }
-
-private struct Status: View {
-    let state: LiveSessionState
-    var body: some View {
-        Text(label(state.status)).font(.caption.weight(.semibold)).foregroundStyle(statusTint(state.status))
-    }
-}
-
-private func label(_ s: LiveSessionState.Status) -> String {
-    switch s {
-    case .focused: "Focused"
-    case .offTask: "Off task"
-    case .onBreak: "On break"
-    case .paused: "Paused"
-    case .ended: "Stopped"
-    }
-}
-
-private func symbol(_ s: LiveSessionState.Status) -> String {
-    switch s {
-    case .focused: "timer"
-    case .offTask: "exclamationmark.circle"
-    case .onBreak: "cup.and.saucer"
-    case .paused: "pause.circle"
-    case .ended: "checkmark.circle"
-    }
-}
-
-private func statusTint(_ s: LiveSessionState.Status) -> Color { s == .offTask ? Theme.warn : .accentColor }

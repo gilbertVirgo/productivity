@@ -203,11 +203,6 @@ final class PhoneSync {
         await live.reconcile(running: run, project: project, taskTitle: title, dayRev: snapshot?.day.map(Self.rev), now: .now)
     }
 
-    func parseTasks(_ transcript: String, projects: [Project]) async throws -> [ParsedTask] {
-        guard let engine, userID != nil else { throw NotSignedIn() }
-        return try await engine.parseTasks(transcript: transcript, projects: projects)
-    }
-
     /// Today's plan; blank when the stored one is for another day.
     var today: DayPlan { DayPlan.today(plan, now: .now, calendar: cal) }
 
@@ -219,7 +214,7 @@ final class PhoneSync {
         publishDay()
     }
 
-    /// Like `parseTasks`, but recognises cards already on the board (spec 2026-11-30 §4).
+    /// Sorts what was said into tasks, recognising ones already on the board (spec 2026-11-30 §4).
     func parsePlan(_ transcript: String, projects: [Project]) async throws -> [ParsedTask] {
         guard let engine, userID != nil else { throw NotSignedIn() }
         func open() -> [TaskItem] { DayPlanning.open((try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? []) }

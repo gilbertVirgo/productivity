@@ -9,25 +9,32 @@ enum ProjectSymbols {
 
 struct IconPicker: View {
     @Binding var selection: String?
-    let colorHex: String
+    #if os(macOS)
+    private let cellSize: CGFloat = 36
+    #else
+    private let cellSize: CGFloat = 48
+    #endif
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 34, maximum: 40), spacing: 6)], alignment: .leading, spacing: 6) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: cellSize), spacing: 8)], alignment: .leading, spacing: 8) {
             cell(nil)
             ForEach(ProjectSymbols.all, id: \.self) { cell($0) }
         }
     }
 
     private func cell(_ name: String?) -> some View {
-        Button { selection = name } label: {
+        let on = selection == name
+        return Button { selection = name } label: {
             Group {
-                if let name { Image(systemName: name) } else { Text("Aa").font(.caption.bold()) }
+                if let name { Image(systemName: name).font(.system(size: 17, weight: .medium)) } else { Text("Aa").font(.stintFixed(15, .bold)) }
             }
-            .frame(width: 30, height: 30)
-            .foregroundStyle(selection == name ? .white : .primary)
-            .background(selection == name ? Color(hex: colorHex) : Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+            .frame(maxWidth: .infinity, minHeight: cellSize)
+            .foregroundStyle(on ? Theme.paper : Theme.ink)
+            .background(on ? Theme.ink : Theme.paper)
+            .overlay(Rectangle().strokeBorder(on ? Theme.ink : Theme.line, lineWidth: 2))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(name ?? "Initials")
+        .accessibilityLabel(name ?? "Initials").accessibilityAddTraits(on ? .isSelected : [])
     }
 }

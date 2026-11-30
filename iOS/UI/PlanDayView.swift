@@ -3,8 +3,10 @@ import SwiftData
 import Core
 import StintData
 
-/// Ramble → check → goals picture (spec 2026-11-30 §4). Opens on the picture when today is already planned.
+/// Ramble → check → picture of the plan (spec 2026-11-30 §4). Opens on the picture when today is already planned.
+/// `adding` is the Speak button: the same two steps, adding tasks to whatever is there already.
 struct PlanDayView: View {
+    var adding = false
     let close: () -> Void
     @Environment(PhoneSync.self) private var sync
     @Environment(Pings.self) private var pings
@@ -18,14 +20,14 @@ struct PlanDayView: View {
 
     var body: some View {
         Group {
-            if sync.today.isPlanned {
-                SharePicture(title: "Share today’s goals", namesKey: "goals.names", dismissTitle: "Not today", close: close) {
+            if sync.today.isPlanned && !adding {
+                SharePicture(title: "Share today’s plan", namesKey: "goals.names", dismissTitle: "Not today", close: close) {
                     GoalsPicture(date: .now, tasks: DayPlanning.tasks(sync.today, in: tasks), names: $0)
                 }
             } else if let model {
                 planning(model)
             } else {
-                Color(.systemBackground)
+                Theme.paper.ignoresSafeArea()
             }
         }
         .task { await begin() }
@@ -33,7 +35,7 @@ struct PlanDayView: View {
     }
 
     private func begin() async {
-        guard model == nil, !sync.today.isPlanned else { return }
+        guard model == nil, adding || !sync.today.isPlanned else { return }
         pings.busy = true
         let m = DictateModel(parse: { try await sync.parsePlan($0, projects: $1) })
         m.projects = projects
@@ -50,13 +52,10 @@ struct PlanDayView: View {
     }
 
     @ViewBuilder private func planning(_ m: DictateModel) -> some View {
-        NavigationStack {
-            Group {
-                if m.phase == .review && !m.rows.isEmpty { check(m) } else { ramble(m) }
-            }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: close) } }
+        Group {
+            if m.phase == .review && !m.rows.isEmpty { check(m) } else { ramble(m) }
         }
+        .background(Theme.paper.ignoresSafeArea())
         .onChange(of: projects) { _, p in m.projects = p }
         .alert("New project", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
             TextField("Project name", text: $newName)
@@ -73,55 +72,58 @@ struct PlanDayView: View {
     @ViewBuilder private func ramble(_ m: DictateModel) -> some View {
         @Bindable var model = m
         let typing = m.phase == .typing
+        let busy = m.phase == .listening || m.phase == .finishing
+        let question = adding ? "What needs doing?" : "What do you want to get done today?"
         VStack(spacing: 0) {
+            TopRow(title: adding ? "Speak" : "Plan my day", leave: "Cancel", close: close) {
+                if typing {
+                    Button("Speak") { Task { await m.record() } }.buttonStyle(WordStyle(weight: .regular)).disabled(m.sorting)
+                } else {
+                    Button("Type") { m.toggleTyping() }.buttonStyle(WordStyle(weight: .regular)).disabled(busy)
+                }
+            }
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        if typing {
-                            TextField("What do you want to get done today?", text: $model.transcript, axis: .vertical)
-                                .font(.title2).lineLimit(4...)
-                        } else {
-                            Text(m.transcript.isEmpty ? "What do you want to get done today?" : m.transcript)
-                                .font(.title2).foregroundStyle(m.transcript.isEmpty ? .secondary : .primary)
-                        }
-                        if !m.rows.isEmpty { Divider() }
-                        ForEach(m.rows) { d in
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(d.title)
-                                Spacer(minLength: 12)
-                                Text(projectName(d) ?? "").font(.subheadline).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 24) {
+                        Group {
+                            if typing {
+                                TextField(question, text: $model.transcript, prompt: Text(question).foregroundStyle(Theme.soft), axis: .vertical).lineLimit(4...)
+                            } else {
+                                Text(m.transcript.isEmpty ? question : m.transcript).foregroundStyle(m.transcript.isEmpty ? Theme.soft : Theme.ink)
                             }
                         }
-                        if m.sorting { Text("Sorting…").font(.subheadline).foregroundStyle(.secondary) }
+                        .font(.stint(26, .semibold))
+                        VStack(spacing: 0) {
+                            ForEach(Array(m.rows.enumerated()), id: \.element.id) { i, d in
+                                Row(i == 0 ? "Heard" : "", opens: i == 0) { Text(d.title) } value: { Text(projectName(d) ?? "") }
+                            }
+                        }
                         Color.clear.frame(height: 1).id("end")
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(20)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(16)
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: m.transcript) { _, _ in if !typing { proxy.scrollTo("end", anchor: .bottom) } }
                 .onChange(of: m.rows.count) { _, _ in if !typing { proxy.scrollTo("end", anchor: .bottom) } }
             }
-            VStack(spacing: 8) {
-                if let msg = m.message { Text(msg).font(.footnote).foregroundStyle(Theme.warn) }
-                if case let .unavailable(why) = m.speech.mode { Text(why).font(.footnote).foregroundStyle(Theme.warn) }
+            VStack(alignment: .leading, spacing: 12) {
+                if let msg = m.message { Text(msg).font(.stint(15)).foregroundStyle(Theme.error) }
+                if case let .unavailable(why) = m.speech.mode { Text(why).font(.stint(15)).foregroundStyle(Theme.error) }
                 if typing {
-                    Button { m.makeTasks() } label: {
-                        Text(m.sorting ? "Sorting…" : "Make tasks").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 36)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(m.sorting || m.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Dictate instead") { Task { await m.record() } }.frame(minHeight: 44).disabled(m.sorting)
+                    Button(m.sorting ? "Sorting" : "Make tasks") { m.makeTasks() }
+                        .buttonStyle(BlockStyle(filled: true, height: 56))
+                        .disabled(m.sorting || m.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 } else {
-                    ListeningOrb(phase: m.phase, speech: m.speech) {
+                    VoiceLevel(listening: m.phase == .listening, speech: m.speech)
+                    Button(m.phase == .listening ? "Stop listening" : m.phase == .finishing ? "Sorting" : "Start listening") {
                         if m.phase == .listening { m.stop() } else { Task { await m.record() } }
                     }
-                    Button("Type instead") { m.toggleTyping() }.frame(minHeight: 44)
-                        .disabled(m.phase == .listening || m.phase == .finishing)
+                    .buttonStyle(BlockStyle(filled: true, height: 56)).disabled(m.phase == .finishing)
                 }
             }
-            .padding(.horizontal, 16).padding(.bottom, 8)
+            .padding(.horizontal, 16).padding(.bottom, 12)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         }
-        .navigationTitle("Plan your day")
     }
 
     private func projectName(_ d: DraftTask) -> String? {
@@ -135,93 +137,129 @@ struct PlanDayView: View {
         let open = DayPlanning.open(tasks)
         let extras = added.compactMap { id in open.first { $0.id == id } }
             .filter { e in !m.rows.contains { $0.checked && $0.taskID == e.id } }
-        let left = DayPlanning.leftovers(open, rows: m.rows, added: added)
+        let left = adding ? [] : DayPlanning.leftovers(open, rows: m.rows, added: added)
         let n = VoiceTasks.checkedCount(m.rows) + extras.count
         let missing = m.rows.filter { $0.checked && projectName($0) == nil }.count
-        List {
-            Section {
-                ForEach($model.rows) { $d in row($d) }
-                ForEach(extras) { t in
-                    HStack {
-                        cardLabel(t, note: "Added")
-                        Spacer()
-                        Button("Remove") { added.removeAll { $0 == t.id } }.buttonStyle(.bordered)
-                    }
-                }
-            } footer: {
-                if let msg = m.message { Text(msg).foregroundStyle(Theme.warn) }
-                else if m.edited { Text("Saying more will re-sort your tasks.") }
+        let things = "\(n) \(n == 1 ? "task" : "tasks")"
+        VStack(spacing: 0) {
+            TopRow(title: adding ? "New tasks" : "Today’s plan", leave: "Cancel", close: close) {
+                Button("Say more") { Task { await m.record() } }.buttonStyle(WordStyle(weight: .regular))
             }
-            if !left.isEmpty {
-                Section("Left over, not mentioned") {
-                    ForEach(left) { t in
-                        HStack {
-                            cardLabel(t, note: nil)
-                            Spacer()
-                            Button("Add") { added.append(t.id) }.buttonStyle(.bordered).accessibilityLabel("Add \(t.title)")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(spacing: 0) {
+                        Rule()
+                        ForEach($model.rows) { $d in row($d); hair }
+                        ForEach(extras) { t in pick(t, note: "Added", action: "Remove") { added.removeAll { $0 == t.id } }; hair }
+                    }
+                    if let msg = m.message { Text(msg).font(.stint(15)).foregroundStyle(Theme.error) }
+                    else if m.edited { Text("Saying more will sort your tasks again.").font(.stint(15)).foregroundStyle(Theme.soft) }
+                    if !left.isEmpty {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("Left over, not mentioned").font(.stint(17, .bold)).padding(.bottom, 6).accessibilityAddTraits(.isHeader)
+                            Rule()
+                            ForEach(left) { t in pick(t, note: nil, action: "Add") { added.append(t.id) }; hair }
                         }
                     }
                 }
+                .padding(16)
             }
-        }
-        .navigationTitle("Today’s plan")
-        .toolbar { ToolbarItem(placement: .primaryAction) { Button("Say more") { Task { await m.record() } } } }
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 6) {
-                if missing > 0 { Text(missing == 1 ? "1 task needs a project" : "\(missing) tasks need a project").font(.footnote).foregroundStyle(Theme.warn) }
-                Button { save(m) } label: {
-                    Text("Start the day with \(n) \(n == 1 ? "task" : "tasks")").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 36)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(m.sorting || !VoiceTasks.canSave(m.rows))
+            .scrollDismissesKeyboard(.interactively)
+            VStack(alignment: .leading, spacing: 10) {
+                if missing > 0 { Text(missing == 1 ? "1 task needs a project" : "\(missing) tasks need a project").font(.stint(15)).foregroundStyle(Theme.error) }
+                Button(adding ? "Add \(things)" : "Start the day with \(things)") { save(m) }
+                    .buttonStyle(BlockStyle(filled: true, height: 56))
+                    .disabled(m.sorting || !VoiceTasks.canSave(m.rows))
             }
-            .padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         }
     }
 
-    private func cardLabel(_ t: TaskItem, note: String?) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(t.title)
-            Text([t.project?.name, note].compactMap { $0 }.joined(separator: " · ")).font(.footnote).foregroundStyle(.secondary)
+    private var hair: some View { Theme.line.frame(height: 1) }
+
+    private func pick(_ t: TaskItem, note: String?, action: String, _ run: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(t.title)
+                Text([t.project?.name, note].compactMap { $0 }.joined(separator: ", ")).font(.stint(15)).foregroundStyle(Theme.soft)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action, action: run).buttonStyle(BlockStyle(fills: false, height: 44)).accessibilityLabel("\(action) \(t.title)")
         }
+        .padding(.vertical, 10)
     }
 
     private func row(_ d: Binding<DraftTask>) -> some View {
         let v = d.wrappedValue
-        return HStack(alignment: .firstTextBaseline, spacing: 12) {
+        return HStack(alignment: .top, spacing: 0) {
             Button { d.wrappedValue.checked.toggle() } label: {
-                Image(systemName: v.checked ? "checkmark.circle.fill" : "circle").font(.title3)
-                    .foregroundStyle(v.checked ? Theme.accent : .secondary)
+                Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(v.checked ? Theme.paper : .clear)
+                    .frame(width: 28, height: 28).background(v.checked ? Theme.ink : Theme.paper)
+                    .overlay(Rectangle().strokeBorder(Theme.ink, lineWidth: 2))
+                    .frame(width: 44, height: 44, alignment: .leading).contentShape(Rectangle())
             }
-            .buttonStyle(.borderless).accessibilityLabel(v.checked ? "Included" : "Left out")
-            VStack(alignment: .leading, spacing: 4) {
-                if v.taskID != nil {
-                    Text(v.title)
-                    Text("\(projectName(v) ?? "") · already on your board").font(.footnote).foregroundStyle(.secondary)
+            .buttonStyle(.plain).accessibilityLabel(v.checked ? "Included" : "Left out")
+            VStack(alignment: .leading, spacing: 2) {
+                if v.taskID != nil { Text(v.title) } else { TextField("Task", text: d.title, axis: .vertical) }
+                if !v.checked {
+                    Text("Left out").font(.stint(15)).foregroundStyle(Theme.soft)
+                } else if v.taskID != nil {
+                    Text("\(projectName(v) ?? ""), already on your board").font(.stint(15)).foregroundStyle(Theme.soft)
                 } else {
-                    TextField("Task", text: d.title, axis: .vertical)
                     Menu {
                         ForEach(projects) { p in Button(p.name) { d.wrappedValue.projectID = p.id } }
                         Divider()
-                        Button("New project…", systemImage: "plus") { newName = v.newProject ?? ""; naming = v.id }
+                        Button("New project", systemImage: "plus") { newName = v.newProject ?? ""; naming = v.id }
                     } label: {
-                        Text(v.projectID == nil ? VoiceTasks.newProjectName(v).map { "New: \($0)" } ?? "Choose project" : projectName(v) ?? "Choose project")
-                            .font(.footnote.weight(.semibold)).frame(minHeight: 32)
+                        Text(v.projectID == nil ? VoiceTasks.newProjectName(v).map { "New project: \($0)" } ?? "Choose project" : projectName(v) ?? "Choose project")
+                            .font(.stint(15, projectName(v) == nil ? .semibold : .regular))
+                            .foregroundStyle(projectName(v) == nil ? Theme.error : Theme.soft)
+                            .frame(minHeight: 28, alignment: .leading).contentShape(Rectangle())
                     }
-                    .tint(projectName(v) == nil && v.checked ? Theme.warn : Theme.accent)
                 }
             }
-            .opacity(v.checked ? 1 : 0.5)
+            .padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.vertical, 2)
     }
 
     private func save(_ m: DictateModel) {
         do {
             let ids = try m.savePlan(added: added, in: ctx)
             guard !ids.isEmpty else { m.message = "Those tasks are already done. Say or add another."; return }
-            sync.setPlan { $0.taskIDs = ids; $0.skipped = false }
             pings.busy = false
-            sync.syncSoon()
+            if adding {
+                // With no plan yet these are just tasks: they mustn't stop the morning question.
+                if sync.today.isPlanned { sync.setPlan { p in p.taskIDs += ids.filter { !p.taskIDs.contains($0) } } }
+                sync.boardChanged()
+                close()
+            } else {
+                sync.setPlan { $0.taskIDs = ids; $0.skipped = false }
+                sync.syncSoon()
+            }
         } catch { m.message = "Couldn't save: \(error.localizedDescription)" }
+    }
+}
+
+/// How loud you are, as bars moving left. The one thing in the app that keeps moving. Redraws on its own.
+private struct VoiceLevel: View {
+    let listening: Bool
+    let speech: SpeechCapture
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var past: [Float] = Array(repeating: 0, count: 45)
+
+    var body: some View {
+        Canvas { ctx, size in
+            let step = size.width / CGFloat(past.count)
+            for (i, v) in past.enumerated() {
+                let h = 6 + CGFloat(still ? (listening ? 0.15 : 0) : v) * (size.height - 6)
+                ctx.fill(Path(CGRect(x: CGFloat(i) * step, y: (size.height - h) / 2, width: step - 4, height: h)), with: .color(Theme.ink))
+            }
+        }
+        .frame(height: 64)
+        .onChange(of: speech.level) { _, v in past.removeFirst(); past.append(listening ? v : 0) }
+        .onChange(of: listening) { _, on in if !on { past = Array(repeating: 0, count: past.count) } }
+        .accessibilityHidden(true)
     }
 }

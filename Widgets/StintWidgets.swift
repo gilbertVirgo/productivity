@@ -19,50 +19,45 @@ struct Provider: TimelineProvider {
 }
 
 private struct OpenStint: View {
-    var body: some View { Text("Open Stint to sign in").font(.caption).foregroundStyle(.secondary) }
+    var body: some View { Text("Open Stint to sign in").font(.stintFixed(15)) }
 }
 
 struct WeekWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "week", provider: Provider()) { e in
             Group {
-                if let s = e.snapshot {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("This week").font(.caption.bold())
-                        WeekBars(lines: Array(s.lines.prefix(4)))
-                        Spacer(minLength: 0)
-                    }
-                } else { OpenStint() }
+                if let s = e.snapshot { WeekGoalsView(lines: s.lines) } else { OpenStint() }
             }
-            .containerBackground(.fill.tertiary, for: .widget)
+            .foregroundStyle(Theme.ink).environment(\.colorScheme, .light)
+            .containerBackground(Theme.paper, for: .widget)
         }
         .configurationDisplayName("This week")
-        .description("Hours per project against your weekly goals.")
+        .description("Time per project against your weekly goals.")
         .supportedFamilies([.systemMedium])
     }
 }
 
-struct TodayWidget: Widget {
-    var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "today", provider: Provider()) { e in
-            Group {
-                if let s = e.snapshot {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Today").font(.caption.bold())
-                        Text("\(hours(s.todayFocusedSec)) h").font(.title.bold()).monospacedDigit()
-                        Text(s.todayGoalSec > 0 ? "of \(hours(s.todayGoalSec)) h goal" : "no daily goal today")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Spacer(minLength: 0)
-                        Text("\(s.pointsToday) pts today").font(.caption.bold())
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } else { OpenStint() }
+private struct WeekGoalsView: View {
+    let lines: [WidgetSnapshot.Line]
+    var body: some View {
+        let total = lines.reduce(0) { $0 + $1.weekFocusedSec }, planned = lines.compactMap(\.weeklyGoalSec).reduce(0, +)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("This week").font(.stintFixed(17, .bold))
+                Spacer()
+                Text(planned > 0 ? "\(spentText(total)) of \(goalText(planned))" : spentText(total)).font(.stintFixed(17))
             }
-            .containerBackground(.fill.tertiary, for: .widget)
+            // ponytail: four projects fit; the app shows the rest
+            ForEach(lines.sorted { $0.weekFocusedSec > $1.weekFocusedSec }.prefix(4)) { l in
+                HStack(alignment: .bottom, spacing: 8) {
+                    Text(l.name).lineLimit(1).frame(width: Theme.labelWidth, alignment: .leading)
+                    Baseline(fraction: l.weeklyGoalSec.map { Double(l.weekFocusedSec) / Double(max(1, $0)) } ?? 0, height: 10)
+                    Text(spentText(l.weekFocusedSec)).frame(width: 68, alignment: .trailing)
+                }
+                .font(.stintFixed(15))
+            }
+            Spacer(minLength: 0)
         }
-        .configurationDisplayName("Today")
-        .description("Focused time against today's goals, and points.")
-        .supportedFamilies([.systemSmall])
     }
 }
 
@@ -84,15 +79,15 @@ struct DayLineWidget: Widget {
             Group {
                 if let l = e.snapshot?.day, let s = e.snapshot {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("\(spokenTime(l.focusedSec)) · \(doneText(l))").font(.headline).lineLimit(1).minimumScaleFactor(0.7).widgetAccentable()
-                        DayLineBar(line: l, now: e.date, height: 12, track: .primary.opacity(0.25), mono: true, tickSpace: 8)
+                        Text("\(spentText(l.focusedSec)), \(l.done) of \(l.total)").font(.stintFixed(17, .bold)).lineLimit(1).minimumScaleFactor(0.7).widgetAccentable()
+                        DayLineBar(line: l, height: 9, ink: .primary, ticks: false)
                         Text(e.date.timeIntervalSince(s.generatedAt) > 30 * 60
-                             ? "As of \(s.generatedAt.formatted(date: .omitted, time: .shortened))" : timeLeft(l, at: e.date))
-                            .font(.caption).lineLimit(1)
+                             ? "As of \(clockText(s.generatedAt))" : timeLeft(l, at: e.date))
+                            .font(.stintFixed(13)).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .combine)
-                } else if e.snapshot != nil { Text("Open Stint to start your day").font(.caption) } else { OpenStint() }
+                } else if e.snapshot != nil { Text("Open Stint to start your day").font(.stintFixed(15)) } else { OpenStint() }
             }
             .containerBackground(.clear, for: .widget)
         }
@@ -104,5 +99,5 @@ struct DayLineWidget: Widget {
 
 @main
 struct StintWidgets: WidgetBundle {
-    var body: some Widget { WeekWidget(); TodayWidget(); DayLineWidget(); LiveSessionWidget() }
+    var body: some Widget { WeekWidget(); DayLineWidget(); LiveSessionWidget() }
 }

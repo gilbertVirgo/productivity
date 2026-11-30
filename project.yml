@@ -32,7 +32,7 @@ targets:
     sources:
       - Mac
       - path: SharedUI
-        excludes: [WeekBars.swift, SnapshotStore.swift, StintActivity.swift, DayLineBar.swift]
+        excludes: [SnapshotStore.swift, StintActivity.swift]
     dependencies:
       - package: Core
       - package: Core
@@ -45,6 +45,8 @@ targets:
         CFBundleName: Stint
         CFBundleDisplayName: Stint
         LSMultipleInstancesProhibited: true
+        ATSApplicationFontsPath: .
+        NSRequiresAquaSystemAppearance: true
         StintSupabaseURL: $(STINT_SUPABASE_URL)
         StintSupabaseAnonKey: $(STINT_SUPABASE_ANON_KEY)
         StintShareURL: $(STINT_SHARE_URL)
@@ -102,6 +104,8 @@ targets:
         NSMicrophoneUsageDescription: "Stint listens while you dictate tasks. Audio stays on this device."
         NSSpeechRecognitionUsageDescription: "Stint turns your dictation into text on this device, then into a task list."
         UILaunchScreen: {}
+        UIUserInterfaceStyle: Light
+        UIAppFonts: [Archivo-Regular.ttf, Archivo-SemiBold.ttf, Archivo-Bold.ttf, Archivo-Dial.ttf]
         NSPhotoLibraryAddUsageDescription: "Stint saves your goals and run-down pictures to Photos when you ask it to."
         NSSupportsLiveActivities: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
@@ -147,7 +151,8 @@ targets:
     sources:
       - Widgets
       - SharedUI/Theme.swift
-      - SharedUI/WeekBars.swift
+      - SharedUI/Parts.swift
+      - SharedUI/Fonts
       - SharedUI/SnapshotStore.swift
       - SharedUI/DayLineBar.swift
       - SharedUI/StintActivity.swift
@@ -157,6 +162,7 @@ targets:
       path: Widgets/Info.plist
       properties:
         CFBundleDisplayName: Stint
+        UIAppFonts: [Archivo-Regular.ttf, Archivo-SemiBold.ttf, Archivo-Bold.ttf, Archivo-Dial.ttf]
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:

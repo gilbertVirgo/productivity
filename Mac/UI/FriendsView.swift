@@ -13,50 +13,48 @@ struct FriendsView: View {
     private var signedIn: Bool { if case .signedIn = sync.state { true } else { false } }
 
     var body: some View {
-        Form {
+        VStack(alignment: .leading, spacing: 22) {
+            Text("Friends").font(.stint(26, .bold)).accessibilityAddTraits(.isHeader)
             if !signedIn {
-                Text("Sign in under Account to share your goals with friends.").foregroundStyle(.secondary)
+                Text("Sign in under Account to share your goals with friends.")
             } else {
-                Section {
-                    Text("Friends see only the projects you mark \u{201C}Show on share page\u{201D}, by the name you give them, with this week's goals and results. Never project names, tasks, apps, sites or points.")
-                        .foregroundStyle(.secondary)
-                }
-                Section("New link") {
-                    TextField("Who is it for? Only you see this.", text: $label)
-                    Button("Create link") { Task { await create() } }.disabled(busy)
-                }
-                Section("Links") {
-                    if links.isEmpty { Text("No links yet.").foregroundStyle(.secondary) }
-                    ForEach(links) { link in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(link.friendLabel.isEmpty ? "Unnamed link" : link.friendLabel)
-                                Text("Created \(link.createdAt.formatted(date: .abbreviated, time: .omitted))")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if let url = sync.shareURL(link) {
-                                ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
-                                Button("Copy") {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                Text("Friends see only the projects you share, by the name you give them, with this week’s goals and last week’s results. Never project names, tasks, apps or websites.")
+                    .foregroundStyle(Theme.soft).fixedSize(horizontal: false, vertical: true)
+                VStack(spacing: 0) {
+                    ForEach(Array(links.enumerated()), id: \.element.id) { i, link in
+                        Row(i == 0 ? "Links" : "", opens: i == 0) {
+                            Text(link.friendLabel.isEmpty ? "Unnamed link" : link.friendLabel)
+                            Text("Made \(link.createdAt.formatted(date: .abbreviated, time: .omitted))").font(.stint(13)).foregroundStyle(Theme.soft)
+                        } value: {
+                            HStack(spacing: 14) {
+                                if let url = sync.shareURL(link) {
+                                    ShareLink(item: url) { Text("Share") }
+                                    Button("Copy") {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                                    }
                                 }
+                                Button("Revoke") { revoking = link }.buttonStyle(WordStyle(size: 15, color: Theme.error, height: 20))
                             }
-                            Button("Revoke", role: .destructive) { revoking = link }
+                            .buttonStyle(WordStyle(size: 15, height: 20))
                         }
                     }
+                    Row("New link", opens: true) {
+                        TextField("Who is it for?", text: $label, prompt: Text("Who is it for? Only you see this").foregroundStyle(Theme.soft))
+                            .onSubmit { Task { await create() } }
+                    } value: {
+                        Button("Make link") { Task { await create() } }.buttonStyle(WordStyle(size: 15, height: 20)).disabled(busy)
+                    }
                 }
-                if let error { Text(error).foregroundStyle(Theme.warn) }
+                if let error { Text(error).foregroundStyle(Theme.error) }
             }
         }
-        .formStyle(.grouped)
-        .navigationTitle("Friends")
         .task(id: signedIn) { await load() }
         .confirmationDialog("Revoke this link?", isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
                             presenting: revoking) { link in
             Button("Revoke", role: .destructive) { Task { await revoke(link) } }
         } message: { _ in
-            Text("Anyone with it will see \u{201C}This link isn't active.\u{201D} You can make a new one later.")
+            Text("Anyone with it will see \u{201C}This link isn’t active.\u{201D} You can make a new one later.")
         }
     }
 

@@ -8,11 +8,11 @@ struct MenuBarLabel: View {
     var body: some View {
         if let p = app.project {
             if app.tracker.onBreak {
-                Text("Break \(app.todayStats().breakLeftSec / 60)m").monospacedDigit()
+                Text("Break \(spentText(app.breakSec))").monospacedDigit()
             } else {
                 HStack(spacing: 4) {
                     Image(systemName: p.icon ?? "circle.fill")
-                    Text("\(p.menuTitle) \(hoursMinutes(app.focusedToday(p.id)))").monospacedDigit()
+                    Text("\(p.menuTitle) \(spentText(app.focusedToday(p.id)))").monospacedDigit()
                 }
             }
         } else {
@@ -21,131 +21,154 @@ struct MenuBarLabel: View {
     }
 }
 
-/// Menu bar panel (spec 2026-11-27 §6): now bar, the card column, quick add.
+/// Menu bar panel: the dial, the day line, the tasks, the add field.
 struct MenuBarView: View {
     @Environment(AppState.self) private var app
     @Environment(\.openWindow) private var openWindow
     @Query private var tasks: [TaskItem]
     @Query(filter: #Predicate<Project> { $0.archivedAt == nil }, sort: \Project.name) private var projects: [Project]
+    @State private var listHeight: CGFloat = 120
+
+    var body: some View {
+        let board = Board.make(tasks: tasks, trackedProjectID: app.tracker.currentID, now: app.now, calendar: PeriodCalendar(timeZone: .current))
+        VStack(spacing: 0) {
+            MacDial(current: board.current, projects: projects, size: 132)
+            if app.automationDenied {
+                Text("Website checks are off. Allow Stint to control Safari and Chrome in System Settings, Privacy & Security, Automation.")
+                    .font(.stint(13)).foregroundStyle(Theme.error).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 12)
+            }
+            DayLineView(line: app.dayLine(tasks), now: app.now, running: app.isFocusing).padding(.horizontal, 16).padding(.vertical, 12)
+            // The panel sizes to its content; a ScrollView has no ideal height, so measure the list and cap it.
+            ScrollView {
+                MacTaskList(board: board, projects: projects).padding(.horizontal, 16)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
+            }
+            .frame(height: min(300, max(36, listHeight)))
+            Rule()
+            MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.tracker.currentID)
+                .padding(.horizontal, 16).frame(height: 44)
+            Theme.line.frame(height: 1).padding(.horizontal, 16)
+            HStack(spacing: 16) {
+                Text(app.hotkeyUnavailable ? "Switch shortcut is taken by another app" : "Switch: ⌃⌥Space").font(.stint(13)).foregroundStyle(Theme.soft)
+                Spacer()
+                Button("Open Stint") { NSApp.activate(); openWindow(id: "main") }
+                Button("Quit") { app.stop(); NSApplication.shared.terminate(nil) }
+            }
+            .buttonStyle(WordStyle(size: 13)).padding(.horizontal, 16).frame(height: 40)
+        }
+        .frame(width: 400)
+        .stintLook()
+        .onAppear { app.now = Date() }
+    }
+}
+
+/// What's tracked right now, on this Mac.
+struct MacDial: View {
+    @Environment(AppState.self) private var app
+    let current: TaskItem?
+    let projects: [Project]
+    let size: CGFloat
+    /// Space for the window's own buttons.
+    var top: CGFloat = 0
+
+    var body: some View {
+        let tone: Color = app.project == nil ? Theme.paper : app.tracker.onBreak || app.isPaused ? Theme.grey
+            : app.tracker.isOffTask ? Theme.ink : Theme.signal
+        dial.padding(.top, top).background(tone)
+            .contextMenu { if let t = current { TaskMenu(task: t, projects: projects, edit: nil) } }
+    }
+
+    @ViewBuilder private var dial: some View {
+        if let p = app.project, let e = app.tracker.engine {
+            let focused = e.totals(at: app.now).focusedSec
+            if e.onBreak {
+                Dial(tone: .grey, left: "On break", right: "since \(clockText(app.now.addingTimeInterval(-Double(app.breakSec))))", figure: runningText(app.breakSec),
+                     task: "\(p.name) is waiting", size: size) {
+                    Button("Resume") { app.resume() }.buttonStyle(BlockStyle(filled: true))
+                    stop
+                }
+            } else if app.isPaused {
+                Dial(tone: .grey, left: p.name, right: "Paused", figure: runningText(focused), task: "Waiting for you to come back", size: size) { pause; stop }
+            } else if e.isOffTask {
+                OffTaskDial(size: size) { Button("Stop") { app.stop() }.buttonStyle(BlockStyle(fills: false)).accessibilityLabel("Stop tracking") }
+            } else {
+                Dial(tone: .signal, left: p.name, right: "since \(clockText(e.startedAt))", figure: runningText(focused),
+                     task: current?.title ?? "Click a task to name this stint", size: size) {
+                    if let current {
+                        Button("Done") { Board.complete(current, now: .now); app.tasksChanged() }.buttonStyle(BlockStyle(filled: true))
+                    }
+                    pause; stop
+                }
+            }
+        } else {
+            Dial(tone: .paper, left: "Not tracking", right: Date.now.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)),
+                 figure: spentText(app.todayStats().focusedSec), task: "Click a task to start", size: size)
+        }
+    }
+
+    private var pause: some View { Button("Break") { app.takeBreak() }.buttonStyle(BlockStyle()) }
+    private var stop: some View { Button("Stop") { app.stop() }.buttonStyle(BlockStyle()).accessibilityLabel("Stop tracking") }
+}
+
+/// Off task, in the panel and as the nudge.
+struct OffTaskDial<More: View>: View {
+    @Environment(AppState.self) private var app
+    let size: CGFloat
+    @ViewBuilder var more: More
+
+    var body: some View {
+        let front = app.tracker.front
+        let start = app.tracker.engine?.events.last { $0.type == .offtaskStart }?.at ?? app.now
+        Dial(tone: .ink, left: "Off task", right: front.map { $0.host ?? appName($0.bundleID) } ?? "",
+             figure: runningText(Int(app.now.timeIntervalSince(start))),
+             task: "This time doesn’t count for \(app.project?.name ?? "this project")", size: size) {
+            Button("Back to \(app.tracker.engine?.lastOnTaskBundleID.map(appName) ?? "work")") { app.backToTask() }.buttonStyle(BlockStyle(filled: true))
+            Button("It’s work") { app.allowCurrent() }.buttonStyle(BlockStyle(fills: false))
+                .help("Adds \(front.map { $0.host ?? appName($0.bundleID) } ?? "this") to \(app.project?.name ?? "this project")’s list")
+            more
+        }
+    }
+}
+
+extension OffTaskDial where More == EmptyView {
+    init(size: CGFloat) { self.init(size: size) { EmptyView() } }
+}
+
+/// Next, Later, Done. The current task is on the dial.
+struct MacTaskList: View {
+    let board: Board
+    let projects: [Project]
     @State private var showDone = false
 
     var body: some View {
-        let stats = app.todayStats()
-        let board = Board.make(tasks: tasks, trackedProjectID: app.tracker.currentID, now: app.now, calendar: PeriodCalendar(timeZone: .current))
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(Date.now.formatted(.dateTime.weekday(.wide).day().month())).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer()
-                Text("Today \(hoursMinutes(stats.focusedSec)) · \(stats.points >= 0 ? "+" : "")\(stats.points) pts")
-                    .font(.caption).foregroundStyle(.secondary)
+        let next = board.active.filter { $0.id != board.current?.id }
+        VStack(spacing: 0) {
+            if board.active.isEmpty && board.pending.isEmpty && board.doneToday.isEmpty {
+                Row(opens: true) { Text(projects.isEmpty ? "Add a project in Stint, then add a task below." : "Add a task below. Click a task to work on it.") }
             }
-            MacNowBar(current: board.current, breakLeftSec: stats.breakLeftSec)
-            if app.nudge != nil {
-                HStack {
-                    Text("Off task").foregroundStyle(Theme.warn).bold()
-                    Spacer()
-                    Button("Back to work") { app.backToTask() }
+            group("Next", next)
+            group("Later", board.pending)
+            if !board.doneToday.isEmpty {
+                Button { showDone.toggle() } label: {
+                    Row("Done \(board.doneToday.count)", opens: true) { Text(showDone ? "Hide" : "Show") }.contentShape(Rectangle())
                 }
-                .padding(8).background(Theme.warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            }
-            if app.automationDenied {
-                Text("Site checks are off — allow Stint to control Safari/Chrome in System Settings › Privacy & Security › Automation")
-                    .font(.caption).foregroundStyle(Theme.warn)
-            }
-            cards(board).frame(height: listHeight(board))
-            MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.tracker.currentID)
-            Divider()
-            HStack {
-                Text(app.hotkeyUnavailable ? "Hotkey unavailable" : "Switch anywhere: ⌃⌥Space").foregroundStyle(.secondary)
-                Spacer()
-                Button("Open Stint") { NSApp.activate(); openWindow(id: "main") }.buttonStyle(.link)
-                Button("Quit") { app.stop(); NSApplication.shared.terminate(nil) }.buttonStyle(.link)
-            }.font(.caption)
-        }
-        .padding(14).frame(width: 360)
-        .onAppear { app.now = Date() }
-    }
-
-    private func cards(_ board: Board) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 4) {
-                if board.active.isEmpty && board.pending.isEmpty && board.doneToday.isEmpty {
-                    Text(projects.isEmpty ? "Add a project in Stint, then add a card below." : "Add a card below. Click a card to work on it.")
-                        .foregroundStyle(.secondary).padding(.vertical, 8)
-                }
-                group("ACTIVE", board.active) { MacCardRow(task: $0, isCurrent: $0.id == board.current?.id, projects: projects) }
-                group("PENDING", board.pending) { MacCardRow(task: $0, isCurrent: false, projects: projects) }
-                if !board.doneToday.isEmpty {
-                    Button { showDone.toggle() } label: {
-                        HStack(spacing: 4) {
-                            Text("COMPLETED TODAY · \(board.doneToday.count)")
-                            Image(systemName: "chevron.right").rotationEffect(.degrees(showDone ? 90 : 0))
-                        }
-                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 6)
-                    }
-                    .buttonStyle(.plain)
-                    if showDone { ForEach(board.doneToday) { MacCardRow(task: $0, isCurrent: false, projects: projects) } }
-                }
+                .buttonStyle(.plain)
+                if showDone { group("", board.doneToday) }
             }
         }
     }
 
-    @ViewBuilder private func group(_ title: String, _ items: [TaskItem], row: @escaping (TaskItem) -> MacCardRow) -> some View {
-        if !items.isEmpty {
-            Text("\(title) · \(items.count)").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 6)
-            ForEach(items) { row($0) }
-        }
-    }
-
-    /// The panel sizes to its content; a ScrollView has no ideal height, so estimate it and cap it.
-    private func listHeight(_ b: Board) -> CGFloat {
-        let rows = b.active.count + b.pending.count + (showDone ? b.doneToday.count : 0)
-        let headers = [b.active, b.pending, b.doneToday].filter { !$0.isEmpty }.count
-        return min(420, max(36, CGFloat(rows) * 50 + CGFloat(headers) * 26))
+    private func group(_ label: String, _ items: [TaskItem]) -> some View {
+        ForEach(Array(items.enumerated()), id: \.element.id) { i, t in MacTaskRow(task: t, label: i == 0 ? label : "", projects: projects) }
     }
 }
 
-private struct MacNowBar: View {
-    @Environment(AppState.self) private var app
-    let current: TaskItem?
-    let breakLeftSec: Int
-
-    var body: some View {
-        HStack(spacing: 10) {
-            if let p = app.project {
-                ProjectIcon(name: p.name, colorHex: p.colorHex, icon: p.icon, size: 34)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(p.name).font(.callout.weight(.semibold)).lineLimit(1)
-                    Text(app.tracker.onBreak ? "On break · \(breakLeftSec / 60)m left" : app.tracker.isOffTask ? "Off task" : current?.title ?? "Focused")
-                        .font(.caption).foregroundStyle(app.tracker.isOffTask ? Theme.warn : .secondary).lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                Text(remainingText(app.tracker.engine?.totals(at: app.now).focusedSec ?? 0)).font(.title3.weight(.semibold).monospacedDigit())
-                Button { app.tracker.onBreak ? app.resume() : app.takeBreak() } label: {
-                    Image(systemName: app.tracker.onBreak ? "play.fill" : "cup.and.saucer")
-                }
-                .help(app.tracker.onBreak ? "Resume" : "Take a break (\(breakLeftSec / 60) min left today)")
-                Button { app.stop() } label: { Image(systemName: "stop.fill") }.help("Stop tracking")
-            } else {
-                Image(systemName: "timer").font(.title3).frame(width: 34, height: 34)
-                    .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Not tracking").font(.callout.weight(.semibold))
-                    Text("Click a card to start").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-        }
-        .buttonStyle(.bordered).buttonBorderShape(.circle)
-        .padding(8).background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-    }
-}
-
-/// One card. Click = current (and switch). Hover shows ✓; right-click for the rest.
-private struct MacCardRow: View {
+/// Click = current (and switch). Hover swaps the project for Done; right-click for the rest.
+private struct MacTaskRow: View {
     @Environment(AppState.self) private var app
     let task: TaskItem
-    let isCurrent: Bool
+    let label: String
     let projects: [Project]
     @State private var hover = false
     @State private var editing = false
@@ -153,64 +176,56 @@ private struct MacCardRow: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        let color = Color(hex: task.project?.colorHex ?? "#8E8E93")
         let done = task.state == .done
-        HStack(spacing: 6) {
-            Button { app.tap(task) } label: {
-                HStack(spacing: 10) {
-                    if done {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(color)
-                    } else {
-                        RoundedRectangle(cornerRadius: 2).fill(color.opacity(task.state == .pending ? 0.45 : 1)).frame(width: 4)
-                    }
-                    VStack(alignment: .leading, spacing: 3) {
-                        if editing {
-                            TextField("Title", text: $title).textFieldStyle(.plain).focused($focused)
-                                .onSubmit { Board.retitle(task, title, now: .now); app.tasksChanged(); editing = false }
-                                .onExitCommand { editing = false }
-                        } else {
-                            Text(task.title).font(.callout).strikethrough(done).foregroundStyle(done ? .secondary : .primary).lineLimit(2)
-                        }
-                        if !done {
-                            HStack(spacing: 6) {
-                                ProjectChip(project: task.project, size: 14)
-                                if isCurrent { Text("Now").font(.caption.weight(.semibold)) }
-                            }
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .contentShape(Rectangle())
+        Row(label, opens: !label.isEmpty) {
+            if editing {
+                TextField("Task", text: $title).focused($focused)
+                    .onSubmit { Board.retitle(task, title, now: .now); app.tasksChanged(); editing = false }
+                    .onExitCommand { editing = false }
+            } else {
+                Text(task.title).strikethrough(done).foregroundStyle(done ? Theme.soft : Theme.ink).lineLimit(2)
+                    .underline(hover && !done, color: Theme.ink)
             }
-            .buttonStyle(.plain)
+        } value: {
             if hover && !done && !editing {
-                Button { Board.complete(task, now: .now); app.tasksChanged() } label: { Image(systemName: "checkmark.circle") }
-                    .buttonStyle(.plain).help("Complete").accessibilityLabel("Complete")
+                Button("Done") { Board.complete(task, now: .now); app.tasksChanged() }
+                    .buttonStyle(WordStyle(size: 13, height: 20)).accessibilityLabel("Mark \(task.title) done")
+            } else {
+                Text(task.project?.menuTitle ?? "").frame(minHeight: 20)
             }
         }
-        .padding(.vertical, 6).padding(.horizontal, 8)
-        .background(isCurrent ? color.opacity(0.12) : hover ? Color.secondary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(isCurrent ? color : .clear, lineWidth: 1.5))
+        .contentShape(Rectangle())
+        .onTapGesture { if !editing { app.tap(task) } }
         .onHover { hover = $0 }
-        .contextMenu {
-            if !done { Button("Complete") { Board.complete(task, now: .now); app.tasksChanged() } }
-            if task.state == .active { Button("Back to Pending") { Board.toPending(task, now: .now); app.tasksChanged() } }
-            Button("Edit title") { title = task.title; editing = true; focused = true }
-            Menu("Change project") {
-                ForEach(projects) { p in
-                    Button(p.name) { Board.move(task, to: p, now: .now); app.tasksChanged() }.disabled(p.id == task.project?.id)
-                }
-            }
-            Divider()
-            Button("Delete", role: .destructive) { Board.delete(task, now: .now); app.tasksChanged() }
-        }
-        .accessibilityLabel("\(task.title), \(task.project?.name ?? "")\(isCurrent ? ", current" : "")")
+        .contextMenu { TaskMenu(task: task, projects: projects) { title = task.title; editing = true; focused = true } }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(task.title), \(task.project?.name ?? "")").accessibilityAddTraits(.isButton)
+        .accessibilityAction { app.tap(task) }
     }
 }
 
-/// Project menu + field. Return adds the card to the top of Pending.
-private struct MacQuickAdd: View {
+private struct TaskMenu: View {
+    @Environment(AppState.self) private var app
+    let task: TaskItem
+    let projects: [Project]
+    let edit: (() -> Void)?
+
+    var body: some View {
+        if task.state != .done { Button("Done") { Board.complete(task, now: .now); app.tasksChanged() } }
+        if task.state == .active { Button("Move to Later") { Board.toPending(task, now: .now); app.tasksChanged() } }
+        if let edit { Button("Edit task", action: edit) }
+        Menu("Change project") {
+            ForEach(projects) { p in
+                Button(p.name) { Board.move(task, to: p, now: .now); app.tasksChanged() }.disabled(p.id == task.project?.id)
+            }
+        }
+        Divider()
+        Button("Delete", role: .destructive) { Board.delete(task, now: .now); app.tasksChanged() }
+    }
+}
+
+/// Project menu + field. Return adds the task to the top of Later.
+struct MacQuickAdd: View {
     @Environment(AppState.self) private var app
     @Environment(\.modelContext) private var ctx
     let projects: [Project]
@@ -223,15 +238,18 @@ private struct MacQuickAdd: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
             Menu {
                 ForEach(projects) { p in Button(p.name) { chosen = p.id } }
             } label: {
-                Text(project?.menuTitle ?? "Project")
+                Text(project?.menuTitle ?? "Project").font(.stint(15, .semibold)).lineLimit(1)
             }
-            .menuStyle(.borderlessButton).fixedSize()
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .frame(width: Theme.labelWidth, alignment: .leading)
             .disabled(projects.isEmpty)
-            TextField("Add a task", text: $title).textFieldStyle(.roundedBorder)
+            .accessibilityLabel("Project for new task: \(project?.name ?? "none")")
+            TextField("Add a task", text: $title, prompt: Text("Add a task").foregroundStyle(Theme.soft))
+                .font(.stint(15))
                 .onSubmit {
                     guard let p = project, Board.add(title: title, project: p, in: ctx, now: .now) != nil else { return }
                     title = ""; chosen = nil

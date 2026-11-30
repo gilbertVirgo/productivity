@@ -18,7 +18,7 @@ struct WindDownView: View {
         Group {
             if sync.today.finished {
                 SharePicture(title: "Share the run-down", namesKey: "rundown.names", dismissTitle: "Close", close: close) {
-                    RundownPicture(date: .now, rundown: Rundown.make(done: done, lines: lines), names: $0)
+                    RundownPicture(date: .now, rundown: Rundown.make(done: done, lines: lines), line: sync.dayLine(tasks), names: $0)
                 }
             } else { wrapUp }
         }
@@ -28,62 +28,65 @@ struct WindDownView: View {
     private var wrapUp: some View {
         let plan = sync.today, open = WindDown.unfinished(plan, tasks: tasks), done = done
         let r = Rundown.make(done: done, lines: lines)
-        return NavigationStack {
-            List {
-                Section {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("That’s the day").font(.title.bold())
-                        Text("\(done.count) \(done.count == 1 ? "task" : "tasks") done" + (r.showsTime ? ", \(spokenTime(r.totalSec)) focused" : ""))
-                            .foregroundStyle(.secondary)
-                        if checking { Text("Updating…").font(.footnote).foregroundStyle(.secondary) }
-                        else if sync.lastError != nil, let s = sync.snapshot {
-                            Text("Focused time as of \(s.generatedAt.formatted(date: .omitted, time: .shortened))").font(.footnote).foregroundStyle(Theme.warn)
-                        } else if sync.snapshot == nil {
-                            Text("Focused time isn’t available right now.").font(.footnote).foregroundStyle(Theme.warn)
-                        }
-                    }
-                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-                }
-                if !done.isEmpty {
-                    Section("Done") {
-                        ForEach(done) { t in
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(t.title)
-                                Text((t.project?.name ?? "") + (plan.isPlanned && !plan.taskIDs.contains(t.id) ? " · Not planned" : ""))
-                                    .font(.footnote).foregroundStyle(.secondary)
+        let count = "\(done.count) \(done.count == 1 ? "task" : "tasks") done"
+        return VStack(spacing: 0) {
+            TopRow(title: "Wind down", leave: "Not yet", close: close) { EmptyView() }
+            ScrollView {
+                VStack(spacing: 0) {
+                    Dial(tone: .paper, left: "That’s the day", right: Date.now.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)),
+                         figure: r.showsTime ? spentText(r.totalSec) : "\(done.count)", task: count, note: note)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                    VStack(alignment: .leading, spacing: 16) {
+                        if !open.isEmpty {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text("Not finished").font(.stint(17, .bold)).padding(.bottom, 6).accessibilityAddTraits(.isHeader)
+                                ForEach(open) { t in choice(t) }
                             }
                         }
-                    }
-                }
-                if !open.isEmpty {
-                    Section("Not finished") {
-                        ForEach(open) { t in
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(t.title)
-                                Text(t.project?.name ?? "").font(.footnote).foregroundStyle(.secondary)
-                                Picker("What to do with \(t.title)", selection: Binding(get: { choices[t.id] ?? .tomorrow }, set: { choices[t.id] = $0 })) {
-                                    Text("Tomorrow").tag(WindDown.Choice.tomorrow)
-                                    Text("It’s done").tag(WindDown.Choice.done)
-                                    Text("Drop").tag(WindDown.Choice.drop)
+                        VStack(spacing: 0) {
+                            ForEach(Array(done.enumerated()), id: \.element.id) { i, t in
+                                Row(i == 0 ? "Done" : "", opens: i == 0) { Text(t.title) } value: {
+                                    Text(plan.isPlanned && !plan.taskIDs.contains(t.id) ? "Not planned" : t.project?.menuTitle ?? "")
                                 }
-                                .pickerStyle(.segmented).labelsHidden()
                             }
-                            .padding(.vertical, 4)
                         }
                     }
+                    .padding(16)
                 }
             }
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Not yet", action: close) } }
-            .navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 4) {
-                    Button { finish(open) } label: { Text("Finish and share").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 36) }
-                        .buttonStyle(.borderedProminent)
-                    Button("Finish without sharing") { finish(open); close() }.frame(minHeight: 44)
-                }
-                .padding(.horizontal, 16).padding(.top, 8).background(.bar)
+            HStack(spacing: 8) {
+                Button("Finish and share") { finish(open) }.buttonStyle(BlockStyle(filled: true, height: 52))
+                Button("Finish") { finish(open); close() }.buttonStyle(BlockStyle(height: 52)).frame(width: 120)
             }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .overlay(alignment: .top) { Rule() }
         }
+        .background(Theme.paper.ignoresSafeArea())
+    }
+
+    private var note: String? {
+        if checking { return "Updating" }
+        guard let s = sync.snapshot else { return "Focused time isn’t available right now." }
+        return sync.lastError != nil ? "Focused time as of \(clockText(s.generatedAt))" : nil
+    }
+
+    private func choice(_ t: TaskItem) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(t.title).frame(maxWidth: .infinity, alignment: .leading)
+                Text(t.project?.menuTitle ?? "").font(.stint(15)).foregroundStyle(Theme.soft)
+            }
+            HStack(spacing: -2) {
+                ForEach(WindDown.Choice.allCases, id: \.self) { c in
+                    let on = (choices[t.id] ?? .tomorrow) == c
+                    Button(c == .tomorrow ? "Tomorrow" : c == .done ? "It’s done" : "Drop") { choices[t.id] = c }
+                        .buttonStyle(BlockStyle(filled: on, height: 44)).accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            .accessibilityElement(children: .contain).accessibilityLabel("What to do with \(t.title)")
+        }
+        .padding(.top, 10).padding(.bottom, 14)
+        .overlay(alignment: .top) { Rule() }
     }
 
     private func finish(_ open: [TaskItem]) {

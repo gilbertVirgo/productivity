@@ -3,161 +3,162 @@ import SwiftData
 import Core
 import StintData
 
-/// Progress (spec 2026-11-27 §5): Today, This week, Rewards, goal history in one scroll.
-struct ProgressSheet: View {
-    let windDown: () -> Void
-    @Environment(PhoneSync.self) private var sync
-    @Environment(\.dismiss) private var dismiss
-    @Query private var tasks: [TaskItem]
-
-    var body: some View {
-        let lines = sync.snapshot?.lines ?? []
-        NavigationStack {
-            List {
-                Section("Today") {
-                    LabeledContent("Focused", value: hoursMinutes(sync.snapshot?.todayFocusedSec ?? 0))
-                    LabeledContent("Points", value: "\(sync.snapshot?.pointsToday ?? 0)")
-                    LabeledContent("Cards done", value: "\(sync.board(tasks).doneToday.count)")
-                    ForEach(lines) { l in
-                        HStack {
-                            Circle().fill(Color(hex: l.colorHex)).frame(width: 10, height: 10)
-                            Text(l.name)
-                            Spacer()
-                            Text(hoursMinutes(l.todayFocusedSec)).monospacedDigit().foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                if !lines.isEmpty { Section("This week") { WeekBars(lines: lines) } }
-                Section { Button("Wind down", systemImage: "moon") { dismiss(); windDown() } }
-                RewardsSections()
-                GoalHistorySections()
-            }
-            .navigationTitle("Progress").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .refreshable { await sync.refresh() }
-        }
-    }
-}
-
-/// Settings (spec §5): projects, pings, account.
+/// Settings: projects, reminders, account.
 struct SettingsSheet: View {
     @Environment(PhoneSync.self) private var sync
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var ctx
     @Query(filter: #Predicate<Project> { $0.archivedAt == nil }, sort: \Project.createdAt) private var projects: [Project]
-    @State private var created: Project?
+    @State private var path: [Project] = []
+    @State private var createdID: UUID?
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    ForEach(projects) { p in
-                        NavigationLink { ProjectEditorView(project: p) } label: {
-                            HStack(spacing: 12) {
-                                ProjectIcon(name: p.name, colorHex: p.colorHex, icon: p.icon, size: 28)
-                                Text(p.name)
-                                Spacer()
-                                if let h = p.weeklyHoursGoal { Text("\(h.formatted())h/wk").foregroundStyle(.secondary) }
+        NavigationStack(path: $path) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Settings").font(.stint(26, .bold)).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button("Close") { dismiss() }.buttonStyle(WordStyle())
+                }
+                .padding(.horizontal, 16).padding(.top, 8)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        VStack(spacing: 0) {
+                            Heading("Projects")
+                            ForEach(Array(projects.enumerated()), id: \.element.id) { i, p in
+                                Button { createdID = nil; path.append(p) } label: {
+                                    ProjectRow(project: p, opens: i == 0)
+                                }
+                                .buttonStyle(.plain)
                             }
+                            Button {
+                                let p = Project.makeNew(in: ctx); ctx.saveLogged()
+                                createdID = p.id; path.append(p)
+                            } label: { Row(opens: projects.isEmpty, bold: false) { Text("New project").fontWeight(.semibold) }.contentShape(Rectangle()) }
+                            .buttonStyle(.plain)
                         }
+                        RemindersSection()
+                        AccountSection()
+                        Text("On-task apps, websites and friends’ links are set on your Mac.").font(.stint(15)).foregroundStyle(Theme.soft)
                     }
-                    Button("New project", systemImage: "plus") {
-                        created = Project.makeNew(in: ctx); ctx.saveLogged()
-                    }
-                } header: { Text("Projects") } footer: { Text("App and site allowlists, treats and break allowance are set on your Mac.") }
-                PingsSection()
-                Section("Account") {
-                    NavigationLink("Account") { AccountView() }
+                    .padding(16)
                 }
             }
-            .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .navigationDestination(item: $created) { ProjectEditorView(project: $0, isNew: true) }
+            .background(Theme.paper)
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: Project.self) { p in ProjectEditorView(project: p, isNew: p.id == createdID, close: { dismiss() }) }
         }
     }
 }
 
-/// Settings › Project: name, short name, colour, icon, goals, flags, archive.
+private struct ProjectRow: View {
+    let project: Project
+    let opens: Bool
+    @Environment(\.dynamicTypeSize) private var type
+    var body: some View {
+        Row(opens: opens) {
+            Text(project.name)
+        } value: {
+            Text(project.weeklyHoursGoal.map { "\(goalText(Int($0 * 3600))) a week" } ?? "No goal")
+        }
+        .overlay(alignment: .leading) {
+            if !type.isAccessibilitySize { ProjectIcon(name: project.name, icon: project.icon, size: 18).frame(width: 28, alignment: .leading) }
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+/// Settings › Project.
 struct ProjectEditorView: View {
     @Bindable var project: Project
     var isNew = false
+    let close: () -> Void
     @Environment(PhoneSync.self) private var sync
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmArchive = false
 
     private func edit<T>(_ kp: ReferenceWritableKeyPath<Project, T>) -> Binding<T> {
         Binding(get: { project[keyPath: kp] }, set: { project[keyPath: kp] = $0; project.updatedAt = .now })
     }
 
     var body: some View {
-        Form {
-            Section {
-                HStack {
-                    Spacer()
-                    ProjectIcon(name: project.name, colorHex: project.colorHex, icon: project.icon, size: 72)
-                    Spacer()
-                }
-                .listRowBackground(Color.clear)
-            }
-            Section {
-                TextField("Name", text: edit(\.name))
-                TextField("Short name (menu bar)", text: Binding(
-                    get: { project.shortName ?? "" },
-                    set: { project.shortName = $0.isEmpty ? nil : $0; project.updatedAt = .now }))
-            }
-            Section("Colour") {
-                HStack {
-                    ForEach(ProjectColor.all, id: \.self) { hex in
-                        Button { project.colorHex = hex; project.updatedAt = .now } label: {
-                            Circle().fill(Color(hex: hex)).frame(width: 32, height: 32)
-                                .overlay(Circle().strokeBorder(.white, lineWidth: project.colorHex == hex ? 3 : 0))
-                                .overlay(Circle().strokeBorder(Color(hex: hex), lineWidth: project.colorHex == hex ? 1 : 0).padding(-3))
-                                .frame(minWidth: 44, minHeight: 44)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(hex).accessibilityAddTraits(project.colorHex == hex ? .isSelected : [])
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                Text(project.name.isEmpty ? "Project" : project.name).font(.stint(26, .bold)).accessibilityAddTraits(.isHeader)
+                VStack(spacing: 0) {
+                    Row("Name", opens: true, bold: false) { TextField("Name", text: edit(\.name)) }
+                    Row("Menu bar") {
+                        TextField("Short name", text: Binding(
+                            get: { project.shortName ?? "" },
+                            set: { project.shortName = $0.isEmpty ? nil : $0; project.updatedAt = .now }),
+                                  prompt: Text(project.menuTitle).foregroundStyle(Theme.soft))
                     }
+                    WeeklyGoalRow(value: project.weeklyHoursGoal) { project.weeklyHoursGoal = $0; project.updatedAt = .now }
+                    YesNoRow(label: "Off Mac", on: edit(\.offMac), detail: "No idle or off-task checks")
+                    YesNoRow(label: "Friends", on: edit(\.shared), detail: "See its goal on your page")
+                }
+                VStack(spacing: 0) {
+                    Heading("Icon")
+                    Rule().padding(.bottom, 12)
+                    IconPicker(selection: edit(\.icon))
+                }
+                if !isNew {
+                    Button("Archive project") { confirmArchive = true }.buttonStyle(WordStyle(color: Theme.error))
+                        .confirmationDialog("Archive \(project.name)?", isPresented: $confirmArchive, titleVisibility: .visible) {
+                            Button("Archive project", role: .destructive) {
+                                project.archivedAt = .now; project.updatedAt = .now
+                                sync.boardChanged(); dismiss()
+                            }
+                        } message: { Text("Its tasks leave your day. Time already tracked stays.") }
                 }
             }
-            Section("Icon") { IconPicker(selection: edit(\.icon), colorHex: project.colorHex).padding(.vertical, 4) }
-            Section("Goals") {
-                HoursGoalField(label: "Hours per week", value: project.weeklyHoursGoal) { project.weeklyHoursGoal = $0; project.updatedAt = .now }
-                HoursGoalField(label: "Hours per day", value: project.dailyHoursGoal) { project.dailyHoursGoal = $0; project.updatedAt = .now }
-            }
-            Section {
-                Toggle("Work happens off the Mac", isOn: edit(\.offMac))
-                Toggle("Show on share page", isOn: edit(\.shared))
-            }
-            if !isNew {
-                Section {
-                    Button("Archive project", role: .destructive) {
-                        project.archivedAt = .now; project.updatedAt = .now
-                        sync.boardChanged(); dismiss()
-                    }
-                }
-            }
+            .padding(16)
         }
-        .navigationTitle(project.name.isEmpty ? "Project" : project.name).navigationBarTitleDisplayMode(.inline)
-        .toolbar { if isNew { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } } }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Theme.paper)
+        .foregroundStyle(Theme.ink)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Theme.paper, for: .navigationBar)
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Close", action: close).font(.stint(17, .semibold)) } }
         .onDisappear { sync.boardChanged() }
     }
 }
 
-/// A goal in hours: empty = no goal. Invalid text is shown and not saved.
-private struct HoursGoalField: View {
+struct YesNoRow: View {
     let label: String
+    @Binding var on: Bool
+    var detail: String
+    var body: some View {
+        Button { on.toggle() } label: {
+            Row(label) { Text(detail).foregroundStyle(Theme.soft).font(.stint(15)) } value: {
+                Text(on ? "Yes" : "No").font(.stint(17, .semibold)).foregroundStyle(Theme.ink)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore).accessibilityLabel("\(label): \(detail)")
+        .accessibilityValue(on ? "Yes" : "No").accessibilityAddTraits(.isToggle)
+        .accessibilityAction { on.toggle() }
+    }
+}
+
+/// Hours a week: empty = no goal. Invalid text is shown and not saved.
+private struct WeeklyGoalRow: View {
     let set: (Double?) -> Void
     @State private var text: String
     @State private var error: String?
 
-    init(label: String, value: Double?, set: @escaping (Double?) -> Void) {
-        self.label = label; self.set = set
+    init(value: Double?, set: @escaping (Double?) -> Void) {
+        self.set = set
         _text = State(initialValue: value.map { $0.formatted() } ?? "")
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            LabeledContent(label) {
-                TextField("None", text: $text).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+        Row("Goal") {
+            VStack(alignment: .leading, spacing: 2) {
+                TextField("None", text: $text, prompt: Text("None").foregroundStyle(Theme.soft)).keyboardType(.decimalPad)
+                    .accessibilityLabel("Weekly goal in hours")
                     .onChange(of: text) { _, t in
                         switch GoalInput.parse(t) {
                         case .empty: error = nil; set(nil)
@@ -165,43 +166,56 @@ private struct HoursGoalField: View {
                         case .invalid(let m): error = m
                         }
                     }
+                if let error { Text(error).font(.stint(13)).foregroundStyle(Theme.error) }
             }
-            if let error { Text(error).font(.caption).foregroundStyle(Theme.warn) }
-        }
+        } value: { Text("hours a week") }
     }
 }
 
-/// Settings › Daily pings (spec 2026-11-30 §7).
-private struct PingsSection: View {
+/// Settings › Reminders (spec 2026-11-30 §7).
+private struct RemindersSection: View {
     @Environment(Pings.self) private var pings
     @Environment(\.openURL) private var openURL
     @State private var times: [Ping: Date] = [:]
 
     var body: some View {
-        @Bindable var pings = pings
-        Section {
-            Toggle("Weekday pings", isOn: $pings.on)
-                .onChange(of: pings.on) { _, on in if on, pings.status == .notDetermined { Task { await pings.requestPermission() } } }
+        VStack(alignment: .leading, spacing: 0) {
+            Heading("Reminders, weekdays")
+            Row(pings.on ? "On" : "Off", opens: true) {
+                if pings.on && pings.blocked { Text("Notifications are off for Stint, so reminders can’t show.").font(.stint(15)).foregroundStyle(Theme.error) }
+            } value: {
+                Button(pings.on ? "Turn off" : "Turn on") {
+                    pings.on.toggle()
+                    if pings.on, pings.status == .notDetermined { Task { await pings.requestPermission() } }
+                }
+                .buttonStyle(WordStyle(height: 24))
+            }
             if pings.on {
                 time("Plan my day", .morning)
                 time("Wind down", .evening)
-                if pings.status == .notDetermined { Button("Allow notifications") { Task { await pings.requestPermission() } } }
+                if pings.status == .notDetermined {
+                    Button("Allow notifications") { Task { await pings.requestPermission() } }.buttonStyle(WordStyle())
+                }
                 if pings.blocked {
-                    Button("Allow in iOS Settings") { if let u = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(u) } }
+                    Button("Allow in iOS Settings") { if let u = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(u) } }.buttonStyle(WordStyle())
                 }
             }
-        } header: { Text("Daily pings") } footer: {
-            if pings.on && pings.blocked { Text("Notifications are off for Stint, so pings can’t show.") }
         }
     }
 
     private func time(_ title: String, _ p: Ping) -> some View {
-        DatePicker(title, selection: Binding(
-            get: { times[p] ?? Calendar.current.startOfDay(for: .now).addingTimeInterval(Double(pings.minute(p)) * 60) },
-            set: {
-                let c = Calendar.current.dateComponents([.hour, .minute], from: $0)
-                times[p] = $0
-                pings.setMinute(p, (c.hour ?? 0) * 60 + (c.minute ?? 0))
-            }), displayedComponents: .hourAndMinute)
+        HStack {
+            Text(title)
+            Spacer()
+            DatePicker(title, selection: Binding(
+                get: { times[p] ?? Calendar.current.startOfDay(for: .now).addingTimeInterval(Double(pings.minute(p)) * 60) },
+                set: {
+                    let c = Calendar.current.dateComponents([.hour, .minute], from: $0)
+                    times[p] = $0
+                    pings.setMinute(p, (c.hour ?? 0) * 60 + (c.minute ?? 0))
+                }), displayedComponents: .hourAndMinute).labelsHidden()
+        }
+        .padding(.vertical, 6)
+        .overlay(alignment: .top) { Theme.line.frame(height: 1) }
     }
 }

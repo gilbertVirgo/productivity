@@ -68,7 +68,7 @@ final class SwitcherController {
 
     private func show(_ app: AppState) {
         let rows = Switcher.order(app.activeProjects, current: app.tracker.currentID, previous: app.tracker.previousID)
-        let p = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 10),
+        let p = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 10),
                          styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
         p.level = .floating; p.isFloatingPanel = true; p.hidesOnDeactivate = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -104,31 +104,33 @@ struct SwitcherView: View {
     var body: some View {
         let rows = Switcher.rows(cards: cards, projects: projects, query: query)
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Image(systemName: "arrow.left.arrow.right").foregroundStyle(.secondary)
-                TextField("Switch to…", text: $query)
-                    .textFieldStyle(.plain).font(.title2).focused($focused)
+            HStack(spacing: 0) {
+                Text("Switch").font(.stint(21, .bold)).frame(width: Theme.labelWidth, alignment: .leading)
+                TextField("Task or project", text: $query, prompt: Text("Task or project").foregroundStyle(Theme.soft))
+                    .textFieldStyle(.plain).font(.stint(21)).focused($focused)
                     .onSubmit { pick(rows.first) }
                     .onKeyPress(characters: .decimalDigits) { press in
                         guard let n = Int(press.characters), n >= 1, n <= rows.count else { return .ignored }
                         pick(rows[n - 1]); return .handled
                     }
                     .onExitCommand(perform: close)
-                Text("On: \(app.project?.name ?? "nothing")").font(.caption).foregroundStyle(.secondary)
-            }.padding(16)
-            Divider()
-            VStack(spacing: 2) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { i, r in row(i, r) }
-            }.padding(8)
-            Divider()
+                Text(app.project.map { "On \($0.menuTitle)" } ?? "Not tracking").font(.stint(15)).foregroundStyle(Theme.soft).lineLimit(1)
+            }.padding(.horizontal, 16).frame(height: 68)
+            Rule()
+            VStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { i, r in row(i, r, opens: i == firstProject(rows)) }
+                if rows.isEmpty { Text("Nothing matches").frame(maxWidth: .infinity, minHeight: 58) }
+            }
+            Rule()
             HStack(spacing: 16) {
                 hint("1–\(max(1, rows.count))", "switch")
-                hint("⌃⌥Space", "again: back to \(app.previousProject?.name ?? "previous")")
-                hint("⌘S", "stop"); hint("⌘B", "break"); hint("esc", "cancel")
+                hint("⌃⌥Space", "back to \(app.previousProject?.menuTitle ?? "previous")")
+                hint("⌘S", "stop"); hint("⌘B", "break"); hint("esc", "close")
             }
-            .font(.caption).foregroundStyle(.secondary).padding(12)
+            .font(.stint(13)).lineLimit(1).padding(.horizontal, 16).padding(.vertical, 14)
         }
-        .frame(width: 520)
+        .frame(width: 600)
+        .font(.stint(17)).foregroundStyle(Theme.ink).background(Theme.paper.ignoresSafeArea())
         .background {
             Button("Stop") { app.stop(); close() }.keyboardShortcut("s", modifiers: .command).hidden()
             Button("Break") { app.tracker.onBreak ? app.resume() : app.takeBreak(); close() }
@@ -137,38 +139,38 @@ struct SwitcherView: View {
         .onAppear { DispatchQueue.main.async { focused = true } } // the non-activating panel isn't key yet
     }
 
-    private func row(_ i: Int, _ r: Switcher.Row) -> some View {
+    private func row(_ i: Int, _ r: Switcher.Row, opens: Bool) -> some View {
         let first = i == 0
         return Button { pick(r) } label: {
-            HStack(spacing: 14) {
-                Text("\(i + 1)").font(.callout.weight(.bold)).monospacedDigit().frame(width: 26, height: 26)
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(first ? .white.opacity(0.7) : .secondary, lineWidth: 1.5))
+            HStack(spacing: 0) {
+                Text("\(i + 1)").fontWeight(.bold).frame(width: Theme.labelWidth, alignment: .leading)
                 switch r {
                 case .card(let t):
-                    ProjectIcon(name: t.project?.name ?? "?", colorHex: t.project?.colorHex ?? "#8E8E93", icon: t.project?.icon, size: 34)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(t.title).font(.body.weight(.semibold)).lineLimit(1)
-                        Text(t.project?.name ?? "").font(.caption).opacity(0.8)
-                    }
-                    Spacer()
-                    Text(t.id == app.board().current?.id ? "current card" : "card").font(.caption).opacity(0.85)
+                    Text(t.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    Text((t.project?.menuTitle ?? "") + (t.id == app.board().current?.id ? ", now" : "")).font(.stint(15)).lineLimit(1).padding(.leading, 12)
                 case .project(let p):
-                    ProjectIcon(name: p.name, colorHex: p.colorHex, icon: p.icon, size: 34)
-                    Text(p.name).font(.body.weight(.semibold))
-                    Spacer()
-                    Text(p.id == app.tracker.currentID ? "current" : p.id == app.tracker.previousID ? "previous" : "").font(.caption).opacity(0.85)
-                    Text(hoursMinutes(app.focusedToday(p.id))).monospacedDigit()
+                    ProjectIcon(name: p.name, icon: p.icon, size: 15).frame(width: 28, alignment: .leading)
+                    Text(p.name + (p.id == app.tracker.currentID ? ", now" : p.id == app.tracker.previousID ? ", previous" : ""))
+                        .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(spentText(app.focusedToday(p.id))).font(.stint(15)).padding(.leading, 12)
                 }
             }
-            .padding(.horizontal, 12).frame(minHeight: 52)
-            .foregroundStyle(first ? .white : .primary)
-            .background(first ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 10))
+            .font(.stint(17))
+            .padding(.horizontal, 16).frame(height: 58)
+            .background(first ? Theme.signal : Theme.paper)
+            .overlay(alignment: .top) { if opens { Rule() } else if i > 0 { Theme.line.frame(height: 1) } }
             .contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
 
+    /// Tasks and projects are two groups when both show.
+    private func firstProject(_ rows: [Switcher.Row]) -> Int? {
+        let i = rows.firstIndex { if case .project = $0 { true } else { false } }
+        return i == 0 ? nil : i
+    }
+
     private func hint(_ key: String, _ label: String) -> some View {
-        HStack(spacing: 4) { Text(key).bold().foregroundStyle(.primary); Text(label) }
+        HStack(spacing: 4) { Text(key).font(.stint(13, .bold)); Text(label) }
     }
 
     private func pick(_ r: Switcher.Row?) {

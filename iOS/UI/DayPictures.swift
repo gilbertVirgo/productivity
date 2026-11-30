@@ -5,53 +5,68 @@ import UniformTypeIdentifiers
 import Core
 import StintData
 
-/// The two shareable pictures (spec 2026-11-30 §6): fixed dark look and text sizes, 390 pt wide, as tall as the content.
+/// The two shareable pictures (spec 2026-11-30 §6): fixed text sizes, 390 pt wide, as tall as the content.
 struct DayPicture<Content: View>: View {
     let date: Date
+    let ground: Color
     @ViewBuilder let content: Content
-    static var soft: Color { Color(hex: "#C5D3E5") }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(date.formatted(.dateTime.weekday(.wide).day().month(.wide)))
                 Spacer()
-                Text("Stint").bold()
+                Text("Stint")
             }
-            .font(.system(size: 15)).foregroundStyle(Self.soft)
+            .font(.stintFixed(17, .semibold))
             content
         }
         .padding(24).frame(width: 390, alignment: .leading)
-        .foregroundStyle(.white).background(Color(hex: "#0B2545"))
-        .environment(\.dynamicTypeSize, .large).environment(\.colorScheme, .dark)
+        .foregroundStyle(Theme.ink).background(ground)
+        .environment(\.dynamicTypeSize, .large).environment(\.colorScheme, .light)
     }
 }
 
-private func onDark(_ hex: String) -> Color { Color(hex: PictureColor.readable(hex)) }
+/// A project on the left, its tasks on the right.
+private struct PictureGroup: View {
+    let name: String
+    let tasks: [String]
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            if !name.isEmpty { Text(name).font(.stintFixed(17, .bold)).frame(width: 110, alignment: .leading).padding(.trailing, 8) }
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(tasks.enumerated()), id: \.offset) { Text($0.element).fixedSize(horizontal: false, vertical: true) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.stintFixed(17)).padding(.vertical, 10)
+        .overlay(alignment: .top) { Rule() }
+    }
+}
 
 struct GoalsPicture: View {
     let date: Date
     let tasks: [TaskItem]
     let names: Bool
 
-    var body: some View {
+    /// Tasks by project, in plan order.
+    private var groups: [(name: String, tasks: [String])] {
         let shown = tasks.prefix(Rundown.maxTasks)
-        DayPicture(date: date) {
-            Text("Today I’m doing \(tasks.count) \(tasks.count == 1 ? "thing" : "things")").font(.system(size: 40, weight: .bold))
-                .fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 14) {
-                ForEach(shown) { t in
-                    let c = names ? onDark(t.project?.colorHex ?? "#FFFFFF") : DayPicture<EmptyView>.soft
-                    HStack(alignment: .top, spacing: 12) {
-                        Circle().strokeBorder(c, lineWidth: 2).frame(width: 18, height: 18).padding(.top, 2)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(t.title).font(.system(size: 17)).fixedSize(horizontal: false, vertical: true)
-                            if names, let n = t.project?.name { Text(n).font(.system(size: 13)).foregroundStyle(c) }
-                        }
-                    }
-                }
-                if tasks.count > shown.count { Text("and \(tasks.count - shown.count) more").font(.system(size: 17)).foregroundStyle(DayPicture<EmptyView>.soft) }
-            }
+        guard names else { return [("", shown.map(\.title))] }
+        var out: [(name: String, tasks: [String])] = []
+        for t in shown {
+            let n = t.project?.name ?? ""
+            if let i = out.firstIndex(where: { $0.name == n }) { out[i].tasks.append(t.title) } else { out.append((n, [t.title])) }
+        }
+        return out
+    }
+
+    var body: some View {
+        DayPicture(date: date, ground: Theme.paper) {
+            DialFigure(text: "\(tasks.count)", size: 200).padding(.top, 8)
+            Text(tasks.count == 1 ? "task today" : "tasks today").font(.stintFixed(26, .bold)).padding(.bottom, 18)
+            ForEach(Array(groups.enumerated()), id: \.offset) { PictureGroup(name: $0.element.name, tasks: $0.element.tasks) }
+            if tasks.count > Rundown.maxTasks { PictureGroup(name: "", tasks: ["and \(tasks.count - Rundown.maxTasks) more"]) }
         }
     }
 }
@@ -59,41 +74,21 @@ struct GoalsPicture: View {
 struct RundownPicture: View {
     let date: Date
     let rundown: Rundown
+    let line: DayLine
     let names: Bool
 
     var body: some View {
         let count = "\(rundown.doneCount) \(rundown.doneCount == 1 ? "task" : "tasks") done"
-        DayPicture(date: date) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(rundown.showsTime ? spokenTime(rundown.totalSec) : count).font(.system(size: rundown.showsTime ? 56 : 40, weight: .bold))
-                if rundown.showsTime { Text("focused, \(count)").font(.system(size: 17)).foregroundStyle(DayPicture<EmptyView>.soft) }
+        DayPicture(date: date, ground: Theme.signal) {
+            DialFigure(text: rundown.showsTime ? spentText(rundown.totalSec) : "\(rundown.doneCount)", size: rundown.showsTime ? 128 : 200).padding(.top, 8)
+            Text(rundown.showsTime ? "focused, \(count)" : count).font(.stintFixed(26, .bold)).padding(.bottom, 18)
+            if rundown.showsTime { DayLineBar(line: line, height: 22, ticks: false).padding(.bottom, 24) }
+            if names {
+                ForEach(rundown.groups) { g in PictureGroup(name: g.sec >= 60 ? "\(g.name)\n\(spentText(g.sec))" : g.name, tasks: g.tasks) }
+            } else if !rundown.titles.isEmpty {
+                PictureGroup(name: "", tasks: rundown.titles)
             }
-            if rundown.showsTime { bar }
-            VStack(alignment: .leading, spacing: 12) {
-                if names {
-                    ForEach(rundown.groups) { g in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(g.sec >= 60 ? "\(g.name), \(spokenTime(g.sec))" : g.name).bold().foregroundStyle(onDark(g.colorHex))
-                            ForEach(Array(g.tasks.enumerated()), id: \.offset) { Text($0.element).fixedSize(horizontal: false, vertical: true) }
-                        }
-                    }
-                } else {
-                    ForEach(Array(rundown.titles.enumerated()), id: \.offset) { Text($0.element).fixedSize(horizontal: false, vertical: true) }
-                }
-                if rundown.more > 0 { Text("and \(rundown.more) more").foregroundStyle(DayPicture<EmptyView>.soft) }
-            }
-            .font(.system(size: 16))
-        }
-    }
-
-    private var bar: some View {
-        let parts = rundown.groups.filter { $0.sec >= 60 }
-        let total = CGFloat(max(1, parts.reduce(0) { $0 + $1.sec }))
-        let room = 342 - 3 * CGFloat(max(0, parts.count - 1))
-        return HStack(spacing: 3) {
-            ForEach(parts) { g in
-                RoundedRectangle(cornerRadius: 4).fill(onDark(g.colorHex)).frame(width: max(1, room * CGFloat(g.sec) / total), height: 14)
-            }
+            if rundown.more > 0 { PictureGroup(name: "", tasks: ["and \(rundown.more) more"]) }
         }
     }
 }
@@ -114,7 +109,6 @@ struct SharePicture<Picture: View>: View {
     let close: () -> Void
     let picture: (Bool) -> Picture
     @AppStorage private var names: Bool
-    @Environment(\.displayScale) private var scale
 
     init(title: String, namesKey: String, dismissTitle: String, close: @escaping () -> Void, @ViewBuilder picture: @escaping (Bool) -> Picture) {
         self.title = title; self.namesKey = namesKey; self.dismissTitle = dismissTitle; self.close = close; self.picture = picture
@@ -123,35 +117,26 @@ struct SharePicture<Picture: View>: View {
 
     var body: some View {
         let image = render()
-        NavigationStack {
+        VStack(spacing: 0) {
+            TopRow(title: title, leave: dismissTitle, close: close) { EmptyView() }
             ScrollView {
-                VStack(spacing: 16) {
-                    if let image {
-                        Image(uiImage: image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 20))
-                            .accessibilityLabel("Preview of the picture")
-                    } else {
-                        Text("Couldn’t make the picture. Close this and try again.").foregroundStyle(Theme.warn)
-                    }
-                    Toggle("Project names", isOn: $names)
-                        .padding(.horizontal, 16).padding(.vertical, 10)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFit().border(Theme.line)
+                        .accessibilityLabel("Preview of the picture").padding(16)
+                } else {
+                    Text("Couldn’t make the picture. Close this and try again.").foregroundStyle(Theme.error).padding(16)
                 }
-                .padding(16)
             }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle(title)
-            .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 4) {
-                    let file = PNGFile(data: image?.pngData() ?? Data())
-                    ShareLink(item: file, preview: SharePreview(title, image: file)) {
-                        Text("Share picture").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 36)
-                    }
-                    .buttonStyle(.borderedProminent).disabled(image == nil)
-                    Button(dismissTitle, action: close).frame(minHeight: 44)
-                }
-                .padding(.horizontal, 16).padding(.top, 8).background(.bar)
+            VStack(spacing: 12) {
+                Toggle("Project names", isOn: $names).tint(Theme.ink)
+                let file = PNGFile(data: image?.pngData() ?? Data())
+                ShareLink(item: file, preview: SharePreview(title, image: file)) { Text("Share picture") }
+                    .buttonStyle(BlockStyle(filled: true, height: 52)).disabled(image == nil)
             }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .background(Theme.paper).overlay(alignment: .top) { Rule() }
         }
+        .background(Theme.paper.ignoresSafeArea())
     }
 
     @MainActor private func render() -> UIImage? {

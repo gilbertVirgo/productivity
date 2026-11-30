@@ -4,41 +4,13 @@ import SwiftData
 import AppKit
 import Core
 
-struct ProjectsView: View {
-    @Environment(\.modelContext) private var ctx
-    @Query(filter: #Predicate<Project> { $0.archivedAt == nil }, sort: \Project.createdAt) private var projects: [Project]
-    @State private var selection: UUID?
-
-    var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                List(projects, selection: $selection) { p in
-                    HStack { Circle().fill(Color(hex: p.colorHex)).frame(width: 9, height: 9); Text(p.name) }.tag(p.id)
-                }
-                Divider()
-                Button("New project", action: create).padding(8)
-            }.frame(width: 220)
-            Divider()
-            if let p = projects.first(where: { $0.id == selection }) {
-                ProjectEditor(project: p, onArchive: { selection = nil }).id(p.id)
-            } else {
-                Text("Select or create a project").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-    }
-
-    private func create() {
-        let p = Project.makeNew(in: ctx)
-        ctx.saveLogged()
-        selection = p.id
-    }
-}
-
-private struct ProjectEditor: View {
+/// Settings › a project.
+struct ProjectEditor: View {
     @Environment(\.modelContext) private var ctx
     @Bindable var project: Project
     let onArchive: () -> Void
     @State private var newDomain = ""
+    @State private var confirmArchive = false
 
     /// Binding that stamps `updatedAt` on every edit.
     private func edit<T>(_ kp: ReferenceWritableKeyPath<Project, T>) -> Binding<T> {
@@ -50,104 +22,68 @@ private struct ProjectEditor: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                TextField("Name", text: edit(\.name)).font(.title2.bold()).textFieldStyle(.plain)
-                HStack {
-                    ForEach(ProjectColor.all, id: \.self) { hex in
-                        Button { project.colorHex = hex; project.updatedAt = .now } label: {
-                            Circle().fill(Color(hex: hex)).frame(width: 22, height: 22)
-                                .overlay(Circle().stroke(Color.primary, lineWidth: project.colorHex == hex ? 2 : 0).padding(-3))
-                        }.buttonStyle(.plain)
-                    }
+        VStack(alignment: .leading, spacing: 22) {
+            TextField("Project name", text: edit(\.name)).font(.stint(26, .bold))
+            VStack(spacing: 0) {
+                Row("Menu bar", opens: true, bold: false) {
+                    TextField("Short name", text: Binding(
+                        get: { project.shortName ?? "" },
+                        set: { project.shortName = $0.isEmpty ? nil : $0; project.updatedAt = .now }),
+                              prompt: Text(String(project.name.prefix(12))).foregroundStyle(Theme.soft))
                 }
-                GroupBox("Switching") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        IconPicker(selection: Binding(get: { project.icon }, set: { project.icon = $0; project.updatedAt = .now }),
-                                   colorHex: project.colorHex)
-                        HStack {
-                            Text("Short name")
-                            TextField(String(project.name.prefix(12)), text: Binding(
-                                get: { project.shortName ?? "" },
-                                set: { project.shortName = $0.isEmpty ? nil : $0; project.updatedAt = .now })).frame(width: 160)
-                        }
-                        Toggle("Off-Mac work", isOn: edit(\.offMac))
-                        Text("Idle and off-task checks are off while this project is current.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
-                }
-                goals
-                appsSection
-                sitesSection
-                GroupBox("Friends") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Toggle("Show on share page", isOn: edit(\.shared))
-                        HStack { Text("Name friends see"); TextField("Project", text: edit(\.shareAlias)).frame(width: 200) }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
-                }
-                Button("Archive project", role: .destructive) {
-                    project.archivedAt = .now; project.updatedAt = .now; ctx.saveLogged(); onArchive()
-                }
-            }.padding(24).frame(maxWidth: 520, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var goals: some View {
-        GroupBox("Goals") {
-            VStack(alignment: .leading, spacing: 10) {
-                GoalField(label: "Hours per week", initial: project.weeklyHoursGoal.map { "\($0)" } ?? "") { v in
+                GoalRow(initial: project.weeklyHoursGoal.map { "\($0)" } ?? "") { v in
                     project.weeklyHoursGoal = v; project.updatedAt = .now
                 }
-                GoalField(label: "Hours per day", initial: project.dailyHoursGoal.map { "\($0)" } ?? "") { v in
-                    project.dailyHoursGoal = v; project.updatedAt = .now
+                flag("Off Mac", "No idle or off-task checks while it’s current", edit(\.offMac))
+                flag("Friends", "See its goal on your shared page", edit(\.shared))
+                if project.shared {
+                    Row("Shown as") { TextField("Name friends see", text: edit(\.shareAlias)) }
                 }
-                HStack(spacing: 4) {
-                    Text("On days")
-                    ForEach(Array("MTWTFSS".enumerated()), id: \.offset) { i, c in
-                        let day = i + 1
-                        Toggle(String(c), isOn: Binding(
-                            get: { project.dailyGoalDays.contains(day) },
-                            set: { on in
-                                var d = Set(project.dailyGoalDays)
-                                if on { d.insert(day) } else { d.remove(day) }
-                                project.dailyGoalDays = d.sorted(); project.updatedAt = .now
-                            })).toggleStyle(.button)
+            }
+            VStack(spacing: 0) {
+                Heading("On task")
+                ForEach(Array(rules(.app).enumerated()), id: \.element.id) { i, r in
+                    Row(i == 0 ? "Apps" : "", opens: i == 0) { Text(r.label.isEmpty ? r.value : r.label).help(r.value) } value: { remove(r) }
+                }
+                Row(rules(.app).isEmpty ? "Apps" : "", opens: rules(.app).isEmpty) {
+                    Button("Add app", action: addApp).buttonStyle(WordStyle(size: 15, height: 20))
+                }
+                ForEach(Array(rules(.domain).enumerated()), id: \.element.id) { i, r in
+                    Row(i == 0 ? "Websites" : "", opens: i == 0) { Text(r.value) } value: { remove(r) }
+                }
+                Row(rules(.domain).isEmpty ? "Websites" : "", opens: rules(.domain).isEmpty) {
+                    TextField("Add website, such as figma.com", text: $newDomain,
+                              prompt: Text("Add website, such as figma.com").foregroundStyle(Theme.soft)).onSubmit(addDomain)
+                }
+            }
+            VStack(spacing: 0) {
+                Heading("Icon")
+                Rule().padding(.bottom, 12)
+                IconPicker(selection: edit(\.icon))
+            }
+            Button("Archive project") { confirmArchive = true }.buttonStyle(WordStyle(size: 15, color: Theme.error))
+                .confirmationDialog("Archive \(project.name)?", isPresented: $confirmArchive) {
+                    Button("Archive project", role: .destructive) {
+                        project.archivedAt = .now; project.updatedAt = .now; ctx.saveLogged(); onArchive()
                     }
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
+                } message: { Text("Its tasks leave your day. Time already tracked stays.") }
         }
     }
 
-    private var appsSection: some View {
-        GroupBox("On-task apps") {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(rules(.app)) { r in
-                    HStack {
-                        Text(r.label.isEmpty ? r.value : r.label)
-                        Text(r.value).font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Remove") { remove(r) }
-                    }
-                }
-                Button("Add app…", action: addApp)
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
+    private func flag(_ label: String, _ detail: String, _ on: Binding<Bool>) -> some View {
+        Row(label) { Text(detail).foregroundStyle(Theme.soft) } value: {
+            Button(on.wrappedValue ? "Yes" : "No") { on.wrappedValue.toggle() }.buttonStyle(WordStyle(size: 15, height: 20))
+                .accessibilityLabel("\(label): \(detail)").accessibilityValue(on.wrappedValue ? "Yes" : "No")
         }
     }
 
-    private var sitesSection: some View {
-        GroupBox("On-task websites") {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(rules(.domain)) { r in
-                    HStack { Text(r.value); Spacer(); Button("Remove") { remove(r) } }
-                }
-                TextField("Add website, e.g. figma.com", text: $newDomain).onSubmit(addDomain)
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
+    private func remove(_ r: AllowRule) -> some View {
+        Button("Remove") {
+            ctx.insert(Tombstone(table: "project_allow", rowID: r.id, at: .now))
+            ctx.delete(r); project.updatedAt = .now; ctx.saveLogged()
         }
-    }
-
-    private func remove(_ r: AllowRule) {
-        ctx.insert(Tombstone(table: "project_allow", rowID: r.id, at: .now))
-        ctx.delete(r); project.updatedAt = .now; ctx.saveLogged()
+        .buttonStyle(WordStyle(weight: .regular, size: 13, color: Theme.soft, height: 20))
+        .accessibilityLabel("Remove \(r.label.isEmpty ? r.value : r.label)")
     }
 
     private func addRule(_ entry: AllowEntry, label: String = "") {
@@ -174,31 +110,28 @@ private struct ProjectEditor: View {
     }
 }
 
-/// Numeric goal field: empty clears the goal, positive saves, anything else shows an inline error and is not saved.
-private struct GoalField: View {
-    let label: String
-    var wholeNumber = false
+/// Weekly hours: empty clears the goal, positive saves, anything else shows an inline error and is not saved.
+private struct GoalRow: View {
     let apply: (Double?) -> Void
     @State private var text: String
     @State private var error: String?
 
-    init(label: String, initial: String, wholeNumber: Bool = false, apply: @escaping (Double?) -> Void) {
-        self.label = label; self.wholeNumber = wholeNumber; self.apply = apply
+    init(initial: String, apply: @escaping (Double?) -> Void) {
+        self.apply = apply
         _text = State(initialValue: initial.hasSuffix(".0") ? String(initial.dropLast(2)) : initial)
     }
 
     var body: some View {
-        HStack {
-            Text(label)
-            TextField("No goal", text: $text).frame(width: 80)
+        Row("Goal") {
+            TextField("None", text: $text, prompt: Text("None").foregroundStyle(Theme.soft)).accessibilityLabel("Weekly goal in hours")
                 .onChange(of: text) { _, t in
-                    switch GoalInput.parse(t, wholeNumber: wholeNumber) {
+                    switch GoalInput.parse(t) {
                     case .empty: error = nil; apply(nil)
                     case let .value(v): error = nil; apply(v)
                     case let .invalid(m): error = m
                     }
                 }
-            if let error { Text(error).font(.caption).foregroundStyle(Theme.warn) }
-        }
+            if let error { Text(error).font(.stint(13)).foregroundStyle(Theme.error) }
+        } value: { Text("hours a week") }
     }
 }

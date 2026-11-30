@@ -7,7 +7,7 @@ import os
 
 struct Nudge: Equatable { var bundleID: String; var host: String?; var startedAt: Date }
 
-struct TodayStats: Equatable { var focusedSec: Int; var breakLeftSec: Int; var points: Int }
+struct TodayStats: Equatable { var focusedSec: Int; var breakLeftSec: Int }
 
 struct SwitchUndo: Equatable { var fromID: UUID; var since: Date; var until: Date; var suggestion: SwitchSuggester.Suggestion }
 
@@ -88,16 +88,34 @@ final class AppState {
         let sessions = Ledger.summaries(ctx, since: day.start).filter { $0.startedAt < day.end }
         var focused = sessions.reduce(0) { $0 + $1.focusedSec }
         var breakUsed = Core.breakSec(sessions, in: day)
-        let start = day.start
-        var points = ((try? ctx.fetch(FetchDescriptor<PointEvent>(predicate: #Predicate { $0.at >= start }))) ?? [])
-            .reduce(0) { $0 + $1.delta }
         if let e = tracker.engine {
             let t = e.totals(at: now)
             focused += t.focusedSec; breakUsed += t.breakSec
-            // ponytail: live estimate for the open stretch; exact (day-total rounding) once it closes.
-            points += t.focusedSec / 60 * PointRules.perFocusedMinute + t.offtaskSec / 60 * PointRules.perOfftaskMinute
         }
-        return TodayStats(focusedSec: focused, breakLeftSec: max(0, allowanceSec - breakUsed), points: points)
+        return TodayStats(focusedSec: focused, breakLeftSec: max(0, allowanceSec - breakUsed))
+    }
+
+    /// Focus time is accruing right now.
+    var isFocusing: Bool { isTracking && !tracker.onBreak && !tracker.isOffTask && !isPaused }
+    /// Idle or asleep.
+    var isPaused: Bool { tracker.engine.map { $0.idle || $0.asleep } ?? false }
+    /// Length of the break going on now.
+    var breakSec: Int { tracker.engine?.events.last { $0.type == .breakStart }.map { Int(now.timeIntervalSince($0.at)) } ?? 0 }
+
+    /// The day as a line, from this Mac's own sessions.
+    /// ponytail: the working day (9:00 to 16:45) and the day's plan are set on the phone and don't sync; sync them if they need to match.
+    func dayLine(_ tasks: [TaskItem]) -> DayLine {
+        let now = isTracking ? now : Date(), start = calendar.dayInterval(containing: now).start
+        let closed = (try? ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.endedAt != nil && $0.startedAt >= start }))) ?? []
+        var stretches = closed.flatMap { r in
+            focusedStretches(start: r.startedAt, end: r.endedAt ?? r.startedAt,
+                             events: (try? JSONDecoder().decode([SessionEvent].self, from: r.eventsData)) ?? [])
+        }
+        if let e = tracker.engine { stretches += focusedStretches(start: e.startedAt, end: now, events: e.events) }
+        let b = Board.make(tasks: tasks, trackedProjectID: tracker.currentID, now: now, calendar: calendar)
+        let n = DayPlanning.counts(DayPlan(day: ""), tasks: tasks, board: b)
+        return .make(stretches: stretches.map { .init(start: $0.start, end: $0.end, colorHex: "") }, ticks: [], done: n.done, total: n.total,
+                     fromMinute: 9 * 60, toMinute: 16 * 60 + 45, now: now, calendar: calendar)
     }
 
     // MARK: actions
@@ -338,6 +356,6 @@ final class AppState {
         let key = String(Int(today.start.timeIntervalSince1970))
         guard used >= allowanceSec, UserDefaults.standard.string(forKey: "breakWarnedDay") != key else { return }
         UserDefaults.standard.set(key, forKey: "breakWarnedDay")
-        Notifier.post(title: "Break allowance used up", body: "Each extra minute costs 1 point")
+        Notifier.post(title: "Break allowance used up", body: "You’ve had \(allowanceSec / 60) minutes of break today.")
     }
 }

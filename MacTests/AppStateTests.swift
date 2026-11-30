@@ -6,16 +6,18 @@ import StintData
 @testable import Stint
 
 @Suite struct AppStateTests {
-    @Test func remainingTextFormats() {
-        #expect(remainingText(1066) == "17:46")
-        #expect(remainingText(0) == "0:00")
-        #expect(remainingText(-5) == "0:00")
-        #expect(remainingText(1500) == "25:00")
+    @Test func timeFormats() {
+        #expect(runningText(1066) == "17:46")
+        #expect(runningText(-5) == "0:00")
+        #expect(runningText(3730) == "1:02:10")
+        #expect(spentText(0) == "0m")
+        #expect(spentText(2220) == "37m")
+        #expect(spentText(6120) == "1h 42m")
+        #expect(goalText(57600) == "16h")
+        #expect(goalText(5400) == "1h 30m")
     }
 
-    @Test func hoursMinutesAndMenuTitle() {
-        #expect(hoursMinutes(0) == "0:00")
-        #expect(hoursMinutes(6120) == "1:42")
+    @Test func menuTitle() {
         let p = Project(name: "Christian Heritage Ltd")
         #expect(p.menuTitle == "Christian H…")
         p.shortName = "CHL"
@@ -62,5 +64,17 @@ import StintData
         #expect(app.isTracking && app.isMonitoring)
         app.stop()
         #expect(!app.isMonitoring)
+    }
+
+    @MainActor @Test func dayLineHasClosedAndRunningStretches() throws {
+        let c = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let a = Project(name: "A"), b = Project(name: "B")
+        c.mainContext.insert(a); c.mainContext.insert(b); try c.mainContext.save()
+        let app = AppState(context: c.mainContext), noon = Calendar.current.startOfDay(for: .now).addingTimeInterval(43200)
+        app.switchTo(a, at: noon); app.switchTo(b, at: noon + 600)
+        app.now = noon + 900
+        #expect(app.dayLine([]).focusedSec == 900)
+        #expect(app.isFocusing)
+        app.stop()
     }
 }

@@ -41,6 +41,8 @@ struct StintApp: App {
         Window("Stint", id: "main") {
             MainWindow().environment(app).environment(sync)
         }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 960, height: 680)
         .modelContainer(container)
     }
 }

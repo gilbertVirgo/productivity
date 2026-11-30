@@ -3,324 +3,272 @@ import SwiftData
 import Core
 import StintData
 
-/// The one main screen (spec 2026-11-27 §5): a column of task cards, grouped Active / Pending / Completed today.
+/// Day: the dial, the day line, then tasks grouped Next / Later / Done. The task being worked on is on the dial.
 struct BoardView: View {
     @Binding var cover: Cover?
-    @Binding var sheet: BoardSheet?
+    let nav: NavRow
+    let newProject: () -> Void
     @Environment(Pings.self) private var pings
     @Environment(PhoneSync.self) private var sync
-    @Environment(\.modelContext) private var ctx
+    @Environment(\.verticalSizeClass) private var height
     @Query private var tasks: [TaskItem]
     @Query(filter: #Predicate<Project> { $0.archivedAt == nil }, sort: \Project.name) private var projects: [Project]
     @State private var showDone = false
     @State private var editing: TaskItem?
     @State private var editTitle = ""
-    @State private var created: Project?
     @State private var day = Date.now
 
     var body: some View {
-        // Redraw at midnight so completed cards drop off. Not a TimelineView around the whole screen: with NowBar's
+        // Redraw at midnight so done tasks drop off. Not a TimelineView around the whole screen: with the dial's
         // 1s TimelineView inside it, every tick stalled the main thread ~0.75s and scrolling froze under the finger.
         let _ = day
         content(sync.board(tasks))
             .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in day = .now }
     }
 
-    private func content(_ board: Board) -> some View {
-        let tracked = projects.first { $0.id == sync.running?.projectID }
-        return NavigationStack {
-            List {
-                Section { dayRows }
-                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
+    @ViewBuilder private func content(_ board: Board) -> some View {
+        let dial = NowDial(tasks: tasks, project: projects.first { $0.id == sync.running?.projectID }, current: board.current,
+                           compact: height == .compact, plan: { cover = .plan })
+            .contextMenu { if let t = board.current { menu(t) } }
+        Group {
+            if height == .compact {
+                HStack(spacing: 0) {
+                    dial.frame(maxWidth: 360).overlay(alignment: .trailing) { Theme.ink.frame(width: 2).ignoresSafeArea() }
+                    VStack(spacing: 0) { list(board); footer(board) }
+                }
+            } else {
+                list(board)
+                    .safeAreaInset(edge: .top, spacing: 0) { dial }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { footer(board) }
+            }
+        }
+        .alert("Edit task", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } }), presenting: editing) { t in
+            TextField("Task", text: $editTitle)
+            Button("Save") { Board.retitle(t, editTitle, now: .now); sync.boardChanged() }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private func footer(_ board: Board) -> some View {
+        VStack(spacing: 0) {
+            QuickAddBar(projects: projects, defaultProjectID: board.current?.project?.id ?? sync.running?.projectID,
+                        newProject: newProject, speak: { cover = .speak })
+            Theme.line.frame(height: 1)
+            nav
+        }
+        .padding(.horizontal, 16)
+        .background(Theme.paper.ignoresSafeArea())
+        .overlay(alignment: .top) { Rule() }
+    }
+
+    private func list(_ board: Board) -> some View {
+        let next = board.active.filter { $0.id != board.current?.id }
+        return List {
+            Group {
+                dayLine.padding(.top, 12).padding(.bottom, 14)
+                prompts
                 if board.active.isEmpty && board.pending.isEmpty && board.doneToday.isEmpty {
-                    Text(projects.isEmpty ? "Add a project in Settings, then add your first card below."
-                                          : "Add a card below. Tap a card to start working on it.")
-                        .foregroundStyle(.secondary).listRowBackground(Color.clear).listRowSeparator(.hidden)
-                }
-                if !board.active.isEmpty {
-                    Section("Active · \(board.active.count)") {
-                        ForEach(board.active) { card($0, current: $0.id == board.current?.id) }
-                            .onMove { Board.reorder(board.active, from: $0, to: $1, now: .now); sync.boardChanged() }
-                    }
-                }
-                if !board.pending.isEmpty {
-                    Section("Pending · \(board.pending.count)") {
-                        ForEach(board.pending) { card($0, current: false) }
-                            .onMove { Board.reorder(board.pending, from: $0, to: $1, now: .now); sync.boardChanged() }
-                    }
-                }
-                if !board.doneToday.isEmpty {
-                    Section {
-                        if showDone { ForEach(board.doneToday) { card($0, current: false) } }
-                    } header: {
-                        Button { withAnimation { showDone.toggle() } } label: {
-                            HStack(spacing: 4) {
-                                Text("Completed today · \(board.doneToday.count)")
-                                Image(systemName: "chevron.right").font(.caption2.weight(.bold)).rotationEffect(.degrees(showDone ? 90 : 0))
-                            }
-                        }
-                        .buttonStyle(.plain).accessibilityHint(showDone ? "Hides completed cards" : "Shows completed cards")
+                    Row(opens: true) {
+                        Text(projects.isEmpty ? "Add a project in Settings, then add your first task below."
+                                              : "Add a task below. Tap a task to start working on it.")
                     }
                 }
             }
-            .listStyle(.plain)
-            .scrollDismissesKeyboard(.immediately)
-            .scrollContentBackground(.hidden)
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle(Date.now.formatted(.dateTime.weekday(.wide).day().month(.wide)))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button("Progress", systemImage: "chart.bar") { sheet = .progress }
-                    Button("Settings", systemImage: "gearshape") { sheet = .settings }
+            .plainRow()
+            ForEach(Array(next.enumerated()), id: \.element.id) { i, t in task(t, i == 0 ? "Next" : "") }
+                // The current task is always first in `active`, so the rest reorder among themselves.
+                .onMove { Board.reorder(next, from: $0, to: $1, now: .now); sync.boardChanged() }
+            ForEach(Array(board.pending.enumerated()), id: \.element.id) { i, t in task(t, i == 0 ? "Later" : "") }
+                .onMove { Board.reorder(board.pending, from: $0, to: $1, now: .now); sync.boardChanged() }
+            if !board.doneToday.isEmpty {
+                Button { withAnimation(.easeOut(duration: 0.12)) { showDone.toggle() } } label: {
+                    Row("Done \(board.doneToday.count)", opens: true) { Text(showDone ? "Hide" : "Show") }.contentShape(Rectangle())
                 }
+                .buttonStyle(.plain).plainRow()
+                if showDone { ForEach(board.doneToday) { task($0, "") } }
             }
-            .refreshable { await sync.refresh() }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                DayHeader(tasks: tasks, openPlan: sync.today.isPlanned ? { cover = .plan } : nil) {
-                    NowBar(running: sync.running, project: tracked, current: board.current)
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                QuickAddBar(projects: projects, defaultProjectID: board.current?.project?.id ?? sync.running?.projectID,
-                            newProject: { created = Project.makeNew(in: ctx); ctx.saveLogged(); sheet = .newProject }, dictate: { sheet = .dictate })
-            }
-            .sheet(item: $sheet) { s in
-                switch s {
-                case .progress: ProgressSheet(windDown: { cover = .windDown })
-                case .settings: SettingsSheet()
-                case .newProject: if let created { NavigationStack { ProjectEditorView(project: created, isNew: true) } }
-                case .dictate:
-                    NavigationStack {
-                        DictateView(parse: { try await sync.parseTasks($0, projects: $1) }, onSaved: { _ in sheet = nil; sync.syncSoon() })
-                            .navigationTitle("Dictate").navigationBarTitleDisplayMode(.inline)
-                            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { sheet = nil } } }
-                    }
-                }
-            }
-            .alert("Edit card", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } }), presenting: editing) { t in
-                TextField("Title", text: $editTitle)
-                Button("Save") { Board.retitle(t, editTitle, now: .now); sync.boardChanged() }
-                Button("Cancel", role: .cancel) {}
-            }
+        }
+        .listStyle(.plain)
+        .listRowSpacing(0)
+        .environment(\.defaultMinListRowHeight, 44)
+        .scrollDismissesKeyboard(.immediately)
+        .scrollContentBackground(.hidden)
+        .background(Theme.paper)
+        .refreshable { await sync.refresh() }
+    }
+
+    private var dayLine: some View {
+        // Its own timer, so a tick redraws the line and never the list (see `body` above).
+        TimelineView(.everyMinute) { tl in
+            let now = max(tl.date, .now), r = sync.running
+            let line = DayLineView(line: sync.dayLine(tasks, now: now), now: now,
+                                   running: r.map { !$0.onBreak && !$0.offTask && !$0.paused && !$0.isStale(at: now) } ?? false)
+            if sync.today.isPlanned {
+                Button { cover = .plan } label: { line }.buttonStyle(.plain).accessibilityHint("Shows the picture of today’s plan")
+            } else { line }
         }
     }
 
-    /// Plan card, and the one-time question about pings (spec 2026-11-30 §4, §7).
-    @ViewBuilder private var dayRows: some View {
-        let today = sync.today
-        if pings.shouldAsk {
-            dayCard(title: "A nudge at 9:00 and 16:45?", detail: "On weekdays, Stint can remind you to plan your day and to wind down.") {
-                Button("Turn on") { Task { await pings.requestPermission() } }.buttonStyle(.borderedProminent)
-                Button("Not now") { pings.dismissAsk() }.buttonStyle(.bordered)
+    /// The plan, once tracking has taken the dial, and the one-time question about reminders.
+    @ViewBuilder private var prompts: some View {
+        if sync.today.asks, sync.running != nil {
+            Row("Plan", opens: true) { Text("What do you want to get done today?") }
+            buttons { Button("Plan my day") { cover = .plan }; Button("Skip") { sync.setPlan { $0.skipped = true } } }
+        } else if pings.shouldAsk, !sync.today.asks {
+            Row("Reminders", opens: true) {
+                Text("On weekdays, Stint can remind you to plan your day at \(clock(.morning)) and to wind down at \(clock(.evening)).")
             }
-        }
-        if today.asks {
-            dayCard(title: "What do you want to get done today?", detail: "Ramble. Stint sorts it into tasks.") {
-                Button { cover = .plan } label: { HStack(spacing: 6) { Image(systemName: "mic.fill"); Text("Plan my day") } }.buttonStyle(.borderedProminent)
-                Button("Skip") { sync.setPlan { $0.skipped = true } }.buttonStyle(.bordered)
-            }
+            buttons { Button("Turn on") { Task { await pings.requestPermission() } }; Button("Not now") { pings.dismissAsk() } }
         }
     }
 
-    private func dayCard(title: String, detail: String, @ViewBuilder buttons: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline)
-                Text(detail).font(.subheadline).foregroundStyle(.secondary)
-            }
-            HStack(spacing: 8) { buttons() }.controlSize(.large)
-        }
-        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    private func clock(_ p: Ping) -> String { clockText(Calendar.current.startOfDay(for: .now).addingTimeInterval(Double(pings.minute(p)) * 60)) }
+
+    private func buttons(@ViewBuilder _ b: () -> some View) -> some View {
+        HStack(spacing: 8) { b() }.buttonStyle(BlockStyle(height: 44)).padding(.bottom, 14)
     }
 
-    private func card(_ t: TaskItem, current: Bool) -> some View {
-        Button { sync.tap(t) } label: { CardView(task: t, isCurrent: current) }
+    private func task(_ t: TaskItem, _ label: String) -> some View {
+        Button { sync.tap(t) } label: { TaskRow(task: t, label: label).contentShape(Rectangle()) }
             .buttonStyle(.plain)
-            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            .plainRow()
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 if t.state != .done {
-                    Button { Board.complete(t, now: .now); sync.boardChanged() } label: { Label("Done", systemImage: "checkmark") }.tint(.green)
+                    Button("Done") { Board.complete(t, now: .now); sync.boardChanged() }.tint(Theme.ink)
                 }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: t.state == .active) {
-                if t.state == .active {
-                    Button { Board.toPending(t, now: .now); sync.boardChanged() } label: { Label("Pending", systemImage: "arrow.uturn.backward") }
-                        .tint(.indigo)
-                }
-                Button(role: .destructive) { Board.delete(t, now: .now); sync.boardChanged() } label: { Label("Delete", systemImage: "trash") }
+                if t.state == .active { Button("Later") { Board.toPending(t, now: .now); sync.boardChanged() }.tint(Theme.soft) }
+                Button("Delete", role: .destructive) { Board.delete(t, now: .now); sync.boardChanged() }.tint(Theme.error)
             }
-            .contextMenu {
-                Button("Edit title", systemImage: "pencil") { editTitle = t.title; editing = t }
-                Menu("Change project", systemImage: "folder") {
-                    ForEach(projects) { p in
-                        Button(p.name) { Board.move(t, to: p, now: .now); sync.boardChanged() }.disabled(p.id == t.project?.id)
-                    }
-                }
-                Button("Delete", systemImage: "trash", role: .destructive) { Board.delete(t, now: .now); sync.boardChanged() }
+            .contextMenu { menu(t) }
+            .accessibilityHint(t.state == .done ? "Reopens this task and starts it" : "Starts this task")
+    }
+
+    @ViewBuilder private func menu(_ t: TaskItem) -> some View {
+        if t.state != .done { Button("Done", systemImage: "checkmark") { Board.complete(t, now: .now); sync.boardChanged() } }
+        if t.state == .active { Button("Move to Later", systemImage: "arrow.down") { Board.toPending(t, now: .now); sync.boardChanged() } }
+        Button("Edit task", systemImage: "pencil") { editTitle = t.title; editing = t }
+        Menu("Change project", systemImage: "folder") {
+            ForEach(projects) { p in
+                Button(p.name) { Board.move(t, to: p, now: .now); sync.boardChanged() }.disabled(p.id == t.project?.id)
             }
-            .accessibilityHint(current ? "Current card" : "Makes this the current card")
+        }
+        Button("Delete", systemImage: "trash", role: .destructive) { Board.delete(t, now: .now); sync.boardChanged() }
     }
 }
 
-enum BoardSheet: String, Identifiable { case progress, settings, newProject, dictate; var id: String { rawValue } }
+extension View {
+    /// A list row that is only its own content: side margin 16, the app's lines instead of the system's.
+    func plainRow() -> some View {
+        listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            .listRowBackground(Theme.paper).listRowSeparator(.hidden)
+    }
+}
 
-struct CardView: View {
+struct TaskRow: View {
     let task: TaskItem
-    let isCurrent: Bool
-
+    let label: String
     var body: some View {
-        let color = Color(hex: task.project?.colorHex ?? "#8E8E93")
         let done = task.state == .done
-        HStack(alignment: done ? .center : .top, spacing: 12) {
-            if done {
-                Image(systemName: "checkmark").font(.caption.weight(.heavy)).foregroundStyle(.white)
-                    .frame(width: 22, height: 22).background(color, in: Circle())
-            } else {
-                RoundedRectangle(cornerRadius: 2).fill(color.opacity(task.state == .pending ? 0.45 : 1)).frame(width: 4)
-            }
-            VStack(alignment: .leading, spacing: 7) {
-                Text(task.title).strikethrough(done).foregroundStyle(done ? .secondary : .primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if !done {
-                    HStack(spacing: 8) {
-                        ProjectChip(project: task.project)
-                        if isCurrent {
-                            HStack(spacing: 5) { Circle().fill(color).frame(width: 7, height: 7); Text("Now") }
-                                .font(.caption.weight(.semibold))
-                        }
-                    }
-                }
-            }
-            if done { Text(task.project?.menuTitle ?? "").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
+        Row(label, opens: !label.isEmpty) {
+            Text(task.title).strikethrough(done).foregroundStyle(done ? Theme.soft : Theme.ink)
+        } value: {
+            Text(task.project?.menuTitle ?? "")
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, done ? 10 : 12).padding(.leading, 12).padding(.trailing, 14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(isCurrent ? color : .clear, lineWidth: 2))
-        .opacity(done ? 0.75 : 1)
-        .contentShape(RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .combine)
     }
 }
 
-/// Pinned above the cards: the day line, and what's tracked now beneath it (beside it in landscape).
-struct DayHeader<Now: View>: View {
+/// What's tracked right now. Commands go to the Mac.
+struct NowDial: View {
     let tasks: [TaskItem]
-    let openPlan: (() -> Void)?
-    @ViewBuilder let nowBar: Now
-    @Environment(PhoneSync.self) private var sync
-    @Environment(\.verticalSizeClass) private var height
-
-    var body: some View {
-        let layout = height == .compact ? AnyLayout(HStackLayout(spacing: 16)) : AnyLayout(VStackLayout(spacing: 12))
-        VStack(spacing: 0) {
-            layout {
-                // Its own timer, so a tick redraws the line and never the list (see `body` above).
-                TimelineView(.everyMinute) { tl in
-                    let l = sync.dayLine(tasks, now: max(tl.date, .now))
-                    if let openPlan {
-                        Button(action: openPlan) { day(l, now: .now) }.buttonStyle(.plain).accessibilityHint("Shows the picture of today’s goals")
-                    } else { day(l, now: .now) }
-                }
-                nowBar
-            }
-            .padding(.horizontal, 16).padding(.vertical, 10)
-            Divider()
-        }
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1) // pinned: must leave room for the cards
-        .background(Color(.systemGroupedBackground))
-    }
-
-    private func day(_ l: DayLine, now: Date) -> some View {
-        let clock = Date.FormatStyle(date: .omitted, time: .shortened)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(spokenTime(l.focusedSec)).font(.title.bold().monospacedDigit())
-                Spacer()
-                Text(doneText(l)).font(.subheadline).foregroundStyle(.secondary)
-            }
-            DayLineBar(line: l, now: now)
-            HStack {
-                Text(l.from.formatted(clock))
-                Spacer()
-                Text(timeLeft(l, at: now))
-                Spacer()
-                Text(l.to.formatted(clock))
-            }
-            .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-        }
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Today: \(spokenTime(l.focusedSec)) focused, \(doneText(l)), \(timeLeft(l, at: now))")
-    }
-}
-
-/// What's tracked right now, with Break and Stop. Commands go to the Mac.
-struct NowBar: View {
-    let running: RunningSession?
     let project: Project?
     let current: TaskItem?
+    let compact: Bool
+    let plan: () -> Void
     @Environment(PhoneSync.self) private var sync
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let running {
-                TimelineView(.periodic(from: .now, by: 1)) { tl in
-                    let stale = running.isStale(at: tl.date)
-                    HStack(spacing: 12) {
-                        ProjectIcon(name: project?.name ?? "Stint", colorHex: project?.colorHex ?? "#8E8E93", icon: project?.icon, size: 40)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(project?.name ?? "Tracking").font(.subheadline.weight(.semibold)).lineLimit(1)
-                            Text(stale ? "Mac last seen \(running.lastSeen.formatted(date: .omitted, time: .shortened))"
-                                 : running.onBreak ? "On break" : running.offTask ? "Off task" : current?.title ?? "Focused")
-                                .font(.footnote).lineLimit(1)
-                                .foregroundStyle(stale || running.offTask ? Theme.warn : .secondary)
-                        }
-                        Spacer(minLength: 4)
-                        Text(remainingText(running.totals(at: tl.date).focusedSec)).font(.title3.weight(.semibold).monospacedDigit()).lineLimit(1).fixedSize()
-                        circle(running.onBreak ? "play.fill" : "cup.and.saucer", running.onBreak ? "Resume" : "Take a break") {
-                            Task { await sync.send(running.onBreak ? .breakEnd : .breakStart) }
-                        }
-                        circle("stop.fill", "Stop tracking") { Task { await sync.send(.stop) } }
-                    }
-                    .disabled(sync.waiting || stale)
-                }
-            } else {
-                HStack(spacing: 12) {
-                    Image(systemName: "timer").font(.title3).frame(width: 40, height: 40)
-                        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Not tracking").font(.subheadline.weight(.semibold))
-                        Text("Tap a card to start").font(.footnote).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
+        TimelineView(.periodic(from: .now, by: 1)) { tl in
+            let now = max(tl.date, .now)
+            VStack(spacing: 0) {
+                if let r = sync.running { running(r, now) } else { idle(now) }
             }
-            if let s = sync.commandStatus { Text(s).font(.footnote).foregroundStyle(.secondary) }
+            .frame(maxHeight: compact ? .infinity : nil, alignment: .top)
+            .background { ground(now).ignoresSafeArea(edges: compact ? .all : .top) }
         }
-        .padding(10)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1) // pinned: must leave room for the tasks
     }
 
-    private func circle(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.subheadline.weight(.semibold)).frame(width: 36, height: 36)
-                .background(Color(.tertiarySystemFill), in: Circle())
-        }
-        .buttonStyle(.plain).frame(minWidth: 44, minHeight: 44).accessibilityLabel(label)
+    /// Under the status bar too. Off task the ground is dark: only iOS 26 and later turn the clock light over it.
+    private func ground(_ now: Date) -> Color {
+        guard let r = sync.running else { return Theme.paper }
+        if r.isStale(at: now) || r.onBreak || r.paused { return Theme.grey }
+        guard r.offTask else { return Theme.signal }
+        if #available(iOS 26, *) { return Theme.ink } else { return Theme.paper }
     }
+
+    @ViewBuilder private func running(_ r: RunningSession, _ now: Date) -> some View {
+        let name = project?.name ?? "Tracking", focused = r.totals(at: r.isStale(at: now) ? r.lastSeen : now).focusedSec
+        let big: CGFloat = compact ? 96 : focused >= 3600 ? 136 : 176
+        let second: CGFloat = compact ? 96 : 132
+        if r.isStale(at: now) {
+            Dial(tone: .grey, left: name, right: "Last seen \(clockText(r.lastSeen))", figure: runningText(focused),
+                 task: "Your Mac isn’t responding", note: sync.commandStatus, size: second)
+        } else if r.onBreak {
+            let since = r.events.last { $0.type == .breakStart }?.at ?? now
+            Dial(tone: .grey, left: "On break", right: "since \(clockText(since))", figure: runningText(Int(now.timeIntervalSince(since))),
+                 task: "\(name) is waiting", note: sync.commandStatus, size: second) {
+                Button("Resume") { send(.breakEnd) }.buttonStyle(BlockStyle(filled: true))
+                stop
+            }
+        } else if r.paused {
+            Dial(tone: .grey, left: name, right: "Paused", figure: runningText(focused),
+                 task: "Away from your Mac", note: sync.commandStatus, size: second) { pause; stop }
+        } else if r.offTask {
+            let e = r.events.last { $0.type == .offtaskStart }
+            Dial(tone: .ink, left: "Off task", right: e?.detail?["domain"] ?? "", figure: runningText(Int(now.timeIntervalSince(e?.at ?? now))),
+                 task: "This time doesn’t count for \(name)", note: sync.commandStatus, size: second) { pause; stop }
+        } else {
+            Dial(tone: .signal, left: name, right: "since \(clockText(r.startedAt))", figure: runningText(focused),
+                 task: current?.title ?? "Tap a task to name this stint", note: sync.commandStatus, size: big) {
+                if let current {
+                    Button("Done") { Board.complete(current, now: .now); sync.boardChanged() }.buttonStyle(BlockStyle(filled: true))
+                }
+                pause; stop
+            }
+        }
+    }
+
+    @ViewBuilder private func idle(_ now: Date) -> some View {
+        let total = spentText(sync.dayLine(tasks, now: now).focusedSec)
+        let date = now.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+        if sync.today.asks {
+            Dial(tone: .paper, left: "Not tracking", right: date, figure: total, task: "What do you want to get done today?",
+                 note: sync.commandStatus, size: compact ? 96 : 132) {
+                Button("Plan my day", action: plan).buttonStyle(BlockStyle(filled: true))
+                Button("Skip") { sync.setPlan { $0.skipped = true } }.buttonStyle(BlockStyle())
+            }
+        } else {
+            Dial(tone: .paper, left: "Not tracking", right: date, figure: total, task: "Tap a task to start", note: sync.commandStatus,
+                 size: compact ? 96 : 124)
+        }
+    }
+
+    private var pause: some View { Button("Break") { send(.breakStart) }.buttonStyle(BlockStyle()).disabled(sync.waiting) }
+    private var stop: some View {
+        Button("Stop") { send(.stop) }.buttonStyle(BlockStyle()).disabled(sync.waiting).accessibilityLabel("Stop tracking")
+    }
+    private func send(_ c: SessionCommand) { Task { await sync.send(c) } }
 }
 
-/// Bottom bar: project chip, title field, mic (or send while typing). Return adds to the top of Pending.
+/// Project, title field, then Speak (or Add while typing). Return adds to the top of Later.
 struct QuickAddBar: View {
     let projects: [Project]
     let defaultProjectID: UUID?
     let newProject: () -> Void
-    let dictate: () -> Void
+    let speak: () -> Void
     @Environment(PhoneSync.self) private var sync
     @Environment(\.modelContext) private var ctx
     @State private var title = ""
@@ -332,7 +280,7 @@ struct QuickAddBar: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
             Menu {
                 ForEach(projects) { p in
                     Button { chosen = p.id } label: {
@@ -340,37 +288,29 @@ struct QuickAddBar: View {
                     }
                 }
                 Divider()
-                Button("New project…", systemImage: "plus", action: newProject)
+                Button("New project", systemImage: "plus", action: newProject)
             } label: {
-                if let project {
-                    HStack(spacing: 4) { ProjectChip(project: project, size: 26); Image(systemName: "chevron.up.chevron.down").font(.caption2) }
-                } else {
-                    Label("Project", systemImage: "folder.badge.plus").font(.subheadline.weight(.semibold))
-                }
+                Text(project?.menuTitle ?? "Project").font(.stint(17, .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                    .frame(width: Theme.labelWidth - 8, alignment: .leading).padding(.trailing, 8).frame(minHeight: 44).contentShape(Rectangle())
             }
-            .tint(.primary)
-            .accessibilityLabel("Project for new card: \(project?.name ?? "none")")
-            TextField("Add a task", text: $title)
-                .focused($focused).submitLabel(.done).onSubmit(add)
-                .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { focused = false } } }
-                .padding(.horizontal, 12).frame(minHeight: 36)
-                .background(Color(.tertiarySystemFill), in: Capsule())
-            Button { title.isEmpty ? dictate() : add() } label: {
-                Image(systemName: title.isEmpty ? "mic.fill" : "arrow.up").font(.subheadline.weight(.bold)).foregroundStyle(.white)
-                    .frame(width: 36, height: 36).background(Color.accentColor, in: Circle())
+            .accessibilityLabel("Project for new task: \(project?.name ?? "none")")
+            TextField("Add a task", text: $title, prompt: Text("Add a task").foregroundStyle(Theme.soft))
+                .font(.stint(17)).focused($focused).submitLabel(.done).onSubmit(add).frame(minHeight: 52)
+            if focused || !title.isEmpty {
+                Button("Hide") { focused = false }.buttonStyle(WordStyle(weight: .regular)).padding(.leading, 12).opacity(focused ? 1 : 0).disabled(!focused)
             }
-            .frame(minWidth: 44, minHeight: 44)
-            .accessibilityLabel(title.isEmpty ? "Dictate tasks" : "Add card")
-            .disabled(project == nil && !title.isEmpty)
+            Button(title.isEmpty ? "Speak" : "Add") { title.isEmpty ? speak() : add() }
+                .buttonStyle(WordStyle()).padding(.leading, 12)
+                .accessibilityLabel(title.isEmpty ? "Speak tasks" : "Add task")
+                .disabled(project == nil && !title.isEmpty)
         }
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .background(.bar)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     private func add() {
         guard let p = project, Board.add(title: title, project: p, in: ctx, now: .now) != nil else { return }
         title = ""; chosen = nil
         sync.boardChanged()
-        focused = true // keep the keyboard up for the next card
+        focused = true // keep the keyboard up for the next task
     }
 }

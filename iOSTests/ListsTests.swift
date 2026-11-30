@@ -6,18 +6,17 @@ import StintData
 @testable import Stint
 
 @MainActor @Suite struct ListsTests {
-    let utc = TimeZone(identifier: "UTC")!
-
-    @Test func goalHistoryGroupsByWeekNewestFirst() {
+    @Test func weekResultsAreWeeklyHoursNewestFirst() {
         let p = UUID()
-        func r(_ period: String, _ day: String) -> GoalResultRecord {
-            GoalResultRecord(projectID: p, period: period, periodStart: date(day), goalKind: "hours", target: 2, actual: 1, met: false)
+        func r(_ period: String, _ day: String, kind: String = "hours", target: Double = 2) -> GoalResultRecord {
+            GoalResultRecord(projectID: p, period: period, periodStart: date(day), goalKind: kind, target: target, actual: 1, met: false)
         }
-        let h = goalHistory([r("day", "2026-11-24T00:00:00Z"), r("week", "2026-11-16T00:00:00Z"),
-                             r("week", "2026-11-23T00:00:00Z"), r("day", "2026-11-23T00:00:00Z")])
+        let h = weekResults([r("day", "2026-11-24T00:00:00Z"), r("week", "2026-11-16T00:00:00Z"), r("week", "2026-11-23T00:00:00Z"),
+                             r("week", "2026-11-23T00:00:00Z", target: 9), r("week", "2026-11-23T00:00:00Z", kind: "tasks")])
         #expect(h.map(\.weekStart) == [date("2026-11-23T00:00:00Z"), date("2026-11-16T00:00:00Z")])
-        #expect(h[0].results.map(\.period) == ["week", "day", "day"])
-        #expect(h[0].results[1].periodStart == date("2026-11-23T00:00:00Z"))
+        #expect(h[0].results.map(\.target) == [9, 2])
+        #expect(weekTitle(h[0].weekStart, now: date("2026-12-02T12:00:00Z")) == "Last week")
+        #expect(weekTitle(h[1].weekStart, now: date("2026-12-02T12:00:00Z")) != "Last week")
     }
 }
 
