@@ -108,6 +108,8 @@ public extension Syncable {
     /// Entries added mid-session (JSON `[AllowEntry]`), index-paired with `allowReasons`. `allowData` is the start snapshot.
     public var allowAddedData: Data = Data("[]".utf8)
     public var allowReasons: [String] = []
+    /// Which device owns this row: only it changes the row (spec 2026-11-30 track from phone §3).
+    public var device: String = "mac"
 
     public init(projectID: UUID, firstTaskID: UUID?, plannedMin: Int, startedAt: Date, allowData: Data) {
         id = UUID(); createdAt = startedAt; updatedAt = startedAt

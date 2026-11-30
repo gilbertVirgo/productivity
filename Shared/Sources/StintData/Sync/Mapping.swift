@@ -31,10 +31,10 @@ public enum Mapping {
         TreatRow(id: t.id, userID: userID, updatedAt: t.updatedAt, name: t.name, cost: t.cost, archivedAt: t.archivedAt)
     }
 
-    public static func row(_ s: SessionRecord, userID: UUID, device: String = "mac") -> SessionRow {
+    public static func row(_ s: SessionRecord, userID: UUID) -> SessionRow {
         SessionRow(id: s.id, userID: userID, createdAt: s.createdAt, updatedAt: s.updatedAt, projectID: s.projectID,
                    firstTaskID: s.firstTaskID, plannedMin: s.plannedMin > 0 ? s.plannedMin : nil, startedAt: s.startedAt, endedAt: s.endedAt,
-                   endKind: s.endKind, earlyReason: s.earlyReason, device: device)
+                   endKind: s.endKind, earlyReason: s.earlyReason, device: s.device)
     }
 
     public static func row(_ e: PointEvent, userID: UUID) -> PointEventRow {
@@ -104,6 +104,16 @@ public enum Mapping {
         s.endedAt = r.endedAt; s.endKind = r.endKind; s.earlyReason = r.earlyReason
         s.updatedAt = r.updatedAt; s.syncedAt = r.updatedAt
         return true
+    }
+
+    /// Another device's session, exactly as its owner last said (totals recomputed from its events).
+    public static func mirror(_ r: SessionRow, events: [SessionEvent], into s: SessionRecord) {
+        s.id = r.id; s.device = r.device; s.createdAt = r.createdAt
+        s.projectID = r.projectID; s.firstTaskID = r.firstTaskID; s.plannedMin = r.plannedMin ?? 0
+        s.startedAt = r.startedAt; s.endedAt = r.endedAt; s.endKind = r.endKind; s.earlyReason = r.earlyReason
+        s.eventsData = (try? JSONEncoder().encode(events)) ?? Data("[]".utf8)
+        if let end = r.endedAt { s.setTotals(sessionTotals(start: r.startedAt, end: end, events: events)) }
+        s.updatedAt = r.updatedAt; s.syncedAt = r.updatedAt
     }
 
     // MARK: row -> new local

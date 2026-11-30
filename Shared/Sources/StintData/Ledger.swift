@@ -69,7 +69,7 @@ public enum Ledger {
     /// can end the phone's Live Activity.
     @discardableResult
     public static func recoverOrphans(_ ctx: ModelContext, now: Date, allowanceSec: Int = 3600) throws -> [UUID] {
-        let open = (try? ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.endedAt == nil }))) ?? []
+        let open = (try? ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.endedAt == nil && $0.device == "mac" }))) ?? []
         let cal = PeriodCalendar(timeZone: .current)
         var closed: [UUID] = []
         for r in open {

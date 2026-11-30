@@ -15,6 +15,11 @@ struct MenuBarLabel: View {
                     Text("\(p.menuTitle) \(spentText(app.focusedToday(p.id)))").monospacedDigit()
                 }
             }
+        } else if let r = app.phone, let p = app.findProject(r.projectID) {
+            HStack(spacing: 4) {
+                Image(systemName: r.onBreak ? "pause" : p.icon ?? "circle.fill")
+                Text("\(p.menuTitle) \(spentText(app.focusedToday(p.id)))").monospacedDigit()
+            }
         } else {
             Image(systemName: "timer")
         }
@@ -30,7 +35,7 @@ struct MenuBarView: View {
     @State private var listHeight: CGFloat = 120
 
     var body: some View {
-        let board = Board.make(tasks: tasks, trackedProjectID: app.tracker.currentID, now: app.now, calendar: PeriodCalendar(timeZone: .current))
+        let board = Board.make(tasks: tasks, trackedProjectID: app.trackedID, now: app.now, calendar: PeriodCalendar(timeZone: .current))
         VStack(spacing: 0) {
             MacDial(current: board.current, projects: projects, size: 132)
             if app.automationDenied {
@@ -46,14 +51,14 @@ struct MenuBarView: View {
             }
             .frame(height: min(300, max(36, listHeight)))
             Rule()
-            MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.tracker.currentID)
+            MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.trackedID)
                 .padding(.horizontal, 16).frame(height: 44)
             Theme.line.frame(height: 1).padding(.horizontal, 16)
             HStack(spacing: 16) {
                 Text(app.hotkeyUnavailable ? "Switch shortcut is taken by another app" : "Switch: ⌃⌥Space").font(.stint(13)).foregroundStyle(Theme.soft)
                 Spacer()
                 Button("Open Stint") { NSApp.activate(); openWindow(id: "main") }
-                Button("Quit") { app.stop(); NSApplication.shared.terminate(nil) }
+                Button("Quit") { if app.isTracking { app.stop() }; NSApplication.shared.terminate(nil) }
             }
             .buttonStyle(WordStyle(size: 13)).padding(.horizontal, 16).frame(height: 40)
         }
@@ -73,8 +78,8 @@ struct MacDial: View {
     var top: CGFloat = 0
 
     var body: some View {
-        let tone: Color = app.project == nil ? Theme.paper : app.tracker.onBreak || app.isPaused ? Theme.grey
-            : app.tracker.isOffTask ? Theme.ink : Theme.signal
+        let tone: Color = app.phone.map { $0.onBreak ? Theme.grey : Theme.signal } ?? (app.project == nil ? Theme.paper : app.tracker.onBreak || app.isPaused ? Theme.grey
+            : app.tracker.isOffTask ? Theme.ink : Theme.signal)
         dial.padding(.top, top).background(tone)
             .contextMenu { if let t = current { TaskMenu(task: t, projects: projects, edit: nil) } }
     }
@@ -100,6 +105,16 @@ struct MacDial: View {
                     }
                     pause; stop
                 }
+            }
+        } else if let r = app.phone {
+            let name = app.findProject(r.projectID)?.name ?? "Tracking"
+            let since = r.onBreak ? r.events.last { $0.type == .breakStart }?.at ?? app.now : r.startedAt
+            Dial(tone: r.onBreak ? .grey : .signal, left: r.onBreak ? "On break" : name, right: "since \(clockText(since))",
+                 figure: runningText(r.onBreak ? Int(app.now.timeIntervalSince(since)) : r.totals(at: app.now).focusedSec),
+                 task: r.onBreak ? "\(name) is waiting" : current?.title ?? "Click a task to name this stint",
+                 note: "Recording on your iPhone", size: size) {
+                Button("Continue here") { app.continueHere() }.buttonStyle(BlockStyle(filled: true))
+                Button("Stop") { app.stopPhone() }.buttonStyle(BlockStyle()).accessibilityLabel("Stop tracking")
             }
         } else {
             Dial(tone: .paper, left: "Not tracking", right: Date.now.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)),

@@ -21,6 +21,8 @@ import StintData
         #expect(app.isTracking && app.tracker.currentID == p.id)
         #expect(SyncCoordinator.perform(.switchTo(projectID: p.id), on: app)) // already current: accepted, no-op
         #expect(SyncCoordinator.perform(.breakStart, on: app) && app.tracker.onBreak)
+        #expect(!SyncCoordinator.perform(.breakEnd, on: app, attended: false) && app.tracker.onBreak) // nobody here: the phone records
+        #expect(!SyncCoordinator.perform(.switchTo(projectID: p.id), on: app, attended: false) && app.tracker.currentID == p.id)
         #expect(SyncCoordinator.perform(.breakEnd, on: app) && !app.tracker.onBreak)
         let record = try #require(app.record)
         #expect(SyncCoordinator.perform(.stop, on: app))
@@ -36,7 +38,7 @@ import StintData
         #expect(SyncCoordinator.disposition(age: 10, rejected: false) == .act)
         #expect(SyncCoordinator.disposition(age: 11, rejected: false) == .rejectTooLate)
         #expect(SyncCoordinator.disposition(age: 30, rejected: true) == .leave)
-        #expect(SyncCoordinator.disposition(age: 61, rejected: true) == .cleanup)
+        #expect(SyncCoordinator.disposition(age: 86401, rejected: true) == .cleanup)
     }
 
     @Test func ownerCheckCases() {

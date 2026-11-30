@@ -18,6 +18,12 @@ final class ActivityMonitor {
         self.onFront = onFront; self.onIdle = onIdle; self.onSleep = onSleep; self.onAutomationDenied = onAutomationDenied
     }
 
+    /// Someone is at this Mac: a key or the mouse within 5 minutes, screen unlocked.
+    static var attended: Bool {
+        let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+        return !locked && CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!) < 300
+    }
+
     func start() {
         stop()
         let nc = NSWorkspace.shared.notificationCenter

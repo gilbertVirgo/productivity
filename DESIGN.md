@@ -21,7 +21,7 @@
 | Not tracking | white, ink line below | ink, today's focused time |
 | Break | grey | ink, break length |
 | Off task | ink | yellow, off-task time |
-| Mac unreachable | grey | last figure, "Last seen 13:02" |
+| Mac unreachable | grey | last figure, "Last seen 13:02"; Track on iPhone, Stop |
 
 State is always also written in words. Figures past an hour shrink to fit one line.
 

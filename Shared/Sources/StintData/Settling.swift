@@ -1,0 +1,164 @@
+import Foundation
+import SwiftData
+import Core
+
+public extension SessionRecord {
+    var events: [SessionEvent] { (try? JSONDecoder().decode([SessionEvent].self, from: eventsData)) ?? [] }
+
+    func setTotals(_ t: SessionTotals) {
+        focusedSec = t.focusedSec; offtaskSec = t.offtaskSec; breakSec = t.breakSec; idleSec = t.idleSec; sleepSec = t.sleepSec
+    }
+
+    /// When it ended, or will have: a phone stint never outlives its day, however long the phone slept through midnight.
+    func end(asOf now: Date, _ cal: PeriodCalendar) -> Date? {
+        if let endedAt { return endedAt }
+        let midnight = cal.dayInterval(containing: startedAt).end
+        return device == Ledger.phone && now >= midnight ? midnight : nil
+    }
+
+    func stint(asOf now: Date, _ cal: PeriodCalendar) -> Stint { Stint(id: id, startedAt: startedAt, endedAt: end(asOf: now, cal), events: events) }
+}
+
+// MARK: one timeline from two devices (spec 2026-11-30 track from phone §3)
+
+public extension Ledger {
+    /// `session.device` values.
+    nonisolated static let mac = "mac", phone = "ios"
+
+    /// This device's and the other's sessions that can still matter.
+    static func records(_ ctx: ModelContext, device: String, since: Date) -> [SessionRecord] {
+        ((try? ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.device == device }, sortBy: [SortDescriptor(\.startedAt)]))) ?? [])
+            .filter { ($0.endedAt ?? .distantFuture) >= since }
+    }
+
+    /// How far back overlaps are looked for.
+    nonisolated static let settleWindow: TimeInterval = 8 * 86400
+
+    /// Cuts what the other device's stints took out of this device's finished ones. Returns whether anything changed.
+    /// - observed: whether use of this device shows up in a stint's events (false for the phone and off-Mac projects).
+    @discardableResult
+    static func settleClosed(_ ctx: ModelContext, device: String, others: [Stint], now: Date, calendar cal: PeriodCalendar,
+                             observed: (SessionRecord) -> Bool) throws -> Bool {
+        let own = records(ctx, device: device, since: now.addingTimeInterval(-settleWindow))
+        var changed = false
+        for r in own {
+            guard let end = r.endedAt else { continue }
+            let auto = end == cal.dayInterval(containing: end).start // midnight ended it, nobody did
+            guard let pieces = r.stint(asOf: now, cal).yielding(to: others, origin: origin(of: r, in: own, cal), now: now, auto: auto,
+                                                                 tailMin: observed(r) ? 300 : nil, othersWinTies: device == phone) else { continue }
+            try cut(ctx, r, into: pieces, now: now)
+            changed = true
+        }
+        return changed
+    }
+
+    /// When a stint was really begun: midnight splits are followed back.
+    static func origin(of r: SessionRecord, in own: [SessionRecord], _ cal: PeriodCalendar) -> Date {
+        var r = r
+        while r.startedAt == cal.dayInterval(containing: r.startedAt).start,
+              let before = own.first(where: { $0.id != r.id && $0.projectID == r.projectID && $0.endedAt == r.startedAt && $0.startedAt < r.startedAt }) { r = before }
+        return r.startedAt
+    }
+
+    /// The record keeps the first piece; the others become records of their own, with ids that come out the same every time.
+    static func cut(_ ctx: ModelContext, _ r: SessionRecord, into pieces: [Stint.Piece], now: Date) throws {
+        guard let first = pieces.first else { return }
+        func fill(_ r: SessionRecord, _ p: Stint.Piece) throws {
+            r.endedAt = p.end
+            r.eventsData = try JSONEncoder().encode(p.events)
+            r.setTotals(p.totals)
+            r.endKind = r.endKind ?? StretchEnd.stopped.rawValue
+            r.updatedAt = max(now, r.updatedAt)
+            r.syncedAt = nil
+        }
+        for p in pieces.dropFirst() {
+            let id = SyncIDs.derived(r.id, "tail", Int(p.start.timeIntervalSince1970))
+            guard try ctx.fetchCount(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })) == 0 else { continue }
+            let t = SessionRecord(projectID: r.projectID, firstTaskID: nil, plannedMin: 0, startedAt: p.start, allowData: Data("[]".utf8))
+            t.id = id; t.device = r.device; t.endKind = r.endKind
+            try fill(t, p)
+            ctx.insert(t)
+        }
+        r.endKind = pieces.count > 1 ? StretchEnd.switched.rawValue : r.endKind
+        try fill(r, first)
+        try ctx.save()
+    }
+}
+
+// MARK: the phone's own stints
+
+/// Recording on the phone: saved before anything is shown, and timed from the saved start, so nothing needs to keep running.
+@MainActor
+public enum PhoneLedger {
+    public static func open(_ ctx: ModelContext) -> SessionRecord? {
+        Ledger.records(ctx, device: Ledger.phone, since: .distantPast).last { $0.endedAt == nil }
+    }
+
+    /// Applies one action at `now`. `over` is the Mac's stint the user is looking at, if any: acting on it takes it over,
+    /// and Stop leaves a zero-length stint that ends it wherever it is. False if there was nothing to act on.
+    @discardableResult
+    public static func act(_ ctx: ModelContext, _ cmd: SessionCommand, over mac: RunningSession? = nil, now: Date, calendar: PeriodCalendar) throws -> Bool {
+        try closeExpired(ctx, now: now, calendar: calendar)
+        let own = open(ctx)
+        // Never earlier than what it follows: a clock set back mid-stint mustn't end it before it began.
+        let now = max(now, own?.startedAt ?? now, own?.events.last?.at ?? now)
+        switch cmd {
+        case let .switchTo(pid):
+            if own?.projectID == pid { return true }
+            if let own { end(own, at: now, .switched) }
+            _ = start(ctx, pid, at: now)
+        case .stop:
+            if let own { end(own, at: now, .stopped) }
+            else if let mac { end(start(ctx, mac.projectID, at: now), at: now, .stopped) }
+            else { return false }
+        case .breakStart, .breakEnd:
+            guard let r = own ?? mac.map({ start(ctx, $0.projectID, at: now) }) else { return false }
+            let type: SessionEventType = cmd == .breakStart ? .breakStart : .breakEnd
+            var ev = r.events
+            if RunningSession(r).onBreak != (type == .breakStart) {
+                ev.append(SessionEvent(type, at: now))
+                r.eventsData = try JSONEncoder().encode(ev)
+                r.updatedAt = max(.now, now, r.updatedAt.addingTimeInterval(0.001))
+            }
+        case .legacy: return false
+        }
+        try ctx.save()
+        return true
+    }
+
+    private static func start(_ ctx: ModelContext, _ pid: UUID, at now: Date) -> SessionRecord {
+        let r = SessionRecord(projectID: pid, firstTaskID: nil, plannedMin: 0, startedAt: now, allowData: Data("[]".utf8))
+        r.device = Ledger.phone
+        ctx.insert(r)
+        return r
+    }
+
+    private static func end(_ r: SessionRecord, at end: Date, _ kind: StretchEnd) {
+        let ev = Stint.clip(r.events, from: r.startedAt, to: end)
+        r.endedAt = end; r.endKind = kind.rawValue
+        r.eventsData = (try? JSONEncoder().encode(ev)) ?? r.eventsData
+        r.setTotals(sessionTotals(start: r.startedAt, end: end, events: ev))
+        r.updatedAt = max(.now, end, r.updatedAt)
+        r.syncedAt = nil
+    }
+
+    /// Midnight ends a phone stint, whenever the app next runs.
+    public static func closeExpired(_ ctx: ModelContext, now: Date, calendar: PeriodCalendar) throws {
+        guard let r = open(ctx), let end = r.end(asOf: now, calendar) else { return }
+        self.end(r, at: end, .stopped)
+        try ctx.save()
+    }
+
+    /// Yields to the Mac's stints. Returns whether anything changed.
+    @discardableResult
+    public static func settle(_ ctx: ModelContext, mac: [Stint], now: Date, calendar: PeriodCalendar) throws -> Bool {
+        try closeExpired(ctx, now: now, calendar: calendar)
+        var changed = false
+        if let r = open(ctx),
+           let p = r.stint(asOf: now, calendar).yielding(to: mac, now: now, auto: true, tailMin: nil, othersWinTies: true) {
+            try Ledger.cut(ctx, r, into: p, now: now)
+            changed = true
+        }
+        return try Ledger.settleClosed(ctx, device: Ledger.phone, others: mac, now: now, calendar: calendar) { _ in false } || changed
+    }
+}

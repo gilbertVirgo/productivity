@@ -116,7 +116,7 @@ struct BoardView: View {
             buttons { Button("Plan my day") { cover = .plan }; Button("Skip") { sync.setPlan { $0.skipped = true } } }
         } else if pings.shouldAsk, !sync.today.asks {
             Row("Reminders", opens: true) {
-                Text("On weekdays, Stint can remind you to plan your day at \(clock(.morning)) and to wind down at \(clock(.evening)).")
+                Text("On weekdays, Stint can remind you to plan your day at \(clock(.morning)) and to wind down at \(clock(.evening)). It also asks if you’re still working after 2 hours on your iPhone.")
             }
             buttons { Button("Turn on") { Task { await pings.requestPermission() } }; Button("Not now") { pings.dismissAsk() } }
         }
@@ -180,7 +180,7 @@ struct TaskRow: View {
     }
 }
 
-/// What's tracked right now. Commands go to the Mac.
+/// What's tracked right now, by the Mac or by this phone.
 struct NowDial: View {
     let tasks: [TaskItem]
     let project: Project?
@@ -215,7 +215,7 @@ struct NowDial: View {
         let second: CGFloat = compact ? 96 : 132
         if r.isStale(at: now) {
             Dial(tone: .grey, left: name, right: "Last seen \(clockText(r.lastSeen))", figure: runningText(focused),
-                 task: "Your Mac isn’t responding", note: sync.commandStatus, size: second)
+                 task: "Your Mac isn’t responding", note: sync.commandStatus, size: second) { takeOver(r); stop }
         } else if r.onBreak {
             let since = r.events.last { $0.type == .breakStart }?.at ?? now
             Dial(tone: .grey, left: "On break", right: "since \(clockText(since))", figure: runningText(Int(now.timeIntervalSince(since))),
@@ -225,7 +225,7 @@ struct NowDial: View {
             }
         } else if r.paused {
             Dial(tone: .grey, left: name, right: "Paused", figure: runningText(focused),
-                 task: "Away from your Mac", note: sync.commandStatus, size: second) { pause; stop }
+                 task: "Away from your Mac", note: sync.commandStatus, size: second) { takeOver(r); stop }
         } else if r.offTask {
             let e = r.events.last { $0.type == .offtaskStart }
             Dial(tone: .ink, left: "Off task", right: e?.detail?["domain"] ?? "", figure: runningText(Int(now.timeIntervalSince(e?.at ?? now))),
@@ -256,6 +256,9 @@ struct NowDial: View {
         }
     }
 
+    private func takeOver(_ r: RunningSession) -> some View {
+        Button("Track on iPhone") { send(.switchTo(projectID: r.projectID)) }.buttonStyle(BlockStyle(filled: true)).disabled(sync.waiting)
+    }
     private var pause: some View { Button("Break") { send(.breakStart) }.buttonStyle(BlockStyle()).disabled(sync.waiting) }
     private var stop: some View {
         Button("Stop") { send(.stop) }.buttonStyle(BlockStyle()).disabled(sync.waiting).accessibilityLabel("Stop tracking")

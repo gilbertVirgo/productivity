@@ -202,6 +202,57 @@ struct SyncIntegrationTests {
         try await client.auth.signOut()
     }
 
+    /// A phone with no Mac in sight, then a Mac that comes back: one timeline, every minute once.
+    @Test func phoneStintsReachTheMacAndMerge() async throws {
+        let (client, uid) = try await signedInClient()
+        let phone = try ctx(), mac = try ctx()
+        let cal = PeriodCalendar(timeZone: .current)
+        // Yesterday noon: never across midnight, always in the past.
+        let t = cal.dayInterval(containing: .now).start.addingTimeInterval(-43200)
+        func at(_ m: Double) -> Date { t + m * 60 }
+        let p = Project(name: "Northwind", now: t); phone.insert(p); try phone.save()
+        let pe = SyncEngine(client: client, context: phone, defaults: defaults(), pushesProfile: false, device: Ledger.phone)
+        let me = SyncEngine(client: client, context: mac, defaults: defaults())
+
+        // The Mac was left running at 0; the phone works 60…120 with a break, unseen.
+        func phoneAct(_ c: SessionCommand, _ m: Double) throws { try PhoneLedger.act(phone, c, now: at(m), calendar: cal) }
+        try phoneAct(.switchTo(projectID: p.id), 60)
+        try phoneAct(.breakStart, 80); try phoneAct(.breakEnd, 90)
+        try await pe.push(userID: uid)
+        try await me.pull()
+        let seen = try #require(Ledger.records(mac, device: Ledger.phone, since: t).first)
+        #expect(seen.endedAt == nil && RunningSession(seen).onPhone && !RunningSession(seen).onBreak && seen.events.count == 2)
+
+        // The Mac must not write the phone's row, whatever happens to its copy.
+        seen.updatedAt = .now
+        try await me.push(userID: uid)
+        let row = try #require(try await pe.runningSession())
+        #expect(row.device == "ios" && row.onPhone)
+
+        // The Mac closes it on the server at 100; the phone, offline, really stopped at 120. The phone's word wins.
+        try await me.closeForeign(row.id, at: at(100))
+        #expect(try await pe.runningSession() == nil)
+        try phoneAct(.stop, 120)
+        try await pe.push(userID: uid)
+        try await me.pull()
+        #expect(seen.endedAt.map { abs($0.timeIntervalSince(at(120))) < 0.01 } == true && seen.focusedSec == 50 * 60 && seen.breakSec == 600)
+
+        // The Mac's own overlapping row (0…150, closed by hand) gives way and syncs as two rows.
+        let own = SessionRecord(projectID: p.id, firstTaskID: nil, plannedMin: 0, startedAt: at(0), allowData: Data("[]".utf8))
+        own.endedAt = at(150); own.endKind = "stopped"; own.setTotals(SessionTotals(focusedSec: 9000)); mac.insert(own); try mac.save()
+        try await me.push(userID: uid)
+        try Ledger.settleClosed(mac, device: Ledger.mac, others: [seen.stint(asOf: .now, cal)], now: .now, calendar: cal) { _ in true }
+        try await me.push(userID: uid)
+        let rows = try await pe.sessionTotals(since: t - 60)
+        #expect(rows.count == 3 && rows.allSatisfy { $0.endedAt != nil })
+        #expect(rows.reduce(0) { $0 + $1.focusedSec } == 140 * 60) // 150 minutes less the 10-minute break
+
+        // The phone finds nothing left to give way to, and sees the same.
+        var feed = SessionFeed(); feed.rows = rows
+        #expect(try PhoneLedger.settle(phone, mac: feed.others(than: [seen.id]), now: .now, calendar: cal) == false)
+        try await client.auth.signOut()
+    }
+
     @Test func shareLinkLifecycleAndPage() async throws {
         let (client, _) = try await signedInClient()
         let engine = SyncEngine(client: client, context: try ctx(), defaults: defaults())

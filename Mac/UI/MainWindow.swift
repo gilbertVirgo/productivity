@@ -57,7 +57,7 @@ private struct DayScreen: View {
             DayLineView(line: app.dayLine(tasks), now: app.now, running: app.isFocusing).padding(16)
             ScrollView { MacTaskList(board: board, projects: projects).padding(.horizontal, 16) }
             Rule()
-            MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.tracker.currentID)
+            MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.trackedID)
                 .padding(.horizontal, 16).frame(height: 48)
         }
         .onAppear { app.now = Date() }
@@ -120,6 +120,7 @@ struct WeekScreen: View {
         if let e = app.tracker.engine, app.project?.id == p.id, e.startedAt >= week.start, e.startedAt < week.end {
             sec += e.totals(at: app.now).focusedSec
         }
+        if let r = app.phone, r.projectID == p.id, r.startedAt >= week.start, r.startedAt < week.end { sec += r.totals(at: app.now).focusedSec }
         return sec
     }
 }

@@ -9,7 +9,7 @@ import ActivityKit
 import AuthenticationServices
 import UIKit
 
-/// The phone's sync: auth, push/pull through the shared SyncEngine, the session feed, and commands to the Mac.
+/// The phone's sync: auth, push/pull through the shared SyncEngine, its own stints, the session feed, and commands to the Mac.
 @MainActor @Observable
 final class PhoneSync {
     enum State: Equatable { case signedOut, signingIn, signedIn(email: String) }
@@ -20,6 +20,7 @@ final class PhoneSync {
     var lastError: String?
     var running: RunningSession?
     var snapshot: WidgetSnapshot?
+    @ObservationIgnored private var feed = SessionFeed()
     private var plan: DayPlan?
     /// Focused stretches of today's closed sessions; the running one is added as it is drawn.
     private var closedStretches: [DayLine.Stretch] = []
@@ -51,7 +52,8 @@ final class PhoneSync {
         ctx = context; self.defaults = defaults
         plan = defaults.data(forKey: DayPlan.defaultsKey).flatMap { try? JSONDecoder().decode(DayPlan.self, from: $0) }
         client = SyncConfig.client(info: info)
-        engine = client.map { SyncEngine(client: $0, context: context, defaults: defaults, pushesProfile: false) }
+        engine = client.map { SyncEngine(client: $0, context: context, defaults: defaults, pushesProfile: false, device: Ledger.phone) }
+        feed = defaults.data(forKey: Self.feedKey).flatMap { try? JSONDecoder().decode(SessionFeed.self, from: $0) } ?? SessionFeed()
         configured = client != nil
         resumed = Task { await resume() }
     }
@@ -60,8 +62,11 @@ final class PhoneSync {
 
     private func resume() async {
         // `session` throws offline with an expired token; the stored session still says who is signed in, and the next refresh retries.
-        guard let client, let user = (try? await client.auth.session)?.user ?? client.auth.currentSession?.user
-        else { return }
+        // The stored one first: a café network that swallows the refresh mustn't keep the screen from opening.
+        guard let client else { return }
+        var user = client.auth.currentSession?.user
+        if user == nil { user = (try? await client.auth.session)?.user }
+        guard let user else { return }
         signedIn(user)
         await setActive(true)
     }
@@ -72,19 +77,22 @@ final class PhoneSync {
         case .claim: defaults.set(user.id.uuidString, forKey: Self.ownerKey)
         case .mismatch: // another account's cache: never mix it into this one
             do { try Self.wipe(ctx, defaults: defaults) } catch { Self.log.error("wipe: \(error.localizedDescription, privacy: .public)") }
-            snapshot = nil; running = nil; plan = nil; closedStretches = []; publish()
+            snapshot = nil; running = nil; plan = nil; closedStretches = []; feed = SessionFeed(); publish()
             defaults.set(user.id.uuidString, forKey: Self.ownerKey)
         }
         state = .signedIn(email: user.email ?? ""); userID = user.id
     }
     static let ownerKey = "phoneOwnerUserID"
 
-    /// Dirty rows the phone itself edits (tasks, points); signing out would lose them.
+    static let feedKey = "sessionFeed", pendingKey = "pendingAction"
+
+    /// Dirty rows the phone itself edits (tasks, points, its own stints); signing out would lose them.
     func unsyncedCount() -> Int { Self.unsyncedCount(ctx) }
     static func unsyncedCount(_ ctx: ModelContext) -> Int {
         let t = ((try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? []).filter(\.isDirty).count
         let p = ((try? ctx.fetch(FetchDescriptor<PointEvent>())) ?? []).filter(\.isDirty).count
-        return t + p
+        let s = Ledger.records(ctx, device: Ledger.phone, since: .distantPast).filter { $0.isDirty || $0.endedAt == nil }.count
+        return t + p + s
     }
 
     /// Best-effort push before the sign-out confirmation; returns what is still unsynced.
@@ -129,6 +137,7 @@ final class PhoneSync {
     }
 
     func signOut() async {
+        if PhoneLedger.open(ctx) != nil { await record(.stop, at: .now) } // nothing could end it afterwards
         if let engine, let userID { try? await engine.push(userID: userID) } // before the generation bump, so the push isn't discarded
         // JWT still valid here: drop this phone's device row so the old account stops pushing to it.
         if let engine, let s = defaults.string(forKey: Self.deviceIDKey), let id = UUID(uuidString: s) { try? await engine.deleteDevice(id: id) }
@@ -139,10 +148,11 @@ final class PhoneSync {
         try? await client?.auth.signOut()
         while syncing { try? await Task.sleep(for: .milliseconds(50)) }
         do { try Self.wipe(ctx, defaults: defaults) } catch { Self.log.error("wipe: \(error.localizedDescription, privacy: .public)") }
-        running = nil; snapshot = nil; plan = nil; closedStretches = []; lastSync = nil; lastError = nil; commandStatus = nil
+        running = nil; snapshot = nil; plan = nil; closedStretches = []; feed = SessionFeed(); lastSync = nil; lastError = nil; commandStatus = nil
         await live.reconcile(running: nil, project: nil, now: .now, force: true) // the last account's activity ends
         live.forgetActivity()
         publish()
+        StintReminder.update(running: nil, defaults: defaults)
         state = .signedOut
     }
 
@@ -153,7 +163,7 @@ final class PhoneSync {
         for t in StintSchema.models { try clear(t) }
         try ctx.save()
         for k in defaults.dictionaryRepresentation().keys where k.hasPrefix("sync.watermark.") { defaults.removeObject(forKey: k) }
-        for k in ["profileUpdatedAt", "displayName", "breakAllowanceMin", deviceIDKey, DayPlan.defaultsKey] { defaults.removeObject(forKey: k) }
+        for k in ["profileUpdatedAt", "displayName", "breakAllowanceMin", deviceIDKey, DayPlan.defaultsKey, feedKey, pendingKey] { defaults.removeObject(forKey: k) }
     }
 
     // MARK: sync
@@ -171,6 +181,9 @@ final class PhoneSync {
         if active {
             live.onTokens = { [weak self] t in Task { await self?.saveDevice(t) } }
             live.startObserving()
+            replayUnsent()
+            rebuild(now: .now) // what the phone already knows, before any network
+            await show()
             await saveDevice(live.tokens) // a token that arrived before sign-in
             await engine.startRealtime(userID: userID) { [weak self] in self?.syncSoon() }
             await refresh()
@@ -240,18 +253,24 @@ final class PhoneSync {
         repeat {
             again = false
             do {
+                await finishPending()
                 try await engine.push(userID: userID)
                 try await engine.pull()
-                let rows = try await engine.sessionTotals(since: cal.weekInterval(containing: .now).start)
-                let run = try await engine.runningSession()
+                // Reaches back past the week: what the Mac did on Sunday still has to be settled on Monday.
+                let rows = try await engine.sessionTotals(since: min(cal.weekInterval(containing: .now).start, Date.now.addingTimeInterval(-Ledger.settleWindow)))
+                var run = try await engine.runningSession(skipping: ownIDs)
                 let dayStart = cal.dayInterval(containing: .now).start
                 let events = try await engine.events(of: rows.filter { $0.endedAt != nil && $0.startedAt >= dayStart }.map(\.sessionID))
                 guard gen == generation else { return }
                 guard optimistic == nil else { return } // `send` refreshes when it settles
+                if let r = run, r.onPhone { adopt(r); run = nil }
+                feed.rows = rows; feed.events = events; feed.running = run
+                if try PhoneLedger.settle(ctx, mac: feed.others(than: ownIDs), now: .now, calendar: cal) { again = true } // and tell the server
                 apply(week: rows, running: run, events: events, now: .now)
                 lastSync = .now; lastError = nil
-                publish()
-                await reconcileLive()
+                await show()
+                // A Mac that isn't there can't close what we took over.
+                if let s = superseded(now: .now) { try await engine.closeForeign(s.session.id, at: s.end) }
             } catch {
                 guard gen == generation else { return }
                 lastError = error.localizedDescription
@@ -260,20 +279,60 @@ final class PhoneSync {
         } while again && gen == generation
     }
 
-    /// Rebuilds `running` and `snapshot` from the server's session feed plus local projects and points.
+    private var ownIDs: Set<UUID> { Set(Ledger.records(ctx, device: Ledger.phone, since: .distantPast).map(\.id)) }
+
+    /// An open phone stint only the server still knows (the app was reinstalled): this phone records it again.
+    private func adopt(_ r: RunningSession) {
+        let s = SessionRecord(projectID: r.projectID, firstTaskID: r.firstTaskID, plannedMin: 0, startedAt: r.startedAt, allowData: Data("[]".utf8))
+        s.id = r.id; s.device = Ledger.phone
+        s.eventsData = (try? JSONEncoder().encode(r.events)) ?? s.eventsData
+        s.updatedAt = r.lastSeen; s.syncedAt = r.lastSeen
+        ctx.insert(s)
+        ctx.saveLogged()
+    }
+
+    /// The Mac's stint when a newer one of ours has ended it and the Mac hasn't said so yet, with when that was.
+    private func superseded(now: Date) -> (session: RunningSession, end: Date)? {
+        guard let r = feed.running,
+              let next = Ledger.records(ctx, device: Ledger.phone, since: .distantPast).first(where: { $0.startedAt.timeIntervalSince(r.startedAt) > Stint.tie })
+        else { return nil }
+        // It may have gone quiet long before we took over.
+        return (r, r.isStale(at: next.startedAt) ? max(r.startedAt, r.lastSeen) : next.startedAt)
+    }
+
+    /// Takes the server's feed and rebuilds what is shown from it.
     func apply(week rows: [SessionTotalsRow], running run: RunningSession?, events: [SessionEventRow] = [], now: Date) {
-        running = run
-        var sessions = rows.filter { $0.endedAt != nil }.map(\.summary)
-        if let run { sessions.append(run.summary(at: now)) }
+        feed.rows = rows; feed.events = events; feed.running = run
+        defaults.set(try? JSONEncoder().encode(feed), forKey: Self.feedKey)
+        rebuild(now: now)
+    }
+
+    /// Rebuilds `running` and `snapshot` from the phone's own stints, the last feed, and local projects and points.
+    func rebuild(now: Date) {
+        do { try PhoneLedger.closeExpired(ctx, now: now, calendar: cal) } catch { Self.log.error("expire: \(error.localizedDescription, privacy: .public)") }
+        let own = Ledger.records(ctx, device: Ledger.phone, since: .distantPast), ids = Set(own.map(\.id))
+        let rows = feed.rows.filter { $0.endedAt != nil && !ids.contains($0.sessionID) }, gone = superseded(now: now)
+        let run = own.last { $0.endedAt == nil }.map(RunningSession.init) ?? (gone == nil ? feed.running : nil)
+        if optimistic == nil { running = run }
+        let finished = own.filter { $0.endedAt != nil }
+        var sessions = rows.map(\.summary) + finished.map(\.summary)
+        if let gone { sessions.append(gone.session.summary(at: gone.end)) }
+        if let run { sessions.append(run.summary(at: run.isStale(at: now) ? run.lastSeen : now)) }
         let projects = (try? ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.archivedAt == nil },
                                                                 sortBy: [SortDescriptor(\.name)]))) ?? []
         let day = cal.dayInterval(containing: now)
-        let byEvent = Dictionary(grouping: events, by: \.sessionID)
+        let byEvent = Dictionary(grouping: feed.events, by: \.sessionID)
         closedStretches = rows.filter { $0.startedAt >= day.start }.flatMap { r -> [DayLine.Stretch] in
             guard let end = r.endedAt else { return [] }
             let ev = (byEvent[r.sessionID] ?? []).compactMap { e in SessionEventType(rawValue: e.type).map { SessionEvent($0, at: e.at) } }
             let color = colorHex(r.projectID)
             return focusedStretches(start: r.startedAt, end: end, events: ev).map { .init(start: $0.start, end: $0.end, colorHex: color) }
+        }
+        closedStretches += finished.filter { ($0.endedAt ?? .distantPast) > day.start }.flatMap { r in
+            focusedStretches(start: r.startedAt, end: r.endedAt!, events: r.events).map { .init(start: $0.start, end: $0.end, colorHex: colorHex(r.projectID)) }
+        }
+        if let (s, end) = gone.map({ ($0.session, $0.end) }) {
+            closedStretches += focusedStretches(start: s.startedAt, end: end, events: s.events).map { .init(start: $0.start, end: $0.end, colorHex: colorHex(s.projectID)) }
         }
         let start = day.start, end = day.end
         let ledger = ((try? ctx.fetch(FetchDescriptor<PointEvent>(predicate: #Predicate { $0.at >= start && $0.at < end }))) ?? [])
@@ -299,6 +358,13 @@ final class PhoneSync {
             if let s = snapshot { try SnapshotStore.write(s, to: url) } else { try? FileManager.default.removeItem(at: url) }
         } catch { Self.log.error("snapshot: \(error.localizedDescription, privacy: .public)") }
         WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    /// Everything outside the app that mirrors it.
+    private func show() async {
+        publish()
+        StintReminder.update(running: running, defaults: defaults)
+        await reconcileLive()
     }
 
     /// A local change to the day (card done, plan made): the lock screen shouldn't wait for the server.
@@ -334,63 +400,151 @@ final class PhoneSync {
         if UIApplication.shared.applicationState == .background { await setActive(false) }
     }
 
-    // MARK: commands (spec §6.3)
+    // MARK: actions (spec 2026-11-30 track from phone §4)
+
+    /// Someone is really recording right now: this phone, or a Mac that is there and in use.
+    var isRecording: Bool { running.map { $0.onPhone || Self.macAnswers($0, now: .now) } ?? false }
+
+    nonisolated static func macAnswers(_ r: RunningSession, now: Date) -> Bool { !r.onPhone && !r.isStale(at: now) && !r.paused }
+
+    /// An action sent to the Mac and not settled yet. Kept on disk: if the app dies meanwhile, the phone does it on the next launch.
+    struct Pending: Codable { var id: UUID, kind: String, payload: [String: String], at: Date, mac: RunningSession?, sent = false }
 
     func send(_ cmd: SessionCommand) async {
-        guard let engine, let userID else { return }
+        guard userID != nil else { return }
         guard !waiting else { commandStatus = "Still waiting on your last request…"; return }
-        waiting = true; defer { waiting = false }
-        // Optimistic Stop/switch: the round trip takes ~1.5 s; a rejection puts the old state back.
-        let before = running, gen = generation
+        let tapped = Date.now
         commandStatus = nil
+        dropPending()
+        guard let mac = running, Self.macAnswers(mac, now: tapped) else { await record(cmd, at: tapped); return }
+        waiting = true
+        let p = Pending(id: UUID(), kind: cmd.wire.kind, payload: cmd.wire.payload, at: tapped, mac: mac)
+        pending = p
+        let gen = generation
+        let outcome = await ask(cmd, p)
+        waiting = false
+        guard gen == generation else { return }
+        // iOS suspended us meanwhile: the Mac may have done it long ago, so find out before doing it here.
+        if outcome == .unreachable, Date.now.timeIntervalSince(tapped) > 20, pending?.sent == true { syncSoon(); return }
+        if outcome != .accepted {
+            await record(cmd, over: mac, at: tapped)
+            pending = nil
+            // §6.3: an abandoned command must not run later. Best effort: past 10 s the Mac refuses it anyway.
+            if let engine { Task { try? await engine.deleteCommand(p.id) } }
+            commandStatus = "Recorded on your iPhone, not your Mac."
+        } else { pending = nil }
+    }
+
+    /// Records on this phone. Saved first; the network, widgets and Live Activity follow.
+    func record(_ cmd: SessionCommand, over mac: RunningSession? = nil, at when: Date) async {
+        do {
+            let mac = mac ?? running.flatMap { $0.onPhone ? nil : $0 }
+            guard try PhoneLedger.act(ctx, cmd, over: mac, now: when, calendar: cal) else { return }
+        } catch {
+            ctx.rollback()
+            commandStatus = "Couldn’t save that on your iPhone. Try again."
+            Self.log.error("record: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        optimistic = nil
+        rebuild(now: .now)
+        await show()
+        Task { await refresh() }
+    }
+
+    /// From the reminder. Stop ends this phone's stint, and only this phone's. No waiting for the network: iOS may have just launched us for this.
+    func answerReminder(_ action: String) async {
+        guard let r = PhoneLedger.open(ctx) else { return }
+        if action == StintReminder.stopAction {
+            // The Mac may have ended or taken it over while we slept. A few seconds to hear so; without a network, go ahead.
+            let tapped = Date.now, limit = ContinuousClock.now + .seconds(5)
+            Task { await refresh() }
+            await Task.yield()
+            while syncing, ContinuousClock.now < limit { try? await Task.sleep(for: .milliseconds(50)) }
+            if let now = PhoneLedger.open(ctx), now.id == r.id { await record(.stop, at: tapped) }
+        }
+        if action == StintReminder.stillAction {
+            defaults.set(Date.now, forKey: StintReminder.stillKey)
+            StintReminder.update(running: RunningSession(r), defaults: defaults)
+        }
+    }
+
+    var pending: Pending? {
+        get { defaults.data(forKey: Self.pendingKey).flatMap { try? JSONDecoder().decode(Pending.self, from: $0) } }
+        set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.pendingKey) }
+    }
+
+    /// An action the app died on before the server had it: no Mac can have acted.
+    func replayUnsent() {
+        guard !waiting, let p = pending, !p.sent else { return }
+        replay(p)
+    }
+
+    /// One the server had: its row is gone once the Mac has done it, and only then.
+    private func finishPending() async {
+        replayUnsent()
+        guard !waiting, let p = pending, let engine else { return }
+        let gen = generation
+        guard let row = try? await engine.pendingOutcome(p.id), gen == generation, !waiting, pending?.id == p.id else { return }
+        if row == .accepted { pending = nil; return }
+        replay(p)
+        rebuild(now: .now)
+        Task { try? await engine.deleteCommand(p.id) }
+    }
+
+    /// A new action settles an old one whose outcome was never heard. Replaying a switch or Stop can't undo what the Mac did
+    /// later, because that started later; a break or resume could, so those are let go.
+    func dropPending() {
+        guard let p = pending else { return }
+        if !p.sent || p.kind == "switch" || p.kind == "stop" { replay(p); rebuild(now: .now) } else { pending = nil }
+    }
+
+    private func replay(_ p: Pending) {
+        defer { pending = nil }
+        guard let cmd = SessionCommand.parse(kind: p.kind, payload: p.payload) else { return }
+        do { try PhoneLedger.act(ctx, cmd, over: p.mac, now: p.at, calendar: cal) } catch { Self.log.error("pending: \(error.localizedDescription, privacy: .public)") }
+    }
+
+    /// Asks a Mac that is tracking to act.
+    private func ask(_ cmd: SessionCommand, _ p: Pending) async -> CommandOutcome {
+        guard let engine, let userID else { return .unreachable }
+        // Optimistic Stop/switch: the round trip takes ~1.5 s; if it fails, `record` does the same here.
+        let before = running, gen = generation
         switch cmd {
         case .stop: optimistic = .some(nil)
         case let .switchTo(pid): optimistic = RunningSession(id: UUID(), projectID: pid, firstTaskID: nil,
                                                               startedAt: .now, lastSeen: .now, events: [])
         default: commandStatus = "Waiting for your Mac…"
         }
-        let keptStretches = closedStretches
         if let o = optimistic {
             // The stretch that just ended stays on the line until the server lists it.
             if let before { closedStretches += before.stretches(at: .now, colorHex: colorHex(before.projectID)) }
             running = o
         }
-        var accepted = false
-        defer {
-            if optimistic != nil {
-                optimistic = nil
-                if !accepted, gen == generation { running = before; closedStretches = keptStretches; syncSoon() }
-            }
+        defer { optimistic = nil; if gen == generation { commandStatus = nil } }
+        let id = p.id
+        // 0.3 s polls (≈10 s total, the Mac's acceptance cutoff): the Mac usually acts within a few hundred ms.
+        let work = Task { () -> CommandOutcome in
+            try await engine.sendCommand(cmd, id: id, userID: userID)
+            pending?.sent = true
+            return await awaitCommandOutcome(attempts: 33, sleep: { try? await Task.sleep(for: .milliseconds(300)) },
+                                             poll: { try Task.checkCancellation(); return try await engine.command(id) })
         }
-        do {
-            let id = try await engine.sendCommand(cmd, userID: userID)
-            // awaitCommandOutcome ignores cancellation: a cancelled sleep returns at once, so make the poll throw
-            // (it counts as pending, no network) and discard the outcome below.
-            // 0.3 s polls (≈10 s total, the Mac's acceptance cutoff): the Mac usually acts within a few hundred ms.
-            let outcome = await awaitCommandOutcome(attempts: 33, sleep: { try? await Task.sleep(for: .milliseconds(300)) },
-                                                    poll: { try Task.checkCancellation(); return try await engine.command(id) })
-            guard !Task.isCancelled else {
-                // §6.3: an abandoned command must not run later. Unstructured so the delete isn't cancelled too.
-                Task { try? await engine.deleteCommand(id) }
-                commandStatus = nil; return
-            }
-            switch outcome {
-            case .accepted:
-                accepted = true
-                commandStatus = nil
-                // Show the new state now; the full refresh (~15 serial requests) follows.
-                do {
-                    let run = try await engine.runningSession()
-                    if gen == generation { running = run }
-                } catch {} // a failed fetch leaves it to the refresh
-                syncSoon()
-            case .rejected(let reason): commandStatus = reason
-            case .unreachable: commandStatus = "Mac not reachable"
-            }
-            if outcome != .accepted { try? await engine.deleteCommand(id) }
-        } catch {
-            commandStatus = "Couldn't send to your Mac: \(error.localizedDescription)"
+        // A bad network can hang a request for a minute.
+        let limit = Task { try? await Task.sleep(for: .seconds(12)); work.cancel() }
+        let outcome = (try? await work.value) ?? .unreachable
+        limit.cancel()
+        guard gen == generation else { return .accepted }
+        if outcome == .accepted {
+            // Show the new state now; the full refresh (~15 serial requests) follows.
+            if let run = try? await engine.runningSession(skipping: ownIDs), gen == generation { running = run }
+            else if case .stop = cmd { running = nil }
+            optimistic = nil
+            syncSoon()
+            return .accepted
         }
+        running = before
+        return outcome
     }
 }
 
@@ -404,11 +558,11 @@ extension PhoneSync {
         Board.make(tasks: tasks, trackedProjectID: running?.projectID, now: now, calendar: cal)
     }
 
-    /// Tap flow: the card becomes current; if tracking isn't on its project, ask the Mac to switch.
+    /// Tap flow: the card becomes current; if nothing is really recording its project, start that.
     func tap(_ t: TaskItem) {
         Board.makeCurrent(t, now: .now)
         boardChanged()
-        guard let pid = t.project?.id, running?.projectID != pid else { return }
+        guard let pid = t.project?.id, running?.projectID != pid || !isRecording else { return }
         Task { await send(.switchTo(projectID: pid)) }
     }
 }

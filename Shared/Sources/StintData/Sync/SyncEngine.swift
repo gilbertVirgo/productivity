@@ -12,6 +12,8 @@ public final class SyncEngine {
     private let context: ModelContext
     private let defaults: UserDefaults
     private let pushesProfile: Bool
+    /// `session.device` of the rows this device owns.
+    private let device: String
     private var channel: RealtimeChannelV2?
     private var listeners: [Task<Void, Never>] = []
 
@@ -20,8 +22,8 @@ public final class SyncEngine {
     private static let editableTables = ["project", "project_allow", "task", "treat", "session"]
 
     public init(client: SupabaseClient, context: ModelContext, defaults: UserDefaults = .standard,
-                pushesProfile: Bool = true) {
-        self.client = client; self.context = context; self.defaults = defaults; self.pushesProfile = pushesProfile
+                pushesProfile: Bool = true, device: String = Ledger.mac) {
+        self.client = client; self.context = context; self.defaults = defaults; self.pushesProfile = pushesProfile; self.device = device
     }
 
     // MARK: push
@@ -33,7 +35,7 @@ public final class SyncEngine {
         try await pushEditable("task", TaskItem.self) { m in Mapping.row(m, userID: userID).map { ($0, m.updatedAt) } }
         try await pushEditable("treat", Treat.self) { m in (Mapping.row(m, userID: userID), m.updatedAt) }
 
-        let sessions = try dirty(SessionRecord.self)
+        let sessions = try dirty(SessionRecord.self).filter { $0.device == device } // only the owner writes a row
         let sent = sessions.map { ($0, Mapping.row($0, userID: userID), Mapping.sessionChildren($0, userID: userID)) }
         try await upsert("session", sent.map(\.1))
         try await upsert("session_allow", sent.flatMap(\.2.allow), ignoreDuplicates: true)
@@ -121,6 +123,10 @@ public final class SyncEngine {
     }
 
     public func pull() async throws {
+        // An older Mac app skipped the phone's sessions but moved past them: read them all once.
+        if device == Ledger.mac, !defaults.bool(forKey: "mirrorsPhone") {
+            defaults.removeObject(forKey: "sync.watermark.session"); defaults.set(true, forKey: "mirrorsPhone")
+        }
         // Built after each network await, so edits made meanwhile are seen; deleted models are skipped.
         func byID<M: PersistentModel>(_ type: M.Type, _ id: (M) -> UUID) throws -> [UUID: M] {
             Dictionary(try context.fetch(FetchDescriptor<M>()).filter { !$0.isDeleted }.map { (id($0), $0) }, uniquingKeysWith: { a, _ in a })
@@ -160,10 +166,19 @@ public final class SyncEngine {
         }
         advance("treat", tr.compactMap(\.serverUpdatedAt))
 
-        // Sessions are Mac-owned: update existing local rows only, never insert.
+        // Own sessions: update existing local rows only, never insert. The Mac also mirrors the phone's, with their events;
+        // the phone reads the Mac's through its own feed instead.
         let srs: [SessionRow] = try await fetchAll("session", column: "server_updated_at")
-        let sessions = try byID(SessionRecord.self, \.id)
-        for r in srs { if let s = sessions[r.id] { _ = Mapping.apply(r, to: s) } }
+        let theirs = device == Ledger.mac ? srs.filter { $0.device == Ledger.phone } : []
+        let theirEvents = Dictionary(grouping: try await events(of: theirs.map(\.id)), by: \.sessionID)
+        var sessions = try byID(SessionRecord.self, \.id)
+        for r in theirs {
+            let s = sessions[r.id] ?? SessionRecord(projectID: r.projectID, firstTaskID: nil, plannedMin: 0, startedAt: r.startedAt, allowData: Data("[]".utf8))
+            if sessions[r.id] == nil { context.insert(s) }
+            Mapping.mirror(r, events: SessionEvent.list(theirEvents[r.id] ?? []), into: s)
+            sessions[r.id] = s
+        }
+        for r in srs where r.device == device { if let s = sessions[r.id] { _ = Mapping.apply(r, to: s) } }
         advance("session", srs.compactMap(\.serverUpdatedAt))
 
         let pes: [Stamped<PointEventRow>] = try await fetchAll("point_event", column: "created_at")
@@ -173,7 +188,10 @@ public final class SyncEngine {
 
         let grs: [GoalResultRow] = try await fetchAll("goal_result", column: "created_at")
         let goals = try byID(GoalResultRecord.self, \.id)
-        for r in grs where goals[r.id] == nil { _ = Mapping.insert(r, in: context) }
+        for r in grs {
+            // A closed week's result can still rise (late phone time).
+            if let g = goals[r.id] { g.actual = r.actual; g.met = r.met } else { _ = Mapping.insert(r, in: context) }
+        }
         advance("goal_result", grs.map(\.createdAt))
 
         let profiles: [ProfileRow] = try await client.from("profile").select().limit(1).execute().value
@@ -226,9 +244,10 @@ public final class SyncEngine {
     }
 
     /// Phone side: insert a command. Returns its id for `command(_:)` polling.
-    public func sendCommand(_ cmd: SessionCommand, userID: UUID) async throws -> UUID {
+    @discardableResult
+    public func sendCommand(_ cmd: SessionCommand, id: UUID = UUID(), userID: UUID) async throws -> UUID {
         let w = cmd.wire
-        let row = NewSessionCommandRow(id: UUID(), userID: userID, kind: w.kind, payload: w.payload)
+        let row = NewSessionCommandRow(id: id, userID: userID, kind: w.kind, payload: w.payload)
         try await client.from("session_command").insert(row, returning: .minimal).execute()
         return row.id
     }
@@ -239,12 +258,17 @@ public final class SyncEngine {
         return rows.first
     }
 
+    /// How a command that was sent turned out: only the Mac acting on it removes the row.
+    public func pendingOutcome(_ id: UUID) async throws -> CommandOutcome {
+        try await command(id) == nil ? .accepted : .rejected("")
+    }
+
     /// Mac side: leave the row for the phone to read instead of deleting it.
     public func rejectCommand(_ id: UUID, reason: String) async throws {
         try await client.from("session_command").update(["rejected_reason": reason]).eq("id", value: id).execute()
     }
 
-    // MARK: phone read model (sessions are Mac-owned: the phone reads them, never writes them)
+    // MARK: phone read model (the phone reads the Mac's sessions, never writes them)
 
     /// Unpaged: callers keep the window short (a week); PostgREST caps a response at 1000 rows.
     public func sessionTotals(since: Date) async throws -> [SessionTotalsRow] {
@@ -254,18 +278,28 @@ public final class SyncEngine {
 
     /// Every event of the given sessions (the day line's stretches).
     public func events(of sessions: [UUID]) async throws -> [SessionEventRow] {
-        // ponytail: one page (1000 rows); a day has tens of events. Page it if a line ever comes up short.
-        sessions.isEmpty ? [] : try await client.from("session_event").select().in("session_id", values: sessions)
-            .order("at", ascending: true).execute().value
+        // ponytail: one page (1000 rows) per 50 sessions; a day has tens of events. Page it if a line ever comes up short.
+        var all: [SessionEventRow] = []
+        for i in stride(from: 0, to: sessions.count, by: 50) {
+            all += try await client.from("session_event").select().in("session_id", values: Array(sessions[i..<min(i + 50, sessions.count)]))
+                .order("at", ascending: true).execute().value as [SessionEventRow]
+        }
+        return all
     }
 
-    public func runningSession() async throws -> RunningSession? {
+    /// The newest open session on the server, whichever device owns it, skipping `known` ones.
+    public func runningSession(skipping known: Set<UUID> = []) async throws -> RunningSession? {
         let open: [SessionRow] = try await client.from("session").select().is("ended_at", value: nil)
-            .order("started_at", ascending: false).order("id").limit(1).execute().value
-        guard let s = open.first else { return nil }
-        let events: [SessionEventRow] = try await client.from("session_event").select().eq("session_id", value: s.id)
-            .order("at", ascending: true).execute().value
-        return RunningSession(row: s, events: events)
+            .order("started_at", ascending: false).order("id").limit(20).execute().value
+        guard let s = open.first(where: { !known.contains($0.id) }) else { return nil }
+        return RunningSession(row: s, events: try await events(of: [s.id]))
+    }
+
+    /// Closes another device's superseded or past-midnight row so totals don't wait for that device to wake.
+    /// `updated_at` stays, so whatever its owner says later still wins.
+    public func closeForeign(_ id: UUID, at end: Date) async throws {
+        try await client.from("session").update(["ended_at": Self.iso(end), "end_kind": StretchEnd.stopped.rawValue])
+            .eq("id", value: id).is("ended_at", value: nil).execute()
     }
 
     /// Mac side: ends server sessions left open that this Mac has no local record of (another install's, or one
@@ -273,7 +307,7 @@ public final class SyncEngine {
     /// Ends each at its last checkpoint. Returns how many were closed.
     @discardableResult
     public func closeStrayOpenSessions() async throws -> Int {
-        let open: [SessionRow] = try await client.from("session").select().is("ended_at", value: nil).execute().value
+        let open: [SessionRow] = try await client.from("session").select().is("ended_at", value: nil).eq("device", value: device).execute().value
         let local = Set(try context.fetch(FetchDescriptor<SessionRecord>()).map(\.id))
         let strays = open.filter { !local.contains($0.id) }
         for s in strays {

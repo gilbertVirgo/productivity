@@ -33,6 +33,15 @@ final class AppState {
     @ObservationIgnored private var suggester = SwitchSuggester()
     var suggestion: SwitchSuggester.Suggestion? { didSet { updateSuggestPanel() } }
     var undo: SwitchUndo? { didSet { updateSuggestPanel() } }
+    /// The stint the iPhone is recording (spec 2026-11-30 track from phone §5). Never set while this Mac tracks.
+    private(set) var phone: RunningSession? { didSet { tickForPhone() } }
+    /// "Continue on this Mac, or keep on iPhone?" is on screen.
+    private(set) var asksToContinue = false { didSet { updateSuggestPanel() } }
+    /// "Keep on iPhone" was chosen; holds until the phone stops.
+    @ObservationIgnored private var keptOnPhone = false
+    /// Phone rows to end on the server too: the phone may not wake for hours.
+    @ObservationIgnored var toClose: [UUID: Date] = [:]
+    @ObservationIgnored private var phoneTimer: Timer?
     @ObservationIgnored let ctx: ModelContext
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var monitor: ActivityMonitor?
@@ -56,6 +65,9 @@ final class AppState {
     }
 
     var isTracking: Bool { tracker.isTracking }
+    /// What counts as current on screen, whichever device records it.
+    var trackedID: UUID? { tracker.currentID ?? phone?.projectID }
+    private var clock: Date { isTracking || phone != nil ? now : Date() }
     var previousProject: Project? { tracker.previousID.flatMap(findProject) }
     var activeProjects: [Project] {
         (try? ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.archivedAt == nil }, sortBy: [SortDescriptor(\.name)]))) ?? []
@@ -76,15 +88,15 @@ final class AppState {
 
     /// Focused seconds today on one project, including the open stretch.
     func focusedToday(_ projectID: UUID) -> Int {
-        let day = calendar.dayInterval(containing: isTracking ? now : Date())
+        let day = calendar.dayInterval(containing: clock)
         let closed = Ledger.summaries(ctx, since: day.start)
             .filter { $0.projectID == projectID && $0.startedAt < day.end }.reduce(0) { $0 + $1.focusedSec }
         let open = tracker.currentID == projectID ? (tracker.engine?.totals(at: now).focusedSec ?? 0) : 0
-        return closed + open
+        return closed + open + (phone?.projectID == projectID ? phone?.totals(at: now).focusedSec ?? 0 : 0)
     }
 
     func todayStats() -> TodayStats {
-        let day = calendar.dayInterval(containing: isTracking ? now : Date())
+        let day = calendar.dayInterval(containing: clock)
         let sessions = Ledger.summaries(ctx, since: day.start).filter { $0.startedAt < day.end }
         var focused = sessions.reduce(0) { $0 + $1.focusedSec }
         var breakUsed = Core.breakSec(sessions, in: day)
@@ -92,27 +104,29 @@ final class AppState {
             let t = e.totals(at: now)
             focused += t.focusedSec; breakUsed += t.breakSec
         }
+        if let t = phone?.totals(at: now) { focused += t.focusedSec; breakUsed += t.breakSec }
         return TodayStats(focusedSec: focused, breakLeftSec: max(0, allowanceSec - breakUsed))
     }
 
     /// Focus time is accruing right now.
-    var isFocusing: Bool { isTracking && !tracker.onBreak && !tracker.isOffTask && !isPaused }
+    var isFocusing: Bool { phone.map { !$0.onBreak } ?? isTracking && !tracker.onBreak && !tracker.isOffTask && !isPaused }
     /// Idle or asleep.
     var isPaused: Bool { tracker.engine.map { $0.idle || $0.asleep } ?? false }
     /// Length of the break going on now.
     var breakSec: Int { tracker.engine?.events.last { $0.type == .breakStart }.map { Int(now.timeIntervalSince($0.at)) } ?? 0 }
 
-    /// The day as a line, from this Mac's own sessions.
+    /// The day as a line, from both devices' sessions.
     /// ponytail: the working day (9:00 to 16:45) and the day's plan are set on the phone and don't sync; sync them if they need to match.
     func dayLine(_ tasks: [TaskItem]) -> DayLine {
-        let now = isTracking ? now : Date(), start = calendar.dayInterval(containing: now).start
+        let now = clock, start = calendar.dayInterval(containing: now).start
         let closed = (try? ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.endedAt != nil && $0.startedAt >= start }))) ?? []
         var stretches = closed.flatMap { r in
             focusedStretches(start: r.startedAt, end: r.endedAt ?? r.startedAt,
                              events: (try? JSONDecoder().decode([SessionEvent].self, from: r.eventsData)) ?? [])
         }
         if let e = tracker.engine { stretches += focusedStretches(start: e.startedAt, end: now, events: e.events) }
-        let b = Board.make(tasks: tasks, trackedProjectID: tracker.currentID, now: now, calendar: calendar)
+        if let p = phone { stretches += focusedStretches(start: p.startedAt, end: now, events: p.events) }
+        let b = Board.make(tasks: tasks, trackedProjectID: trackedID, now: now, calendar: calendar)
         let n = DayPlanning.counts(DayPlan(day: ""), tasks: tasks, board: b)
         return .make(stretches: stretches.map { .init(start: $0.start, end: $0.end, colorHex: "") }, ticks: [], done: n.done, total: n.total,
                      fromMinute: 9 * 60, toMinute: 16 * 60 + 45, now: now, calendar: calendar)
@@ -124,8 +138,10 @@ final class AppState {
     func switchTo(_ p: Project, at when: Date = .now) {
         guard p.archivedAt == nil else { return }
         let wasTracking = isTracking
+        if let r = phone { lastLive = placeholder(r) } // the phone's Live Activity carries on as ours
         apply(tracker.switchTo(Self.tracked(p), at: when))
         if !wasTracking && isTracking { startMonitoring() }
+        if phone != nil { refreshPhone(now: .now); onSessionClosed?() }
     }
 
     /// Phone command. False if the project isn't local or is archived. The current project is a no-op that succeeds.
@@ -141,7 +157,7 @@ final class AppState {
     // MARK: board (spec 2026-11-27 §4, §6)
 
     func board(now: Date = .now) -> Board {
-        Board.make(tasks: (try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? [], trackedProjectID: tracker.currentID, now: now, calendar: calendar)
+        Board.make(tasks: (try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? [], trackedProjectID: trackedID, now: now, calendar: calendar)
     }
 
     /// Tap flow: the card becomes current and tracking switches to its project.
@@ -151,15 +167,119 @@ final class AppState {
         if let p = t.project, tracker.currentID != p.id { switchTo(p) }
     }
 
+    // MARK: the phone's stint (spec 2026-11-30 track from phone §3, §5)
+
+    /// Brings this Mac's sessions in line with the phone's, after every pull.
+    func settle(attended: Bool, now: Date = .now) {
+        if isTracking { tick(at: now) } else { self.now = now }
+        let since = now.addingTimeInterval(-Ledger.settleWindow), cal = calendar
+        let phones = Ledger.records(ctx, device: Ledger.phone, since: since)
+        let others = phones.map { $0.stint(asOf: now, cal) }
+        var yielded: Project?
+        do {
+            if let r = record, let e = tracker.engine, let p = project,
+               let pieces = Stint(id: r.id, startedAt: e.startedAt, endedAt: nil, events: e.events)
+                   .yielding(to: others, origin: Ledger.origin(of: r, in: Ledger.records(ctx, device: Ledger.mac, since: since), cal),
+                             now: now, auto: true, tailMin: p.offMac ? nil : 300, othersWinTies: false) {
+                lastLive = nil // the Live Activity is the phone's now: don't end it
+                apply(tracker.stop(at: now))
+                try Ledger.cut(ctx, r, into: pieces, now: now)
+                if pieces.count > 1, pieces.last?.end == now { yielded = p }
+            }
+            let changed = try Ledger.settleClosed(ctx, device: Ledger.mac, others: others, now: now, calendar: cal) { r in
+                findProject(r.projectID)?.offMac == false
+            }
+            if changed { onSessionClosed?() }
+        } catch { Self.log.error("settle: \(error)") }
+
+        refreshPhone(now: now)
+        if let yielded, phone == nil { switchTo(yielded, at: now) } // it was in use here all along
+        offerToContinue(attended: attended, now: now)
+    }
+
+    /// Reads the phone's running stint, ending the copy here of any that something newer or midnight has ended.
+    private func refreshPhone(now: Date) {
+        let since = now.addingTimeInterval(-Ledger.settleWindow)
+        let own = Ledger.records(ctx, device: Ledger.mac, since: since), phones = Ledger.records(ctx, device: Ledger.phone, since: since)
+        var open: SessionRecord?
+        for r in phones where r.endedAt == nil {
+            let newer = own.first { $0.startedAt.timeIntervalSince(r.startedAt) >= -Stint.tie }?.startedAt
+            let next = phones.first { $0.startedAt > r.startedAt }?.startedAt
+            guard let end = [newer, next, r.end(asOf: now, calendar)].compactMap({ $0 }).min() else { open = r; continue }
+            let e = max(end, r.startedAt)
+            r.endedAt = e; r.endKind = StretchEnd.stopped.rawValue
+            r.setTotals(sessionTotals(start: r.startedAt, end: e, events: r.events)) // not dirty: the phone owns it
+            toClose[r.id] = e
+        }
+        ctx.saveLogged()
+        phone = open.map(RunningSession.init)
+        if phone == nil { keptOnPhone = false; asksToContinue = false }
+    }
+
+    private func offerToContinue(attended: Bool, now: Date) {
+        guard let r = phone, let p = findProject(r.projectID), p.archivedAt == nil else { keptOnPhone = false; asksToContinue = false; return }
+        guard attended, !keptOnPhone else { return }
+        // Taken from this Mac on purpose, so it isn't grabbed straight back.
+        let fromHere = Ledger.records(ctx, device: Ledger.mac, since: r.startedAt.addingTimeInterval(-60)).contains { $0.endedAt.map { abs($0.timeIntervalSince(r.startedAt)) <= Stint.tie } ?? false }
+        if now.timeIntervalSince(r.startedAt) < 60, r.events.isEmpty, !fromHere, !asksToContinue {
+            switchTo(p, at: r.startedAt) // just started on the phone, by someone sitting here
+        } else {
+            asksToContinue = true
+        }
+    }
+
+    /// Nothing to do when the phone isn't recording.
+    func continueHere() { if let p = phone.flatMap({ findProject($0.projectID) }) { switchTo(p) } }
+    func keepOnPhone() { keptOnPhone = true; asksToContinue = false }
+
+    /// Ends the phone's stint with a zero-length one of ours, which reaches the phone however long it is out of reach.
+    func stopPhone() {
+        guard let r = phone else { return }
+        do {
+            let m = try Ledger.openStretch(ctx, projectID: r.projectID, startedAt: .now)
+            m.endedAt = m.startedAt; m.endKind = StretchEnd.stopped.rawValue
+            try ctx.save()
+        } catch { Self.log.error("stopPhone: \(error)"); return }
+        let last = placeholder(r)
+        refreshPhone(now: .now)
+        onLive?(LivePush(event: .end, sessionID: r.id, attributes: nil, contentState: last))
+        onSessionClosed?()
+    }
+
+    private func placeholder(_ r: RunningSession) -> LiveSessionState {
+        let p = findProject(r.projectID)
+        return .ended(projectName: p?.name ?? "Stint", colorHex: p?.colorHex ?? "#8E8E93", icon: p?.icon, focusedSec: r.totals(at: now).focusedSec)
+    }
+
+    /// Nothing else moves the clock while this Mac isn't tracking.
+    private func tickForPhone() {
+        guard (phone != nil) != (phoneTimer != nil) else { return }
+        phoneTimer?.invalidate(); phoneTimer = nil
+        guard phone != nil else { return }
+        phoneTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.phoneTick() }
+        }
+    }
+
+    /// Midnight ends it even when nothing can be pulled.
+    func phoneTick(at t: Date = .now) {
+        guard let p = phone else { return }
+        now = t
+        if t >= calendar.dayInterval(containing: p.startedAt).end { refreshPhone(now: t) }
+    }
+
+    /// Signed out: the account's phone is no longer this Mac's business.
+    func forgetPhone() { phone = nil; toClose = [:]; keptOnPhone = false; asksToContinue = false }
+
     func tasksChanged() { ctx.saveLogged(); onTasksChanged?() }
 
     func stop() {
-        guard isTracking else { return }
+        guard isTracking else { stopPhone(); return }
         apply(tracker.stop(at: .now))
         stopMonitoring()
     }
 
-    func takeBreak() { run { $0.setBreak(true, at: .now) }; checkBreakAllowance() }
+    func takeBreak() { continueHere(); run { $0.setBreak(true, at: .now) }; checkBreakAllowance() }
     func resume() { run { $0.setBreak(false, at: .now) } }
 
     /// "It's work: allow": on-task now, and added to the project's allowlist for good (spec §5.4).
@@ -315,7 +435,7 @@ final class AppState {
     }
 
     private func updateSuggestPanel() {
-        if suggestion == nil && undo == nil { suggestPanel.hide(); return }
+        if suggestion == nil && undo == nil && !asksToContinue { suggestPanel.hide(); return }
         if suggestPanel.isShowing { suggestPanel.refit() } else { suggestPanel.show(self) } // size changes between ask and undo
     }
 

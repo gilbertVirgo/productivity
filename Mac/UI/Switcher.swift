@@ -114,7 +114,7 @@ struct SwitcherView: View {
                         pick(rows[n - 1]); return .handled
                     }
                     .onExitCommand(perform: close)
-                Text(app.project.map { "On \($0.menuTitle)" } ?? "Not tracking").font(.stint(15)).foregroundStyle(Theme.soft).lineLimit(1)
+                Text(app.trackedID.flatMap(app.findProject).map { "On \($0.menuTitle)" } ?? "Not tracking").font(.stint(15)).foregroundStyle(Theme.soft).lineLimit(1)
             }.padding(.horizontal, 16).frame(height: 68)
             Rule()
             VStack(spacing: 0) {

@@ -69,6 +69,15 @@ struct SuggestView: View {
                         Button("Stay on \(app.project?.menuTitle ?? "this")") { app.staySuggestion() }.buttonStyle(BlockStyle())
                     }
                 }
+            } else if app.asksToContinue, let r = app.phone {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Your iPhone is recording \(app.findProject(r.projectID)?.name ?? "a project")").font(.stint(21, .bold)).fixedSize(horizontal: false, vertical: true)
+                    Text("Since \(clockText(r.startedAt)). Continue here to have this Mac record it from now on.").fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button("Continue on this Mac") { app.continueHere() }.buttonStyle(BlockStyle(filled: true))
+                        Button("Keep on iPhone") { app.keepOnPhone() }.buttonStyle(BlockStyle())
+                    }
+                }
             } else if let u = app.undo, let to = app.project {
                 HStack(spacing: 12) {
                     Text("\(to.name)").bold() + Text(", counted from \(clockText(u.since))")

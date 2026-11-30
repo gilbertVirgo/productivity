@@ -7,9 +7,11 @@ public enum SessionCommand: Equatable, Sendable {
     /// A kind from a phone that predates switch-first tracking; the Mac rejects it.
     case legacy
 
-    public static func parse(_ row: SessionCommandRow) -> SessionCommand? {
-        switch row.kind {
-        case "switch": return row.payload["project_id"].flatMap(UUID.init(uuidString:)).map { .switchTo(projectID: $0) }
+    public static func parse(_ row: SessionCommandRow) -> SessionCommand? { parse(kind: row.kind, payload: row.payload) }
+
+    public static func parse(kind: String, payload: [String: String]) -> SessionCommand? {
+        switch kind {
+        case "switch": return payload["project_id"].flatMap(UUID.init(uuidString:)).map { .switchTo(projectID: $0) }
         case "stop": return .stop
         case "break_start": return .breakStart
         case "break_end": return .breakEnd

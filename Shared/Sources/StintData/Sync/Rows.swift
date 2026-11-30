@@ -232,7 +232,7 @@ public struct NewSessionCommandRow: Encodable, Sendable {
 }
 
 /// `session_totals` view row (read by the phone).
-public struct SessionTotalsRow: Decodable, Sendable, Equatable {
+public struct SessionTotalsRow: Codable, Sendable, Equatable {
     public var sessionID: UUID, projectID: UUID
     public var startedAt: Date, endedAt: Date?
     public var focusedSec: Int, breakSec: Int

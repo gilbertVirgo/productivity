@@ -101,6 +101,6 @@ import Core
         let json = String(decoding: try JSONEncoder().encode(r), as: UTF8.self)
         #expect(json.contains("\"short_name\":\"CHL\"") && json.contains("\"off_mac\":true"))
         let s = SessionRecord(projectID: p.id, firstTaskID: nil, plannedMin: 0, startedAt: .now, allowData: Data("[]".utf8))
-        #expect(Mapping.row(s, userID: UUID(), device: "mac").plannedMin == nil)
+        #expect(Mapping.row(s, userID: UUID()).plannedMin == nil)
     }
 }

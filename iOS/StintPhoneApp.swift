@@ -7,14 +7,17 @@ import BackgroundTasks
 struct StintPhoneApp: App {
     let container: ModelContainer
     @State private var sync: PhoneSync
-    @State private var pings = Pings()
+    @State private var pings: Pings
     @Environment(\.scenePhase) private var phase
 
     init() {
         let c: ModelContainer
         do { c = try ModelContainer(for: Schema(StintSchema.models)) } catch { fatalError("store: \(error)") }
         container = c
-        _sync = State(initialValue: PhoneSync(context: c.mainContext))
+        let s = PhoneSync(context: c.mainContext), p = Pings()
+        p.onReminder = { await s.answerReminder($0) }
+        _sync = State(initialValue: s)
+        _pings = State(initialValue: p)
     }
 
     var body: some Scene {

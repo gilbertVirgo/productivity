@@ -3,6 +3,8 @@ import Observation
 import UIKit
 import UserNotifications
 import os
+import StintData
+import Core
 
 /// The two daily pings (spec 2026-11-30 §7).
 enum Ping: String, CaseIterable {
@@ -68,6 +70,8 @@ final class Pings: NSObject, UNUserNotificationCenterDelegate {
     private(set) var asked: Bool
     var on: Bool { didSet { defaults.set(on, forKey: "pings.on"); reschedule() } }
 
+    /// A button on the reminder that a stint has run for two hours.
+    @ObservationIgnored var onReminder: ((String) async -> Void)?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let center = UNUserNotificationCenter.current()
     @ObservationIgnored private var active = false // signed in
@@ -79,7 +83,7 @@ final class Pings: NSObject, UNUserNotificationCenterDelegate {
         on = defaults.object(forKey: "pings.on") as? Bool ?? true
         super.init()
         center.delegate = self
-        center.setNotificationCategories(Set(Ping.allCases.map(\.category)))
+        center.setNotificationCategories(Set(Ping.allCases.map(\.category) + [StintReminder.category]))
     }
 
     var shouldAsk: Bool { status == .notDetermined && !asked && on }
@@ -125,6 +129,15 @@ final class Pings: NSObject, UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                             withCompletionHandler done: @escaping () -> Void) {
         let n = response.notification
+        if n.request.content.categoryIdentifier == StintReminder.id {
+            nonisolated(unsafe) let done = done // UIKit's handler; called once, on the main thread
+            let action = response.actionIdentifier
+            Task { @MainActor in
+                await self.onReminder?(action)
+                done()
+            }
+            return
+        }
         guard let ping = Ping(rawValue: n.request.content.categoryIdentifier) else { done(); return }
         switch Ping.response(action: response.actionIdentifier, sent: n.date, now: .now) {
         case .open: Task { @MainActor in self.route = ping }
@@ -132,5 +145,52 @@ final class Pings: NSObject, UNUserNotificationCenterDelegate {
         case .ignore: break
         }
         done()
+    }
+}
+
+/// "Still working?" after two unbroken hours of a stint this phone records: it can't tell when you walk away.
+@MainActor
+enum StintReminder {
+    nonisolated static let id = "stint.reminder", stillAction = "still", stopAction = "stop"
+    nonisolated static let after: TimeInterval = 2 * 3600
+    static let stillKey = "reminder.stillAt"
+
+    nonisolated static var category: UNNotificationCategory {
+        UNNotificationCategory(identifier: id, actions: [UNNotificationAction(identifier: stillAction, title: "Still working", options: []),
+                                                         UNNotificationAction(identifier: stopAction, title: "Stop", options: [])], intentIdentifiers: [])
+    }
+
+    /// Two hours from the last start, resume or "Still working"; nil when nothing of ours is counting.
+    nonisolated static func due(_ r: RunningSession?, still: Date?) -> Date? {
+        guard let r, r.onPhone, !r.onBreak else { return nil }
+        return max(r.startedAt, r.events.last { $0.type == .breakEnd }?.at ?? r.startedAt, still ?? r.startedAt).addingTimeInterval(after)
+    }
+
+    /// Off the main thread, in order: these calls wait for the notification service, which can take a minute after a restart.
+    private static let queue = DispatchQueue(label: "dev.stint.reminder")
+    private static var last: Date??
+
+    static func update(running: RunningSession?, defaults: UserDefaults) {
+        let due = due(running, still: defaults.object(forKey: stillKey) as? Date)
+        guard last != .some(due) else { return }
+        last = .some(due)
+        queue.async {
+            let center = UNUserNotificationCenter.current()
+            guard let due else {
+                center.removePendingNotificationRequests(withIdentifiers: [id])
+                center.removeDeliveredNotifications(withIdentifiers: [id])
+                return
+            }
+            guard due > .now else { return } // already shown
+            let c = UNMutableNotificationContent()
+            c.title = "Still working?"
+            c.body = "Your iPhone has been tracking for 2 hours without a break."
+            c.sound = .default; c.categoryIdentifier = id
+            center.add(UNNotificationRequest(identifier: id, content: c,
+                                             trigger: UNTimeIntervalNotificationTrigger(timeInterval: max(1, due.timeIntervalSinceNow), repeats: false))) { error in
+                // Not allowed yet, say: try again at the next refresh.
+                if error != nil { Task { @MainActor in last = nil } }
+            }
+        }
     }
 }

@@ -1,25 +1,32 @@
 import Foundation
 import Core
 
-/// The Mac's open session as the phone sees it: the server row plus its events, as of the Mac's last checkpoint.
-public struct RunningSession: Sendable, Equatable {
+/// An open session as the phone sees it: the Mac's (the server row plus its events, as of the Mac's last checkpoint) or the phone's own.
+public struct RunningSession: Sendable, Equatable, Codable {
     public var id: UUID, projectID: UUID, firstTaskID: UUID?
     public var startedAt: Date
     /// The row's `updated_at`: the Mac's last checkpoint (every ~15 s while running).
     public var lastSeen: Date
     public var events: [SessionEvent]
+    /// Which device records it.
+    public var device: String
+    public var onPhone: Bool { device == Ledger.phone }
 
-    public init(id: UUID, projectID: UUID, firstTaskID: UUID?, startedAt: Date, lastSeen: Date, events: [SessionEvent]) {
+    public init(id: UUID, projectID: UUID, firstTaskID: UUID?, startedAt: Date, lastSeen: Date, events: [SessionEvent],
+                device: String = Ledger.mac) {
         self.id = id; self.projectID = projectID; self.firstTaskID = firstTaskID
-        self.startedAt = startedAt; self.lastSeen = lastSeen; self.events = events
+        self.startedAt = startedAt; self.lastSeen = lastSeen; self.events = events; self.device = device
     }
 
     public init(row: SessionRow, events: [SessionEventRow]) {
         self.init(id: row.id, projectID: row.projectID, firstTaskID: row.firstTaskID,
                   startedAt: row.startedAt, lastSeen: row.updatedAt,
-                  events: events.compactMap { e in
-                      SessionEventType(rawValue: e.type).map { SessionEvent($0, at: e.at, detail: e.detail.isEmpty ? nil : e.detail) }
-                  })
+                  events: SessionEvent.list(events), device: row.device)
+    }
+
+    public init(_ r: SessionRecord) {
+        self.init(id: r.id, projectID: r.projectID, firstTaskID: r.firstTaskID, startedAt: r.startedAt, lastSeen: r.updatedAt,
+                  events: r.events, device: r.device)
     }
 
     public func totals(at now: Date) -> SessionTotals { sessionTotals(start: startedAt, end: now, events: events) }
@@ -41,6 +48,26 @@ public struct RunningSession: Sendable, Equatable {
     public var offTask: Bool { isOpen(.offtaskStart, .offtaskEnd) }
     /// Idle or asleep.
     public var paused: Bool { isOpen(.idleStart, .idleEnd) || isOpen(.sleep, .wake) }
-    /// No checkpoint for 2 min: the Mac quit, slept or lost network.
-    public func isStale(at now: Date) -> Bool { now.timeIntervalSince(lastSeen) > 120 }
+    /// No checkpoint for 2 min: the Mac quit, slept or lost network. A phone stint doesn't checkpoint.
+    public func isStale(at now: Date) -> Bool { !onPhone && now.timeIntervalSince(lastSeen) > 120 }
+}
+
+public extension SessionEvent {
+    static func list(_ rows: [SessionEventRow]) -> [SessionEvent] {
+        rows.compactMap { e in SessionEventType(rawValue: e.type).map { SessionEvent($0, at: e.at, detail: e.detail.isEmpty ? nil : e.detail) } }
+    }
+}
+
+/// The server's sessions as last fetched, kept on the phone so it can count without a network.
+public struct SessionFeed: Codable, Sendable {
+    public var rows: [SessionTotalsRow] = []
+    public var events: [SessionEventRow] = []
+    public var running: RunningSession?
+    public init() {}
+
+    /// What the phone's own stints have to yield to.
+    public func others(than own: Set<UUID>) -> [Stint] {
+        rows.filter { $0.endedAt != nil && !own.contains($0.sessionID) }.map { Stint(id: $0.sessionID, startedAt: $0.startedAt, endedAt: $0.endedAt) }
+            + [running].compactMap { $0 }.filter { !own.contains($0.id) }.map { Stint(id: $0.id, startedAt: $0.startedAt, endedAt: nil, events: $0.events) }
+    }
 }

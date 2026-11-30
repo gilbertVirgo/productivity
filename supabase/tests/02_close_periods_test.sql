@@ -1,5 +1,5 @@
 begin;
-select plan(22);
+select plan(26);
 
 insert into auth.users (id, email) values
   ('00000000-0000-0000-0000-00000000000a', 'a@test.local'),
@@ -62,11 +62,20 @@ select ok((select bool_and(p.ref_id = g.id and p.note = 'Northwind') from public
            join public.goal_result g on g.id = p.ref_id
            where p.user_id = '00000000-0000-0000-0000-00000000000a'), 'points reference their goal_result');
 
--- late sync does not reopen; second run writes nothing
-select pg_temp.sess('00000000-0000-0000-0000-00000000000a', '10000000-0000-0000-0000-000000000001', '2026-11-17 14:00+00', 60);
+-- late time (a phone that had no signal) raises a closed result; a run with nothing new writes nothing
 select is(public.close_periods('2026-11-24 13:00+00'), 0, 'idempotent: nothing new to close');
-select is(pg_temp.res('10000000-0000-0000-0000-000000000001', 'day', '2026-11-17', 'hours'), '(0.50,f)',
-  'closed period is not reopened by late data');
+select pg_temp.sess('00000000-0000-0000-0000-00000000000a', '10000000-0000-0000-0000-000000000001', '2026-11-17 14:00+00', 60);
+select is(public.close_periods('2026-11-24 14:00+00'), 2, 'late data raises its day and its week');
+select is(pg_temp.res('10000000-0000-0000-0000-000000000001', 'day', '2026-11-17', 'hours'), '(1.50,t)',
+  'late data counts in a closed day');
+select is((select sum(delta)::int from public.point_event where user_id = '00000000-0000-0000-0000-00000000000a' and kind = 'daily_goal'), 40,
+  'newly met: rewarded once');
+update public.project set daily_hours_goal = 9 where id = '10000000-0000-0000-0000-000000000001';
+select pg_temp.sess('00000000-0000-0000-0000-00000000000a', '10000000-0000-0000-0000-000000000001', '2026-11-17 16:00+00', 30);
+select public.close_periods('2026-11-24 15:00+00');
+select is(pg_temp.res('10000000-0000-0000-0000-000000000001', 'day', '2026-11-17', 'hours'), '(2.00,t)', 'a later goal change does not undo a met day');
+delete from public.session where started_at = '2026-11-17 16:00+00';
+select is(public.close_periods('2026-11-24 16:00+00'), 0, 'a result is never lowered');
 
 -- 2 h grace: C (London, = UTC in winter) has a session 23:30 Fri 20 → 00:40 Sat 21 (70 min)
 insert into auth.users (id, email) values ('00000000-0000-0000-0000-00000000000c', 'c@test.local');
