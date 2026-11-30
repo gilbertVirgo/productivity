@@ -252,6 +252,13 @@ public final class SyncEngine {
             .gte("started_at", value: Self.iso(since)).order("started_at", ascending: true).execute().value
     }
 
+    /// Every event of the given sessions (the day line's stretches).
+    public func events(of sessions: [UUID]) async throws -> [SessionEventRow] {
+        // ponytail: one page (1000 rows); a day has tens of events. Page it if a line ever comes up short.
+        sessions.isEmpty ? [] : try await client.from("session_event").select().in("session_id", values: sessions)
+            .order("at", ascending: true).execute().value
+    }
+
     public func runningSession() async throws -> RunningSession? {
         let open: [SessionRow] = try await client.from("session").select().is("ended_at", value: nil)
             .order("started_at", ascending: false).order("id").limit(1).execute().value

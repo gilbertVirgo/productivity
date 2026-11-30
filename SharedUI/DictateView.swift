@@ -216,7 +216,7 @@ struct DictateView: View {
 
 /// Mic button that pulses with the speaker's loudness. Reads `speech.level` in its own body so only
 /// the orb redraws as the level changes.
-private struct ListeningOrb: View {
+struct ListeningOrb: View {
     let phase: DictateModel.Phase
     let speech: SpeechCapture
     let action: () -> Void

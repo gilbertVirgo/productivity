@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>dev.stint.ios.refresh</string>
+	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -18,17 +22,6 @@
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
-	<key>CFBundleURLTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleURLName</key>
-			<string>dev.stint.ios</string>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<string>stint</string>
-			</array>
-		</dict>
-	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>NSAppTransportSecurity</key>
@@ -36,8 +29,12 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Debug builds sync with the Stint server running on your Mac.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Stint listens while you dictate tasks. Audio stays on this device.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Stint saves your goals and run-down pictures to Photos when you ask it to.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Stint turns your dictation into text on this device, then into a task list.</string>
 	<key>NSSupportsLiveActivities</key>
@@ -46,6 +43,10 @@
 	<string>$(STINT_SUPABASE_ANON_KEY)</string>
 	<key>StintSupabaseURL</key>
 	<string>$(STINT_SUPABASE_URL)</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

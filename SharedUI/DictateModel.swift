@@ -64,6 +64,12 @@ final class DictateModel {
         return n
     }
 
+    /// Like `save`, for the morning plan: returns the planned cards' ids. The transcript stays until the screen closes.
+    func savePlan(added: [UUID], in ctx: ModelContext) throws -> [UUID] {
+        createNewProjects(in: ctx)
+        return try DayPlanning.save(rows, added: added, projects: projects, in: ctx, now: .now)
+    }
+
     /// Turns each checked row's new-project name into a project (reusing one with the same name) before saving.
     private func createNewProjects(in ctx: ModelContext) {
         for i in rows.indices where rows[i].checked {

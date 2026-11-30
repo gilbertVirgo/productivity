@@ -14,6 +14,8 @@ public struct LiveSessionState: Codable, Hashable, Sendable {
     public var focusedSec: Int
     /// The current card's title (spec 2026-11-27 §7). Optional so payloads from older Macs still decode.
     public var taskTitle: String?
+    /// Set by the phone so a changed day line redraws the activity, which reads the line itself from the snapshot.
+    public var dayRev: Int? = nil
 
     public init(status: Status, projectName: String, colorHex: String, icon: String?, countFrom: Double?, focusedSec: Int,
                 taskTitle: String? = nil) {
@@ -38,7 +40,7 @@ public struct LiveSessionState: Codable, Hashable, Sendable {
 
     /// Worth a push: anything visible changed, or the clock's start moved by more than 30 s.
     public func differs(from o: LiveSessionState) -> Bool {
-        if status != o.status || projectName != o.projectName || colorHex != o.colorHex || icon != o.icon || taskTitle != o.taskTitle { return true }
+        if status != o.status || projectName != o.projectName || colorHex != o.colorHex || icon != o.icon || taskTitle != o.taskTitle || dayRev != o.dayRev { return true }
         switch (countFrom, o.countFrom) {
         case let (a?, b?): return abs(a - b) > 30
         case (nil, nil): return false

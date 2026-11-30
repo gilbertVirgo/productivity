@@ -52,6 +52,13 @@ import StintData
         #expect(line.todayFocusedSec == 1800 && line.dailyGoalSec == 3600)
         #expect(s.snapshot?.pointsToday == 5 + 10) // ledger + 10 provisional focused minutes
         #expect(s.running == run)
+        let day = s.dayLine([], now: noon)
+        #expect(day.focusedSec == 1800 && day.stretches.map(\.colorHex) == [p.colorHex, p.colorHex])
+        // A break event in a closed session cuts its stretch.
+        s.apply(week: [closed], running: nil, events: [SessionEventRow(id: UUID(), userID: UUID(), sessionID: closed.sessionID,
+                                                                       at: noon.addingTimeInterval(-6600), type: "break_start")], now: noon)
+        #expect(s.dayLine([], now: noon).focusedSec == 600)
+        #expect(PhoneSync.rev(day) != PhoneSync.rev(s.dayLine([], now: noon)))
     }
 
     @Test func unsyncedCountsDirtyTasksAndPointsOnly() throws {

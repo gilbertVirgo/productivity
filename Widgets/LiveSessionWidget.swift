@@ -6,7 +6,7 @@ import Core
 struct LiveSessionWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: StintActivityAttributes.self) { ctx in
-            LockScreen(state: ctx.state).padding()
+            LockScreen(state: ctx.state).padding().activityBackgroundTint(LockScreen.ground).activitySystemActionForegroundColor(.white)
         } dynamicIsland: { ctx in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { Text(ctx.state.projectName).font(.headline).lineLimit(1) }
@@ -27,7 +27,38 @@ struct LiveSessionWidget: Widget {
 
 private struct LockScreen: View {
     let state: LiveSessionState
+    static let ground = Color(hex: "#0E1622")
+    /// The phone's own copy of the day: pushes from the Mac don't carry it.
+    private var day: DayLine? {
+        let s = SnapshotStore.defaultURL.flatMap(SnapshotStore.read(from:))
+        return s?.asOf(.now, calendar: PeriodCalendar(timeZone: .current)).day
+    }
+
     var body: some View {
+        VStack(spacing: 10) {
+            session
+            if let l = day { dayLine(l) }
+        }
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func dayLine(_ l: DayLine) -> some View {
+        let clock = Date.FormatStyle(date: .omitted, time: .shortened)
+        let live = state.countFromDate.map { (since: $0, color: Color(hex: PictureColor.readable(state.colorHex))) }
+        var bright = l
+        bright.stretches = l.stretches.map { .init(start: $0.start, end: $0.end, colorHex: PictureColor.readable($0.colorHex)) }
+        return VStack(spacing: 2) {
+            DayLineBar(line: bright, now: .now, height: 14, track: Color(hex: "#34404F"), live: live, tickSpace: 10)
+            HStack {
+                Text(l.from.formatted(clock)); Spacer(); Text(doneText(l)); Spacer(); Text(l.to.formatted(clock))
+            }
+            .font(.caption).foregroundStyle(Color(hex: "#D5DEE8"))
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var session: some View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {

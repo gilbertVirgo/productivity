@@ -83,3 +83,23 @@ Deno.test("error statuses", async () => {
   const bad = new Request("http://x", { method: "POST", headers: { Authorization: `Bearer ${jwt("authenticated")}` }, body: "{" });
   assertEquals((await handle(bad, ok)).status, 400);
 });
+
+Deno.test("board: task_id kept only when it was sent, repeats and unknown become null, junk cards dropped", async () => {
+  const card = { id: "c1", title: "Send invoice", project_id: P[0].id };
+  let seen: unknown;
+  const call: Caller = async (_t, _p, b) => {
+    seen = b;
+    return { tasks: ["c1", "c1", "nope", 3].map((task_id) => ({ title: "x", project_id: null, estimate_min: null, estimate_guessed: false, task_id })) };
+  };
+  const r = await handle(req({ transcript: "hi", projects: P, board: [card, { id: 1 }, null] }), call);
+  assertEquals((await r.json()).tasks.map((t: { task_id: unknown }) => t.task_id), ["c1", null, null, null]);
+  assertEquals(seen, [card]);
+});
+
+Deno.test("no board: nothing extra is passed or returned", async () => {
+  let seen: unknown = "unset";
+  const call: Caller = async (_t, _p, b) => { seen = b; return { tasks: [{ title: "x", task_id: "c1" }] }; };
+  const r = await handle(req({ transcript: "hi", projects: P }), call);
+  assertEquals(seen, undefined);
+  assertEquals("task_id" in (await r.json()).tasks[0], false);
+});

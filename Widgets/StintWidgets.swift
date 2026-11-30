@@ -66,26 +66,43 @@ struct TodayWidget: Widget {
     }
 }
 
-struct StartWidget: Widget {
+/// Lock screen: the day line. Entries every 10 minutes move the marker; the numbers are as of the last sync.
+struct DayLineProvider: TimelineProvider {
+    func placeholder(in context: Context) -> Entry { Entry(date: .now, snapshot: nil) }
+    func getSnapshot(in context: Context, completion: @escaping @Sendable (Entry) -> Void) { completion(entry(.now, load())) }
+    func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<Entry>) -> Void) {
+        let s = load(), now = Date.now
+        completion(Timeline(entries: (0..<12).map { entry(now.addingTimeInterval(Double($0) * 600), s) }, policy: .atEnd))
+    }
+    private func load() -> WidgetSnapshot? { SnapshotStore.defaultURL.flatMap(SnapshotStore.read(from:)) }
+    private func entry(_ d: Date, _ s: WidgetSnapshot?) -> Entry { Entry(date: d, snapshot: s?.asOf(d, calendar: PeriodCalendar(timeZone: .current))) }
+}
+
+struct DayLineWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "start", provider: Provider()) { e in
-            VStack(alignment: .leading, spacing: 4) {
-                Image(systemName: "square.grid.2x2.fill").font(.title2)
-                Spacer(minLength: 0)
-                Text("Desk mode").font(.headline)
-                Text("Tap a project to switch on your Mac").font(.caption).foregroundStyle(.secondary)
+        StaticConfiguration(kind: "dayline", provider: DayLineProvider()) { e in
+            Group {
+                if let l = e.snapshot?.day, let s = e.snapshot {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(spokenTime(l.focusedSec)) · \(doneText(l))").font(.headline).lineLimit(1).minimumScaleFactor(0.7).widgetAccentable()
+                        DayLineBar(line: l, now: e.date, height: 12, track: .primary.opacity(0.25), mono: true, tickSpace: 8)
+                        Text(e.date.timeIntervalSince(s.generatedAt) > 30 * 60
+                             ? "As of \(s.generatedAt.formatted(date: .omitted, time: .shortened))" : timeLeft(l, at: e.date))
+                            .font(.caption).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                } else if e.snapshot != nil { Text("Open Stint to start your day").font(.caption) } else { OpenStint() }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .widgetURL(DeskLink.url)
-            .containerBackground(.fill.tertiary, for: .widget)
+            .containerBackground(.clear, for: .widget)
         }
-        .configurationDisplayName("Desk mode")
-        .description("Opens big project tiles for switching on your Mac.")
-        .supportedFamilies([.systemSmall])
+        .configurationDisplayName("Day line")
+        .description("Focused time and tasks done, along your working day.")
+        .supportedFamilies([.accessoryRectangular])
     }
 }
 
 @main
 struct StintWidgets: WidgetBundle {
-    var body: some Widget { WeekWidget(); TodayWidget(); StartWidget(); LiveSessionWidget() }
+    var body: some Widget { WeekWidget(); TodayWidget(); DayLineWidget(); LiveSessionWidget() }
 }

@@ -130,6 +130,9 @@ public struct SessionEventRow: Codable, Sendable, Equatable {
     public var type: String
     public var detail: [String: String] = [:]
     enum CodingKeys: String, CodingKey { case id, userID = "user_id", sessionID = "session_id", at, type, detail }
+    public init(id: UUID, userID: UUID, sessionID: UUID, at: Date, type: String, detail: [String: String] = [:]) {
+        self.id = id; self.userID = userID; self.sessionID = sessionID; self.at = at; self.type = type; self.detail = detail
+    }
 }
 
 public struct PointEventRow: Codable, Sendable, Equatable {

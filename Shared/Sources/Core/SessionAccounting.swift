@@ -53,16 +53,32 @@ private func isStart(_ t: SessionEventType) -> Bool {
 /// are whole seconds and sum exactly to the session length. The SQL view must use the same rule
 /// (`date_trunc('second', …)`). Returns all zeros when `end <= start` after flooring.
 public func sessionTotals(start: Date, end: Date, events: [SessionEvent]) -> SessionTotals {
+    account(start: start, end: end, events: events).totals
+}
+
+/// When the session was focused, by the same rules.
+public func focusedStretches(start: Date, end: Date, events: [SessionEvent]) -> [DateInterval] {
+    account(start: start, end: end, events: events).focused
+}
+
+private func account(start: Date, end: Date, events: [SessionEvent]) -> (totals: SessionTotals, focused: [DateInterval]) {
     let start = whole(start), end = whole(end)
-    guard end > start else { return SessionTotals() }
+    guard end > start else { return (SessionTotals(), []) }
     var totals = SessionTotals()
+    var focused: [DateInterval] = []
     var isOff = false, isBreak = false, isIdle = false, isAsleep = false
     var cursor = start
 
     func advance(to time: Date) {
         let d = Int(time.timeIntervalSince(cursor))
         if isBreak { totals.breakSec += d } else if isAsleep { totals.sleepSec += d } else if isIdle { totals.idleSec += d }
-        else if isOff { totals.offtaskSec += d } else { totals.focusedSec += d }
+        else if isOff { totals.offtaskSec += d } else {
+            totals.focusedSec += d
+            if d > 0 {
+                let from = focused.last?.end == cursor ? focused.removeLast().start : cursor
+                focused.append(DateInterval(start: from, end: time))
+            }
+        }
         cursor = time
     }
 
@@ -84,7 +100,7 @@ public func sessionTotals(start: Date, end: Date, events: [SessionEvent]) -> Ses
         }
     }
     advance(to: end)
-    return totals
+    return (totals, focused)
 }
 
 public extension SessionTotals {

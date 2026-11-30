@@ -7,6 +7,7 @@ import os
 import WidgetKit
 import ActivityKit
 import AuthenticationServices
+import UIKit
 
 /// The phone's sync: auth, push/pull through the shared SyncEngine, the session feed, and commands to the Mac.
 @MainActor @Observable
@@ -19,6 +20,9 @@ final class PhoneSync {
     var lastError: String?
     var running: RunningSession?
     var snapshot: WidgetSnapshot?
+    private var plan: DayPlan?
+    /// Focused stretches of today's closed sessions; the running one is added as it is drawn.
+    private var closedStretches: [DayLine.Stretch] = []
     /// "Waiting for your Mac…" while a command is pending; afterwards the rejection or "Mac not reachable".
     var commandStatus: String?
     var waiting = false
@@ -40,14 +44,16 @@ final class PhoneSync {
     @ObservationIgnored private var again = false
     @ObservationIgnored private var loggedGroupMissing = false
     @ObservationIgnored private var activeTask: Task<Void, Never>? // serializes setActive so a late stop can't land after a start
+    @ObservationIgnored private var resumed: Task<Void, Never>?
     @ObservationIgnored private var generation = 0 // bumped on sign-out so in-flight passes discard their results
 
     init(context: ModelContext, defaults: UserDefaults = .standard, info: [String: Any]? = Bundle.main.infoDictionary) {
         ctx = context; self.defaults = defaults
+        plan = defaults.data(forKey: DayPlan.defaultsKey).flatMap { try? JSONDecoder().decode(DayPlan.self, from: $0) }
         client = SyncConfig.client(info: info)
         engine = client.map { SyncEngine(client: $0, context: context, defaults: defaults, pushesProfile: false) }
         configured = client != nil
-        Task { await resume() }
+        resumed = Task { await resume() }
     }
 
     // MARK: auth
@@ -66,7 +72,7 @@ final class PhoneSync {
         case .claim: defaults.set(user.id.uuidString, forKey: Self.ownerKey)
         case .mismatch: // another account's cache: never mix it into this one
             do { try Self.wipe(ctx, defaults: defaults) } catch { Self.log.error("wipe: \(error.localizedDescription, privacy: .public)") }
-            snapshot = nil; running = nil; publish()
+            snapshot = nil; running = nil; plan = nil; closedStretches = []; publish()
             defaults.set(user.id.uuidString, forKey: Self.ownerKey)
         }
         state = .signedIn(email: user.email ?? ""); userID = user.id
@@ -133,7 +139,7 @@ final class PhoneSync {
         try? await client?.auth.signOut()
         while syncing { try? await Task.sleep(for: .milliseconds(50)) }
         do { try Self.wipe(ctx, defaults: defaults) } catch { Self.log.error("wipe: \(error.localizedDescription, privacy: .public)") }
-        running = nil; snapshot = nil; lastSync = nil; lastError = nil; commandStatus = nil
+        running = nil; snapshot = nil; plan = nil; closedStretches = []; lastSync = nil; lastError = nil; commandStatus = nil
         await live.reconcile(running: nil, project: nil, now: .now, force: true) // the last account's activity ends
         live.forgetActivity()
         publish()
@@ -147,7 +153,7 @@ final class PhoneSync {
         for t in StintSchema.models { try clear(t) }
         try ctx.save()
         for k in defaults.dictionaryRepresentation().keys where k.hasPrefix("sync.watermark.") { defaults.removeObject(forKey: k) }
-        for k in ["profileUpdatedAt", "displayName", "breakAllowanceMin", deviceIDKey] { defaults.removeObject(forKey: k) }
+        for k in ["profileUpdatedAt", "displayName", "breakAllowanceMin", deviceIDKey, DayPlan.defaultsKey] { defaults.removeObject(forKey: k) }
     }
 
     // MARK: sync
@@ -194,12 +200,31 @@ final class PhoneSync {
             project = (try? ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.id == pid })))?.first
         }
         let title = board((try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? []).current?.title
-        await live.reconcile(running: run, project: project, taskTitle: title, now: .now)
+        await live.reconcile(running: run, project: project, taskTitle: title, dayRev: snapshot?.day.map(Self.rev), now: .now)
     }
 
     func parseTasks(_ transcript: String, projects: [Project]) async throws -> [ParsedTask] {
         guard let engine, userID != nil else { throw NotSignedIn() }
         return try await engine.parseTasks(transcript: transcript, projects: projects)
+    }
+
+    /// Today's plan; blank when the stored one is for another day.
+    var today: DayPlan { DayPlan.today(plan, now: .now, calendar: cal) }
+
+    func setPlan(_ edit: (inout DayPlan) -> Void) {
+        var p = today
+        edit(&p)
+        plan = p
+        defaults.set(try? JSONEncoder().encode(p), forKey: DayPlan.defaultsKey)
+        publishDay()
+    }
+
+    /// Like `parseTasks`, but recognises cards already on the board (spec 2026-11-30 §4).
+    func parsePlan(_ transcript: String, projects: [Project]) async throws -> [ParsedTask] {
+        guard let engine, userID != nil else { throw NotSignedIn() }
+        func open() -> [TaskItem] { DayPlanning.open((try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? []) }
+        let parsed = try await engine.parseTasks(transcript: transcript, projects: projects, board: open())
+        return DayPlanning.match(parsed, open: open())
     }
 
     func syncSoon() {
@@ -224,9 +249,11 @@ final class PhoneSync {
                 try await engine.pull()
                 let rows = try await engine.sessionTotals(since: cal.weekInterval(containing: .now).start)
                 let run = try await engine.runningSession()
+                let dayStart = cal.dayInterval(containing: .now).start
+                let events = try await engine.events(of: rows.filter { $0.endedAt != nil && $0.startedAt >= dayStart }.map(\.sessionID))
                 guard gen == generation else { return }
                 guard optimistic == nil else { return } // `send` refreshes when it settles
-                apply(week: rows, running: run, now: .now)
+                apply(week: rows, running: run, events: events, now: .now)
                 lastSync = .now; lastError = nil
                 publish()
                 await reconcileLive()
@@ -239,13 +266,20 @@ final class PhoneSync {
     }
 
     /// Rebuilds `running` and `snapshot` from the server's session feed plus local projects and points.
-    func apply(week rows: [SessionTotalsRow], running run: RunningSession?, now: Date) {
+    func apply(week rows: [SessionTotalsRow], running run: RunningSession?, events: [SessionEventRow] = [], now: Date) {
         running = run
         var sessions = rows.filter { $0.endedAt != nil }.map(\.summary)
         if let run { sessions.append(run.summary(at: now)) }
         let projects = (try? ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.archivedAt == nil },
                                                                 sortBy: [SortDescriptor(\.name)]))) ?? []
         let day = cal.dayInterval(containing: now)
+        let byEvent = Dictionary(grouping: events, by: \.sessionID)
+        closedStretches = rows.filter { $0.startedAt >= day.start }.flatMap { r -> [DayLine.Stretch] in
+            guard let end = r.endedAt else { return [] }
+            let ev = (byEvent[r.sessionID] ?? []).compactMap { e in SessionEventType(rawValue: e.type).map { SessionEvent($0, at: e.at) } }
+            let color = colorHex(r.projectID)
+            return focusedStretches(start: r.startedAt, end: end, events: ev).map { .init(start: $0.start, end: $0.end, colorHex: color) }
+        }
         let start = day.start, end = day.end
         let ledger = ((try? ctx.fetch(FetchDescriptor<PointEvent>(predicate: #Predicate { $0.at >= start && $0.at < end }))) ?? [])
             .reduce(0) { $0 + $1.delta }
@@ -261,6 +295,7 @@ final class PhoneSync {
 
     /// Hands the snapshot to the widgets (spec §6.9: refresh on foreground and on realtime updates).
     private func publish() {
+        if snapshot != nil { snapshot?.day = dayLine((try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? []) }
         guard let url = SnapshotStore.defaultURL else {
             if !loggedGroupMissing { Self.log.notice("App Group unavailable; widgets keep their placeholder"); loggedGroupMissing = true }
             return
@@ -271,13 +306,46 @@ final class PhoneSync {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
+    /// A local change to the day (card done, plan made): the lock screen shouldn't wait for the server.
+    fileprivate func publishDay() { if snapshot != nil, optimistic == nil { publish() } }
+
+    private func colorHex(_ projectID: UUID) -> String {
+        (try? ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.id == projectID })))?.first?.colorHex ?? "#8E8E93"
+    }
+
+    /// The day as a line (spec 2026-11-30 day line).
+    func dayLine(_ tasks: [TaskItem], now: Date = .now) -> DayLine {
+        let board = board(tasks, now: now)
+        let n = DayPlanning.counts(DayPlan.today(plan, now: now, calendar: cal), tasks: tasks, board: board)
+        let live = running.map { $0.stretches(at: now, colorHex: colorHex($0.projectID)) } ?? []
+        func minute(_ p: Ping) -> Int { defaults.object(forKey: p.minuteKey) as? Int ?? p.defaultMinute }
+        return DayLine.make(stretches: closedStretches + live, ticks: board.doneToday.compactMap(\.doneAt), done: n.done, total: n.total,
+                            fromMinute: minute(.morning), toMinute: minute(.evening), now: now, calendar: cal)
+    }
+
+    /// Changes when the Live Activity has something new to draw. Leaves out stretch ends, which move every second.
+    nonisolated static func rev(_ d: DayLine) -> Int {
+        // Not `Hasher`: its seed changes per launch, and the activity outlives the app.
+        let parts = [d.done, d.total, d.ticks.count] + d.stretches.map { Int($0.start.timeIntervalSince1970) }
+            + [Int(d.planFrom.timeIntervalSince1970), Int(d.planTo.timeIntervalSince1970)]
+        return parts.reduce(17) { ($0 &* 31 &+ $1) & 0xFFFF_FFFF }
+    }
+
+    /// iOS wakes the app now and then so the lock screen keeps up while Stint is closed.
+    func backgroundRefresh() async {
+        await resumed?.value
+        await refresh()
+        // A cold background launch turns realtime on in `resume`.
+        if UIApplication.shared.applicationState == .background { await setActive(false) }
+    }
+
     // MARK: commands (spec §6.3)
 
     func send(_ cmd: SessionCommand) async {
         guard let engine, let userID else { return }
         guard !waiting else { commandStatus = "Still waiting on your last request…"; return }
         waiting = true; defer { waiting = false }
-        // Optimistic Stop/switch: the round trip takes ~1.5 s; a rejection puts the old state back (and DeskView shakes).
+        // Optimistic Stop/switch: the round trip takes ~1.5 s; a rejection puts the old state back.
         let before = running, gen = generation
         commandStatus = nil
         switch cmd {
@@ -286,12 +354,17 @@ final class PhoneSync {
                                                               startedAt: .now, lastSeen: .now, events: [])
         default: commandStatus = "Waiting for your Mac…"
         }
-        if let o = optimistic { running = o }
+        let keptStretches = closedStretches
+        if let o = optimistic {
+            // The stretch that just ended stays on the line until the server lists it.
+            if let before { closedStretches += before.stretches(at: .now, colorHex: colorHex(before.projectID)) }
+            running = o
+        }
         var accepted = false
         defer {
             if optimistic != nil {
                 optimistic = nil
-                if !accepted, gen == generation { running = before; syncSoon() }
+                if !accepted, gen == generation { running = before; closedStretches = keptStretches; syncSoon() }
             }
         }
         do {
@@ -330,7 +403,7 @@ final class PhoneSync {
 
 extension PhoneSync {
     /// Saves local board/project edits and pushes them soon.
-    func boardChanged() { ctx.saveLogged(); syncSoon() }
+    func boardChanged() { ctx.saveLogged(); publishDay(); syncSoon() }
 
     func board(_ tasks: [TaskItem], now: Date = .now) -> Board {
         Board.make(tasks: tasks, trackedProjectID: running?.projectID, now: now, calendar: cal)

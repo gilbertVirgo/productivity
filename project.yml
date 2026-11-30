@@ -32,7 +32,7 @@ targets:
     sources:
       - Mac
       - path: SharedUI
-        excludes: [WeekBars.swift, SnapshotStore.swift, DeskLink.swift, StintActivity.swift]
+        excludes: [WeekBars.swift, SnapshotStore.swift, StintActivity.swift, DayLineBar.swift]
     dependencies:
       - package: Core
       - package: Core
@@ -102,15 +102,16 @@ targets:
         NSMicrophoneUsageDescription: "Stint listens while you dictate tasks. Audio stays on this device."
         NSSpeechRecognitionUsageDescription: "Stint turns your dictation into text on this device, then into a task list."
         UILaunchScreen: {}
+        NSPhotoLibraryAddUsageDescription: "Stint saves your goals and run-down pictures to Photos when you ask it to."
         NSSupportsLiveActivities: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         StintSupabaseURL: $(STINT_SUPABASE_URL)
         StintSupabaseAnonKey: $(STINT_SUPABASE_ANON_KEY)
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-        CFBundleURLTypes:
-          - CFBundleURLName: dev.stint.ios
-            CFBundleURLSchemes: [stint]
+        NSLocalNetworkUsageDescription: "Debug builds sync with the Stint server running on your Mac."
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [dev.stint.ios.refresh]
     entitlements:
       path: iOS/Stint.entitlements
       properties:
@@ -148,7 +149,7 @@ targets:
       - SharedUI/Theme.swift
       - SharedUI/WeekBars.swift
       - SharedUI/SnapshotStore.swift
-      - SharedUI/DeskLink.swift
+      - SharedUI/DayLineBar.swift
       - SharedUI/StintActivity.swift
     dependencies:
       - package: Core

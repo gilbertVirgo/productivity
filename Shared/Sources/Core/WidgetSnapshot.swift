@@ -29,6 +29,8 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
     public var generatedAt: Date
     public var lines: [Line]
     public var pointsToday: Int
+    /// Optional so snapshots written before it existed still decode.
+    public var day: DayLine? = nil
 
     public var todayFocusedSec: Int { lines.reduce(0) { $0 + $1.todayFocusedSec } }
     public var todayGoalSec: Int { lines.compactMap(\.dailyGoalSec).reduce(0, +) }
@@ -72,7 +74,7 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
             if !sameWeek { s.lines[i].weekFocusedSec = 0 }
             s.lines[i].dailyGoalSec = Self.goal(s.lines[i], on: now, calendar)
         }
-        if !sameDay { s.pointsToday = 0 }
+        if !sameDay { s.pointsToday = 0; s.day = nil }
         return s
     }
 }

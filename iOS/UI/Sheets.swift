@@ -5,6 +5,7 @@ import StintData
 
 /// Progress (spec 2026-11-27 §5): Today, This week, Rewards, goal history in one scroll.
 struct ProgressSheet: View {
+    let windDown: () -> Void
     @Environment(PhoneSync.self) private var sync
     @Environment(\.dismiss) private var dismiss
     @Query private var tasks: [TaskItem]
@@ -27,6 +28,7 @@ struct ProgressSheet: View {
                     }
                 }
                 if !lines.isEmpty { Section("This week") { WeekBars(lines: lines) } }
+                Section { Button("Wind down", systemImage: "moon") { dismiss(); windDown() } }
                 RewardsSections()
                 GoalHistorySections()
             }
@@ -37,9 +39,8 @@ struct ProgressSheet: View {
     }
 }
 
-/// Settings (spec §5): projects, Desk mode, account.
+/// Settings (spec §5): projects, pings, account.
 struct SettingsSheet: View {
-    let openDesk: () -> Void
     @Environment(PhoneSync.self) private var sync
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var ctx
@@ -64,9 +65,7 @@ struct SettingsSheet: View {
                         created = Project.makeNew(in: ctx); ctx.saveLogged()
                     }
                 } header: { Text("Projects") } footer: { Text("App and site allowlists, treats and break allowance are set on your Mac.") }
-                Section {
-                    Button("Desk mode", systemImage: "square.grid.2x2") { dismiss(); openDesk() }
-                }
+                PingsSection()
                 Section("Account") {
                     NavigationLink("Account") { AccountView() }
                 }
@@ -169,5 +168,40 @@ private struct HoursGoalField: View {
             }
             if let error { Text(error).font(.caption).foregroundStyle(Theme.warn) }
         }
+    }
+}
+
+/// Settings › Daily pings (spec 2026-11-30 §7).
+private struct PingsSection: View {
+    @Environment(Pings.self) private var pings
+    @Environment(\.openURL) private var openURL
+    @State private var times: [Ping: Date] = [:]
+
+    var body: some View {
+        @Bindable var pings = pings
+        Section {
+            Toggle("Weekday pings", isOn: $pings.on)
+                .onChange(of: pings.on) { _, on in if on, pings.status == .notDetermined { Task { await pings.requestPermission() } } }
+            if pings.on {
+                time("Plan my day", .morning)
+                time("Wind down", .evening)
+                if pings.status == .notDetermined { Button("Allow notifications") { Task { await pings.requestPermission() } } }
+                if pings.blocked {
+                    Button("Allow in iOS Settings") { if let u = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(u) } }
+                }
+            }
+        } header: { Text("Daily pings") } footer: {
+            if pings.on && pings.blocked { Text("Notifications are off for Stint, so pings can’t show.") }
+        }
+    }
+
+    private func time(_ title: String, _ p: Ping) -> some View {
+        DatePicker(title, selection: Binding(
+            get: { times[p] ?? Calendar.current.startOfDay(for: .now).addingTimeInterval(Double(pings.minute(p)) * 60) },
+            set: {
+                let c = Calendar.current.dateComponents([.hour, .minute], from: $0)
+                times[p] = $0
+                pings.setMinute(p, (c.hour ?? 0) * 60 + (c.minute ?? 0))
+            }), displayedComponents: .hourAndMinute)
     }
 }

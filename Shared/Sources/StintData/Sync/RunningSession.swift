@@ -28,6 +28,12 @@ public struct RunningSession: Sendable, Equatable {
         return SessionSummary(projectID: projectID, startedAt: startedAt, focusedSec: t.focusedSec, breakSec: t.breakSec)
     }
 
+    /// Focused stretches up to `now`, or to the Mac's last checkpoint once it has gone quiet.
+    public func stretches(at now: Date, colorHex: String) -> [DayLine.Stretch] {
+        focusedStretches(start: startedAt, end: isStale(at: now) ? lastSeen : now, events: events)
+            .map { DayLine.Stretch(start: $0.start, end: $0.end, colorHex: colorHex) }
+    }
+
     private func isOpen(_ start: SessionEventType, _ end: SessionEventType) -> Bool {
         events.last { $0.type == start || $0.type == end }?.type == start
     }

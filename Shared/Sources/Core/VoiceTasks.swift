@@ -14,12 +14,14 @@ public struct ParsedTask: Codable, Equatable, Sendable {
     public var newProject: String?
     public var estimateMin: Int?
     public var estimateGuessed: Bool
-    public init(title: String, projectID: UUID?, newProject: String? = nil, estimateMin: Int?, estimateGuessed: Bool) {
-        self.title = title; self.projectID = projectID; self.newProject = newProject
+    /// The board card the speaker meant. Only when the request sent a board (spec 2026-11-30 §4).
+    public var taskID: UUID?
+    public init(title: String, projectID: UUID?, newProject: String? = nil, estimateMin: Int?, estimateGuessed: Bool, taskID: UUID? = nil) {
+        self.taskID = taskID; self.title = title; self.projectID = projectID; self.newProject = newProject
         self.estimateMin = estimateMin; self.estimateGuessed = estimateGuessed
     }
     enum CodingKeys: String, CodingKey {
-        case title, projectID = "project_id", newProject = "new_project", estimateMin = "estimate_min", estimateGuessed = "estimate_guessed"
+        case title, projectID = "project_id", newProject = "new_project", estimateMin = "estimate_min", estimateGuessed = "estimate_guessed", taskID = "task_id"
     }
 }
 
@@ -33,8 +35,10 @@ public struct DraftTask: Identifiable, Equatable, Sendable {
     public var estimateMin: Int?
     public var estimateGuessed: Bool
     public var checked: Bool
-    public init(title: String, projectID: UUID?, newProject: String? = nil, estimateMin: Int?, estimateGuessed: Bool, checked: Bool = true) {
-        id = UUID(); self.title = title; self.projectID = projectID; self.newProject = newProject
+    /// An existing card this row stands for; nil creates a new one.
+    public var taskID: UUID?
+    public init(title: String, projectID: UUID?, newProject: String? = nil, estimateMin: Int?, estimateGuessed: Bool, checked: Bool = true, taskID: UUID? = nil) {
+        id = UUID(); self.taskID = taskID; self.title = title; self.projectID = projectID; self.newProject = newProject
         self.estimateMin = estimateMin; self.estimateGuessed = estimateGuessed; self.checked = checked
     }
 }
@@ -59,7 +63,7 @@ public enum VoiceTasks {
             let pid = p.projectID.flatMap { projectIDs.contains($0) ? $0 : nil }
             let np = p.newProject?.trimmingCharacters(in: .whitespacesAndNewlines)
             return DraftTask(title: title, projectID: pid, newProject: pid == nil && np?.isEmpty == false ? np : nil,
-                             estimateMin: p.estimateMin, estimateGuessed: p.estimateMin != nil && p.estimateGuessed)
+                             estimateMin: p.estimateMin, estimateGuessed: p.estimateMin != nil && p.estimateGuessed, taskID: p.taskID)
         }
     }
 
