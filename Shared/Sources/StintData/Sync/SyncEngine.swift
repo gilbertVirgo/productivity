@@ -97,11 +97,14 @@ public final class SyncEngine {
 
     private func fetchAll<R: Decodable>(_ table: String, column: String) async throws -> [R] {
         let since = Self.iso(watermark(table).addingTimeInterval(-Self.lookback))
+        return try await pages { self.client.from(table).select().gt(column, value: since).order(column, ascending: true) }
+    }
+
+    private func pages<R: Decodable>(_ query: () -> PostgrestTransformBuilder) async throws -> [R] {
         var all: [R] = []
         while true {
             let from = all.count
-            let page: [R] = try await client.from(table).select().gt(column, value: since)
-                .order(column, ascending: true).order("id", ascending: true)
+            let page: [R] = try await query().order("id", ascending: true)
                 .range(from: from, to: from + Self.pageSize - 1).execute().value
             all += page
             if page.count < Self.pageSize { return all }
@@ -174,9 +177,15 @@ public final class SyncEngine {
 
         // Own sessions: update existing local rows only, never insert. The Mac also mirrors the phone's, with their events;
         // the phone reads the Mac's through its own feed instead.
+        // Added time is read by its range as well, without the cursor: a build that doesn't know it moves the cursor past it.
+        // First, so that the stints it rests on are in the read below.
+        let added: [SessionRow] = try await pages {
+            self.client.from("session").select().eq("device", value: Ledger.added)
+                .gte("ended_at", value: Self.iso(.now.addingTimeInterval(-Ledger.settleWindow)))
+        }
         let srs: [SessionRow] = try await fetchAll("session", column: "server_updated_at")
         // Added time is mirrored on both devices; on the Mac, the phone's stints too.
-        let theirs = srs.filter { $0.device == Ledger.added || (device == Ledger.mac && $0.device == Ledger.phone) }
+        let theirs = added + srs.filter { $0.device == Ledger.added || (device == Ledger.mac && $0.device == Ledger.phone) }
         let theirEvents = Dictionary(grouping: try await events(of: theirs.filter { $0.device != Ledger.added }.map(\.id)), by: \.sessionID)
         var sessions = try byID(SessionRecord.self, \.id)
         for r in theirs {

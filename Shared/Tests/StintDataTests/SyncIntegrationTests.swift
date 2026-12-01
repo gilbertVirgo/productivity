@@ -399,6 +399,57 @@ struct SyncIntegrationTests {
         try #require(try Ledger.addTime(c, projectID: p.id, in: DateInterval(start: .now.addingTimeInterval(-hours * 3600), duration: 3600),
                                         taken: [], device: Ledger.mac, now: .now).first)
     }
+    /// As a build that skipped added time left it: past every row, and the one reset spent.
+    private func skipped() -> UserDefaults {
+        let d = defaults(); d.set(true, forKey: "mirrorsPhone"); d.set(true, forKey: "mirrorsAdded")
+        d.set(Date.now.addingTimeInterval(3600).timeIntervalSince1970, forKey: "sync.watermark.session"); return d
+    }
+
+    /// A build installed again later skips rows after the one reset was spent. They arrive, however many there are,
+    /// and a removal that was skipped does too.
+    @Test func addedTimeArrivesWhateverTheCursor() async throws {
+        let (client, uid) = try await signedInClient()
+        let mac = try ctx(), phone = try ctx(), mac2 = try ctx()
+        let em = SyncEngine(client: client, context: mac, defaults: defaults())
+        let p = Project(name: "Northwind"); mac.insert(p); try mac.save()
+        let made = try (1...5).map { try add(Double($0) * 2, mac, p) }
+        try await em.push(userID: uid)
+        let saved = SyncEngine.pageSize
+        SyncEngine.pageSize = 2; defer { SyncEngine.pageSize = saved } // five rows need three pages
+        let dp = skipped(), dm = skipped(), cursor = dp.double(forKey: "sync.watermark.session")
+        let ep = SyncEngine(client: client, context: phone, defaults: dp, pushesProfile: false, device: Ledger.phone)
+        let em2 = SyncEngine(client: client, context: mac2, defaults: dm)
+        try await ep.pull(); try await em2.pull()
+        #expect(Set(Ledger.addedRows(phone).map(\.id)) == Set(made.map(\.id)))
+        #expect(Set(Ledger.addedRows(mac2).map(\.id)) == Set(made.map(\.id)))
+        #expect(Ledger.addedRows(phone).allSatisfy { !$0.isDirty })
+        #expect(dp.double(forKey: "sync.watermark.session") == cursor) // the cursor is not touched
+        try Ledger.removeAdded(mac, made[2], device: Ledger.mac, now: .now)
+        try await em.push(userID: uid); try await ep.pull()
+        #expect(Set(Ledger.addedRows(phone).map(\.id)) == Set(made.map(\.id)).subtracting([made[2].id]))
+        // An edit made here that the server has not heard of stays.
+        try Ledger.removeAdded(phone, #require(Ledger.addedRows(phone).first { $0.id == made[0].id }), device: Ledger.phone, now: .now); try await ep.pull()
+        #expect(!Ledger.addedRows(phone).map(\.id).contains(made[0].id))
+        try await client.auth.signOut()
+    }
+
+    /// The read above looks back as far as the settling does. Older rows still need the one reset.
+    @Test func addedTimeOlderThanTheWindowComesThroughTheReset() async throws {
+        let (client, uid) = try await signedInClient()
+        let mac = try ctx(), phone = try ctx()
+        let em = SyncEngine(client: client, context: mac, defaults: defaults())
+        let p = Project(name: "Northwind"); mac.insert(p); try mac.save()
+        let made = try add(10 * 24, mac, p), recent = try add(2, mac, p)
+        try await em.push(userID: uid)
+        let d = skipped()
+        let ep = SyncEngine(client: client, context: phone, defaults: d, pushesProfile: false, device: Ledger.phone)
+        try await ep.pull()
+        #expect(Ledger.addedRows(phone).map(\.id) == [recent.id])
+        d.removeObject(forKey: "mirrorsAdded")
+        try await ep.pull()
+        #expect(Set(Ledger.addedRows(phone).map(\.id)) == [made.id, recent.id])
+        try await client.auth.signOut()
+    }
 
     /// Time added on the Mac while the phone is between its two reads rests on a Mac stint the first read had not listed yet.
     @Test func addedTimeIsNeverShownWithoutWhatItRestsOn() async throws {
