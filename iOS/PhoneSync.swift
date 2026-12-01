@@ -18,7 +18,9 @@ final class PhoneSync {
     var state: State = .signedOut
     var lastSync: Date?
     var lastError: String?
-    var running: RunningSession?
+    var running: RunningSession? { didSet { setLead() } } // on every set, equal or not: `rebuild` relies on it after an edit
+    /// Seconds of added time leading straight into the running stint: it and they show as one.
+    private(set) var lead: TimeInterval = 0
     var snapshot: WidgetSnapshot?
     @ObservationIgnored private var feed = SessionFeed()
     private var plan: DayPlan?
@@ -86,13 +88,14 @@ final class PhoneSync {
 
     static let feedKey = "sessionFeed", pendingKey = "pendingAction"
 
-    /// Dirty rows the phone itself edits (tasks, points, its own stints); signing out would lose them.
+    /// Dirty rows the phone itself edits (tasks, points, its own stints, added time); signing out would lose them.
     func unsyncedCount() -> Int { Self.unsyncedCount(ctx) }
     static func unsyncedCount(_ ctx: ModelContext) -> Int {
         let t = ((try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? []).filter(\.isDirty).count
         let p = ((try? ctx.fetch(FetchDescriptor<PointEvent>())) ?? []).filter(\.isDirty).count
         let s = Ledger.records(ctx, device: Ledger.phone, since: .distantPast).filter { $0.isDirty || $0.endedAt == nil }.count
-        return t + p + s
+        let a = Ledger.records(ctx, device: Ledger.added, since: .distantPast).filter(\.isDirty).count // removals too
+        return t + p + s + a
     }
 
     /// Best-effort push before the sign-out confirmation; returns what is still unsynced.
@@ -213,7 +216,7 @@ final class PhoneSync {
             project = (try? ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.id == pid })))?.first
         }
         let title = board((try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? []).current?.title
-        await live.reconcile(running: run, project: project, taskTitle: title, dayRev: snapshot?.day.map(Self.rev), now: .now)
+        await live.reconcile(running: run, project: project, taskTitle: title, dayRev: snapshot?.day.map(Self.rev), lead: lead, now: .now)
     }
 
     /// Today's plan; blank when the stored one is for another day.
@@ -255,18 +258,17 @@ final class PhoneSync {
             do {
                 await finishPending()
                 try await engine.push(userID: userID)
-                try await engine.pull()
+                // Before the pull: totals don't say whose a row is, so an added row must already be in the store when they're read.
                 // Reaches back past the week: what the Mac did on Sunday still has to be settled on Monday.
                 let rows = try await engine.sessionTotals(since: min(cal.weekInterval(containing: .now).start, Date.now.addingTimeInterval(-Ledger.settleWindow)))
+                try await engine.pull()
                 var run = try await engine.runningSession(skipping: ownIDs)
                 let dayStart = cal.dayInterval(containing: .now).start
                 let events = try await engine.events(of: rows.filter { $0.endedAt != nil && $0.startedAt >= dayStart }.map(\.sessionID))
                 guard gen == generation else { return }
                 guard optimistic == nil else { return } // `send` refreshes when it settles
                 if let r = run, r.onPhone { adopt(r); run = nil }
-                feed.rows = rows; feed.events = events; feed.running = run
-                if try PhoneLedger.settle(ctx, mac: feed.others(than: ownIDs), now: .now, calendar: cal) { again = true } // and tell the server
-                apply(week: rows, running: run, events: events, now: .now)
+                if try take(rows, running: run, events: events, now: .now) { again = true } // and tell the server
                 lastSync = .now; lastError = nil
                 await show()
                 // A Mac that isn't there can't close what we took over.
@@ -279,7 +281,22 @@ final class PhoneSync {
         } while again && gen == generation
     }
 
+    /// Settles with what the server listed, gives back added time that was recorded after all, and shows the result.
+    /// True if the server has to hear of a change. A trim that can't be saved waits for the next refresh: it stops nothing here.
+    func take(_ rows: [SessionTotalsRow], running run: RunningSession?, events: [SessionEventRow], now: Date) throws -> Bool {
+        feed.rows = rows; feed.events = events; feed.running = run
+        let settled = try PhoneLedger.settle(ctx, mac: settleOthers, now: now, calendar: cal)
+        let trimmed = whole { try Ledger.trimAdded(ctx, recorded: recorded(now: now).map(\.span), device: Ledger.phone, now: now) } ?? false
+        apply(week: rows, running: run, events: events, now: now)
+        return settled || trimmed
+    }
+
     private var ownIDs: Set<UUID> { Set(Ledger.records(ctx, device: Ledger.phone, since: .distantPast).map(\.id)) }
+
+    /// Ids of rows in the store that the feed may list too: this phone's own, and added time, removed or not.
+    private var localIDs: Set<UUID> { ownIDs.union(Ledger.records(ctx, device: Ledger.added, since: .distantPast).map(\.id)) }
+    /// The Mac's stints, which the phone's yield to.
+    var settleOthers: [Stint] { feed.others(than: localIDs) }
 
     /// An open phone stint only the server still knows (the app was reinstalled): this phone records it again.
     private func adopt(_ r: RunningSession) {
@@ -310,11 +327,11 @@ final class PhoneSync {
     /// Rebuilds `running` and `snapshot` from the phone's own stints, the last feed, and local projects and points.
     func rebuild(now: Date) {
         do { try PhoneLedger.closeExpired(ctx, now: now, calendar: cal) } catch { Self.log.error("expire: \(error.localizedDescription, privacy: .public)") }
-        let own = Ledger.records(ctx, device: Ledger.phone, since: .distantPast), ids = Set(own.map(\.id))
+        let own = Ledger.records(ctx, device: Ledger.phone, since: .distantPast), ids = localIDs
         let rows = feed.rows.filter { $0.endedAt != nil && !ids.contains($0.sessionID) }, gone = superseded(now: now)
         let run = own.last { $0.endedAt == nil }.map(RunningSession.init) ?? (gone == nil ? feed.running : nil)
         if optimistic == nil { running = run }
-        let finished = own.filter { $0.endedAt != nil }
+        let finished = own.filter { $0.endedAt != nil } + Ledger.addedRows(ctx)
         var sessions = rows.map(\.summary) + finished.map(\.summary)
         if let gone { sessions.append(gone.session.summary(at: gone.end)) }
         if let run { sessions.append(run.summary(at: run.isStale(at: now) ? run.lastSeen : now)) }
@@ -346,6 +363,8 @@ final class PhoneSync {
                                            dailyHoursGoal: $0.dailyHoursGoal, dailyGoalDays: $0.dailyGoalDays) },
             sessions: sessions, pointsToday: ledger + live, now: now, calendar: cal)
     }
+
+    private func setLead() { lead = running.map { Ledger.adjoining(ctx, projectID: $0.projectID, startedAt: $0.startedAt) } ?? 0 }
 
     /// Hands the snapshot to the widgets (spec §6.9: refresh on foreground and on realtime updates).
     private func publish() {
@@ -545,6 +564,51 @@ final class PhoneSync {
         }
         running = before
         return outcome
+    }
+}
+
+// MARK: added time (spec 2026-11-30 add time)
+
+extension PhoneSync {
+    /// Everything recorded, by either device.
+    private func recorded(now: Date) -> [Taken] {
+        let ids = localIDs
+        func taken(_ p: UUID, _ a: Date, _ b: Date) -> Taken { Taken(projectID: p, span: DateInterval(start: a, end: max(a, b))) }
+        var out = Ledger.records(ctx, device: Ledger.phone, since: .distantPast).map { taken($0.projectID, $0.startedAt, $0.end(asOf: now, cal) ?? now) }
+        out += feed.rows.filter { !ids.contains($0.sessionID) }.compactMap { r in r.endedAt.map { taken(r.projectID, r.startedAt, $0) } }
+        if let r = feed.running, !ids.contains(r.id) {
+            out.append(taken(r.projectID, r.startedAt, superseded(now: now)?.end ?? (r.isStale(at: now) ? r.lastSeen : now)))
+        }
+        return out.filter { $0.span.duration > 0 }
+    }
+
+    /// Everything that is already somebody's: recorded, or added before.
+    func taken(now: Date) -> [Taken] {
+        recorded(now: now) + Ledger.addedRows(ctx).map { Taken(projectID: $0.projectID, span: DateInterval(start: $0.startedAt, end: $0.endedAt!)) }
+    }
+
+    /// False if it couldn't be saved; then nothing has changed.
+    func addTime(_ projectID: UUID, _ span: DateInterval) -> Bool {
+        let now = Date.now
+        return edit { _ = try Ledger.addTime(ctx, projectID: projectID, in: span, taken: recorded(now: now).map(\.span), device: Ledger.phone, now: now) }
+    }
+    func removeAdded(_ r: SessionRecord) -> Bool { edit { try Ledger.removeAdded(ctx, r, device: Ledger.phone, now: .now) } }
+
+    private func edit(_ f: () throws -> Void) -> Bool {
+        guard whole(f) != nil else { return false }
+        rebuild(now: .now)
+        Task {
+            if optimistic == nil { await show() } // otherwise `send` shows it when it settles
+            await refresh()
+        }
+        return true
+    }
+
+    /// An edit that is saved whole or undone whole. Whatever else is unsaved (a project being typed into, a pull halfway) is saved
+    /// first, so undoing can't take it along; if even that fails, the edit isn't begun.
+    private func whole<T>(_ f: () throws -> T) -> T? {
+        do { try ctx.save() } catch { Self.log.error("before added: \(error.localizedDescription, privacy: .public)"); return nil }
+        do { return try f() } catch { ctx.rollback(); Self.log.error("added: \(error.localizedDescription, privacy: .public)"); return nil }
     }
 }
 

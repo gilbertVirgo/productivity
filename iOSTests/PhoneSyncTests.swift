@@ -175,4 +175,206 @@ import StintData
         #expect(StintReminder.due(b, still: nil) == t + 7320)
         #expect(StintReminder.due(mac(UUID(), t, seen: t), still: nil) == nil && StintReminder.due(nil, still: nil) == nil)
     }
+
+    // MARK: added time (spec 2026-11-30 add time)
+
+    func row(_ r: SessionRecord, _ end: Date? = nil) -> SessionTotalsRow {
+        let e = end ?? r.endedAt!
+        return SessionTotalsRow(sessionID: r.id, projectID: r.projectID, startedAt: r.startedAt, endedAt: e,
+                                focusedSec: Int(e.timeIntervalSince(r.startedAt)), breakSec: 0)
+    }
+    func macRow(_ pid: UUID, _ from: Date, _ to: Date) -> SessionTotalsRow {
+        SessionTotalsRow(sessionID: UUID(), projectID: pid, startedAt: from, endedAt: to, focusedSec: Int(to.timeIntervalSince(from)), breakSec: 0)
+    }
+    @discardableResult
+    func added(_ c: ModelContext, _ pid: UUID, _ from: Date, _ to: Date, device: String = Ledger.phone) throws -> SessionRecord {
+        try #require(try Ledger.addTime(c, projectID: pid, in: DateInterval(start: from, end: to), taken: [], device: device, now: noon).first)
+    }
+    @discardableResult
+    func own(_ c: ModelContext, _ pid: UUID, _ from: Date, _ to: Date?) throws -> SessionRecord {
+        let r = SessionRecord(projectID: pid, firstTaskID: nil, plannedMin: 0, startedAt: from, allowData: Data("[]".utf8))
+        r.device = Ledger.phone; r.endedAt = to
+        if let to { r.endKind = StretchEnd.stopped.rawValue; r.setTotals(sessionTotals(start: from, end: to, events: [])) }
+        c.insert(r); try c.save()
+        return r
+    }
+    func project(_ c: ModelContext) throws -> Project {
+        let p = Project(name: "Northwind"); p.dailyHoursGoal = 1; p.dailyGoalDays = [1, 2, 3, 4, 5, 6, 7]; c.insert(p)
+        try c.save()
+        return p
+    }
+    /// A store that can be read and edited but never saved.
+    func unsavable(_ seed: (ModelContext) throws -> Void) throws -> ModelContext {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("stint-\(UUID()).store")
+        let w = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(url: url))
+        try seed(w.mainContext); try w.mainContext.save()
+        let c = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(url: url, allowsSave: false))
+        Self.containers += [w, c]
+        c.mainContext.autosaveEnabled = false
+        return c.mainContext
+    }
+
+    @Test(arguments: [Ledger.phone, Ledger.mac]) func addedTimeCountsOnceAndTakesNothing(madeOn: String) throws {
+        let c = try ctx(), p = try project(c)
+        let s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        let r = try added(c, p.id, noon - 7200, noon - 3600, device: madeOn)
+        // The server's totals list the row as well: it must not count twice.
+        let run = mac(p.id, noon - 3600, seen: noon)
+        s.apply(week: [row(r)], running: run, now: noon)
+        #expect(s.snapshot?.lines.first?.todayFocusedSec == 7200)
+        #expect(s.dayLine([], now: noon).focusedSec == 7200)
+        #expect(s.lead == 3600)
+        #expect(s.settleOthers.map(\.id) == [run.id]) // the row is never a Mac stint to yield to
+        #expect(PhoneSync.unsyncedCount(c) == 1)
+        #expect(s.taken(now: noon).map(\.span) == [DateInterval(start: noon - 3600, end: noon), DateInterval(start: noon - 7200, end: noon - 3600)])
+    }
+
+    @Test func unsyncedCountsAddedTimeUntilItIsPushed() throws {
+        let c = try ctx(), p = try project(c)
+        let r = try added(c, p.id, noon - 7200, noon - 3600), q = try added(c, p.id, noon - 10800, noon - 7200)
+        #expect(PhoneSync.unsyncedCount(c) == 2)
+        r.syncedAt = r.updatedAt; q.syncedAt = q.updatedAt
+        #expect(PhoneSync.unsyncedCount(c) == 0)
+        try Ledger.removeAdded(c, r, device: Ledger.phone, now: noon) // a removal still has to reach the server
+        #expect(PhoneSync.unsyncedCount(c) == 1)
+    }
+
+    @Test func aQuietMacOccupiesOnlyWhatWasSeen() throws {
+        let s = PhoneSync(context: try ctx(), defaults: defaults(), info: [:]), now = Date.now, p = UUID()
+        s.apply(week: [], running: mac(p, now - 7200, seen: now - 3600), now: now)
+        #expect(s.taken(now: now) == [Taken(projectID: p, span: DateInterval(start: now - 7200, end: now - 3600))])
+    }
+
+    @Test func aTakenOverMacOccupiesUpToTheTakeover() throws {
+        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        try own(c, p.id, noon - 3600, noon - 1800)
+        s.apply(week: [], running: mac(p.id, noon - 7200, seen: noon), now: noon)
+        #expect(s.taken(now: noon).map(\.span) == [DateInterval(start: noon - 3600, end: noon - 1800), DateInterval(start: noon - 7200, end: noon - 3600)])
+    }
+
+    @Test func addsWhatIsFreeAndRemovesIt() throws {
+        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        try own(c, p.id, noon - 5400, noon - 4500)
+        s.apply(week: [macRow(p.id, noon - 2700, noon - 1800)], running: nil, now: noon)
+        #expect(s.addTime(p.id, DateInterval(start: noon - 7200, end: noon)))
+        let free = Ledger.addedRows(c)
+        #expect(free.map(\.startedAt) == [noon - 7200, noon - 4500, noon - 1800] && free.map(\.endedAt) == [noon - 5400, noon - 2700, noon])
+        #expect(free.allSatisfy { Int64(($0.updatedAt.timeIntervalSince1970 * 1000).rounded()) & 1 == 1 }) // stamped as the phone's
+        s.rebuild(now: noon); #expect(s.snapshot?.todayFocusedSec == 7200)
+        #expect(s.removeAdded(free[0]))
+        s.rebuild(now: noon); #expect(s.snapshot?.todayFocusedSec == 5400 && Ledger.addedRows(c).count == 2)
+        #expect(!c.hasChanges)
+    }
+
+    /// Stale totals, or the feed kept from before, still list a row that was removed here: at its old length, or as what would read as a Stop.
+    @Test(arguments: [1800.0, 0]) func removedTimeIsNeverTheMacs(listed: TimeInterval) throws {
+        let c = try ctx(), d = defaults(), p = try project(c)
+        let r = try added(c, p.id, noon - 5400, noon - 3600)
+        let stale = row(r, r.startedAt + listed)
+        let s = PhoneSync(context: c, defaults: d, info: [:])
+        s.apply(week: [stale], running: nil, now: noon)
+        #expect(s.removeAdded(r))
+        let mine = try own(c, p.id, noon - 7200, noon - 1800), open = try own(c, p.id, noon - 1800, nil)
+        func check(_ s: PhoneSync) {
+            #expect(s.settleOthers.isEmpty)
+            #expect(s.snapshot?.todayFocusedSec == 7200 && s.dayLine([], now: noon).focusedSec == 7200)
+            #expect(s.taken(now: noon).map(\.span) == [DateInterval(start: noon - 7200, end: noon - 1800), DateInterval(start: noon - 1800, end: noon)])
+        }
+        s.rebuild(now: noon); check(s)
+        let again = PhoneSync(context: c, defaults: d, info: [:]) // the cached feed
+        again.rebuild(now: noon); check(again)
+        #expect(try again.take([stale], running: nil, events: [], now: noon) == false) // and the next totals, read before the server heard
+        check(again)
+        #expect(mine.endedAt == noon - 1800 && open.endedAt == nil)
+    }
+
+    @Test func addedTimeInsideAPhoneStintDoesNotCutIt() throws {
+        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        let mine = try own(c, p.id, noon - 7200, noon - 1800)
+        let r = try added(c, p.id, noon - 5400, noon - 3600) // made on the Mac before this stint reached it
+        #expect(try s.take([row(r)], running: nil, events: [], now: noon))
+        #expect(mine.endedAt == noon - 1800 && Ledger.addedRows(c).isEmpty) // the added row gives way, not the stint
+        #expect(s.snapshot?.todayFocusedSec == 5400)
+    }
+
+    @Test func trimsAfterTheMergeAndThenSettlesDown() throws {
+        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        let mine = try own(c, p.id, noon - 7200, nil) // left running; the Mac took over and stopped
+        let r = try added(c, p.id, noon - 2400, noon - 300)
+        let rows = [macRow(p.id, noon - 3600, noon - 1800)]
+        #expect(try s.take(rows, running: nil, events: [], now: noon))
+        #expect(mine.endedAt == noon - 3600)
+        #expect(r.startedAt == noon - 1800 && r.endedAt == noon - 300 && r.isDirty) // not taken by a stint that had already been cut
+        // Pushed, listed by the next totals, and that's the end of it.
+        let stamp = r.updatedAt
+        r.syncedAt = stamp; try c.save()
+        for i in 1...3 { #expect(try s.take(rows + [row(r)], running: nil, events: [], now: noon + Double(i)) == false) }
+        #expect(r.updatedAt == stamp && !r.isDirty)
+    }
+
+    @Test func aRunningMacTrimsOnce() throws {
+        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        let r = try added(c, p.id, noon - 3600, noon - 600), run = mac(p.id, noon - 1800, seen: noon)
+        #expect(try s.take([], running: run, events: [], now: noon))
+        #expect(r.endedAt == noon - 1800 && s.lead == 1800)
+        var later = run; later.lastSeen = noon + 60
+        #expect(try s.take([row(r)], running: later, events: [], now: noon + 60) == false)
+    }
+
+    @Test func leadFollowsWhatIsShownAndKeepsFractions() async throws {
+        let c = try ctx(), p = try project(c), q = Project(name: "Halden"); c.insert(q); try c.save()
+        let s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        try added(c, p.id, noon - 5400, noon - 3600.4)
+        let run = mac(p.id, noon - 3600.4, seen: noon)
+        s.apply(week: [], running: run, now: noon)
+        #expect(abs(s.lead - 1799.6) < 0.001)
+        #expect(run.totals(at: noon).focusedSec == 3601) // Core's whole-second rule floors the start
+        #expect(LiveActivities.focusedSec(run, lead: s.lead, now: noon) == 3601 + 1800) // 1799.6 rounds, never floors
+        #expect(LiveActivities.focusedSec(run, lead: 0, now: noon) == 3601)
+        s.running = mac(q.id, noon, seen: noon); #expect(s.lead == 0) // as a switch shows it, before any rebuild
+        s.running = run; #expect(s.lead > 0)
+        s.running = nil; #expect(s.lead == 0)
+        let x = run
+        try Ledger.removeAdded(c, Ledger.addedRows(c)[0], device: Ledger.phone, now: noon)
+        s.apply(week: [], running: x, now: noon); #expect(s.lead == 0)
+    }
+
+    // MARK: saves that fail
+
+    @Test func aFailedAddOrRemoveLeavesNothingBehind() throws {
+        let pid = UUID()
+        let c = try unsavable { try self.added($0, pid, self.noon - 7200, self.noon - 3600) }
+        let s = PhoneSync(context: c, defaults: defaults(), info: [:]), r = try #require(Ledger.addedRows(c).first), stamp = r.updatedAt
+        #expect(!s.addTime(pid, DateInterval(start: noon - 1800, end: noon)))
+        #expect(Ledger.addedRows(c).count == 1 && !c.hasChanges)
+        #expect(!s.removeAdded(r))
+        #expect(!c.hasChanges && r.endedAt == noon - 3600 && r.updatedAt == stamp && Ledger.addedRows(c).count == 1)
+    }
+
+    @Test func aFailedTrimIsUndoneAndTheRefreshGoesOn() throws {
+        let pid = UUID()
+        let c = try unsavable { c in
+            let p = Project(name: "Northwind"); p.id = pid; c.insert(p)
+            try self.added(c, pid, self.noon - 7200, self.noon - 1800)
+        }
+        let s = PhoneSync(context: c, defaults: defaults(), info: [:]), r = try #require(Ledger.addedRows(c).first), stamp = r.updatedAt
+        // Splits the row: an edit and an insert, neither of which can be saved.
+        let m = macRow(pid, noon - 5400, noon - 3600), run = mac(pid, noon - 60, seen: noon)
+        #expect(try s.take([m], running: run, events: [], now: noon) == false) // nothing to tell, so no loop on a full disk
+        #expect(!c.hasChanges && r.endedAt == noon - 1800 && r.updatedAt == stamp && Ledger.records(c, device: Ledger.added, since: .distantPast).count == 1)
+        #expect(s.running == run && s.snapshot?.todayFocusedSec == 5400 + 1800 + 60) // the rest of the refresh happened
+    }
+
+    /// A project being typed into, a pull halfway: not this edit's to undo.
+    @Test func undoingAFailedEditTakesNothingElseAlong() throws {
+        let pid = UUID()
+        let c = try unsavable { try self.added($0, pid, self.noon - 7200, self.noon - 1800) }
+        let s = PhoneSync(context: c, defaults: defaults(), info: [:]), r = try #require(Ledger.addedRows(c).first)
+        c.insert(Project(name: "Halden"))
+        func there() throws -> Bool { try c.fetch(FetchDescriptor<Project>()).map(\.name) == ["Halden"] }
+        #expect(!s.addTime(pid, DateInterval(start: noon - 1800, end: noon))); #expect(try there())
+        #expect(!s.removeAdded(r)); #expect(try there())
+        _ = try s.take([macRow(pid, noon - 5400, noon - 3600)], running: nil, events: [], now: noon); #expect(try there())
+        #expect(Ledger.addedRows(c).map(\.endedAt) == [noon - 1800] && Ledger.addedRows(c).map(\.isDirty) == [true])
+    }
 }
