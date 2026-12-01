@@ -186,4 +186,59 @@ import Core
         #expect(o.map { $0.after.map(\.id) } == [[tue.id], [], []])
         #expect(o.map(\.ended) == [at(1000), nil, nil])
     }
+
+    // MARK: (a) a piece is not a new start
+
+    enum Lid: String, CaseIterable { case asleep, used, offMac }
+    /// Seconds after the Mac's Stop or switch at 120 before its first sync; the last is at 300.
+    nonisolated static let after = [0.4, 2, 20, 290, 310, 10800]
+
+    /// The phone switches from P1 to P2 at 70, over a Mac stint that is ended by hand at 120, without a network. P2 goes on.
+    @Test(arguments: Lid.allCases, after) func aSwitchOnThePhoneIsKept(lid: Lid, sec: Double) throws {
+        for (switched, stopped) in [(false, 100.0), (false, 330), (true, 100), (true, 330)] {
+            let p = try Pair(t0), what = "\(lid), \(switched ? "switch" : "Stop"), +\(sec) s, P2 to \(stopped)"
+            let mac = lid == .offMac ? offMac : a, now = at(120, sec)
+            try p.mac.switchTo(mac, at: at(0), now: at(0))
+            if lid == .asleep { try p.sleep(true, at(60)) }
+            try p.mac.push()
+            try p.phone.act(.switchTo(projectID: b), at(60))
+            try p.phone.act(.switchTo(projectID: a), at(70))
+            try p.phoneSync(at(71))
+            if stopped == 100 { try p.phone.act(.stop, at(100)) } // not heard of: no signal
+            if lid == .asleep { try p.sleep(false, at(118)) }
+            if switched { try p.mac.switchTo(lid == .offMac ? a : offMac, at: at(120), now: at(120)) } else { try p.mac.stop(at(120)) }
+            try p.mac.tick(now); try p.mac.push(); try p.macSync(now)
+            #expect(!p.macs.contains { abs($0[0] - 70) < 1 }, "\(what): an older app on the phone would yield to it")
+            if !switched { #expect(p.mac.phone != nil, "\(what)") }
+            try p.phoneSync(now + 1)
+            if stopped == 100 {
+                #expect(p.phones == [[60, 70], [70, 100]], "\(what)")
+            } else if switched {
+                #expect(p.phones == [[60, 70], [70, 120]], "\(what)") // the Mac's newer start
+            } else {
+                #expect(p.phones == [[60, 70], [70, .infinity]], "\(what)")
+                try p.phone.act(.stop, at(330))
+            }
+            for n in [0.0, 60] { try p.sync(max(now, at(331)) + n) }
+            // Each minute once, and what was used here after P2 is kept. Asleep or not: it was ended by hand.
+            #expect(p.held == [[0, 60]] + (stopped == 100 ? [[100, 120]] : []) + (switched ? [[120, .infinity]] : []), "\(what)")
+            #expect(p.phones == [[60, 70], [70, stopped == 100 ? 100 : switched ? 120 : 330]], "\(what)")
+        }
+    }
+
+    /// The Mac's app is an older one and has cut a piece off that begins where P2 did: P2 goes on. Once the Mac has this version the piece gives way.
+    @Test func aPieceOfTheMacsIsNoNewStart() throws {
+        let p = try Pair(t0), m = UUID(), tail = SyncIDs.derived(m, "tail", Int(at(70).timeIntervalSince1970))
+        try p.phone.act(.switchTo(projectID: b), at(60)); try p.phone.act(.switchTo(projectID: a), at(70))
+        for (id, x, y) in [(m, 0.0, 60.0), (tail, 70, 120)] {
+            let r = try Ledger.openStretch(p.mac.ctx, projectID: a, startedAt: at(x))
+            r.id = id; r.endedAt = at(y); r.endKind = "stopped"; r.updatedAt = at(121)
+        }
+        try p.mac.ctx.save(); try p.mac.push()
+        try p.phoneSync(at(130))
+        #expect(p.phones == [[60, 70], [70, .infinity]])
+        try p.phone.act(.stop, at(110))
+        try p.sync(at(131)); try p.sync(at(132))
+        #expect(p.phones == [[60, 70], [70, 110]] && p.held == [[0, 60], [110, 120]])
+    }
 }

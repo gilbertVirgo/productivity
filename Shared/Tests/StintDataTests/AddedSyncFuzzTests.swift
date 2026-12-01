@@ -12,7 +12,7 @@ import Core
     nonisolated static let env = ProcessInfo.processInfo.environment
     nonisolated static let cases = env["STINT_FUZZ_CASES"].flatMap { Int($0) } ?? 60
     nonisolated static let seed = env["STINT_FUZZ_SEED"].flatMap { UInt64($0) } ?? 1
-    static let overlap = 60.01
+    static let overlap = 0.01
     static let cal = PeriodCalendar(timeZone: TimeZone(identifier: "Europe/London")!)
     static let uid = UUID(), projects = [UUID(), UUID(), UUID()] // the last is off-Mac
 
@@ -85,6 +85,8 @@ import Core
     final class Mac: Device {
         var tracker = Tracker(calendar: AddedSyncFuzzTests.cal), record: SessionRecord?, phone: SessionRecord?, toClose: [UUID: Date] = [:]
         var asleep = false
+        /// What was recorded, as it was before the merge changed it, and whether the merge ended it.
+        var truth: [(stint: StretchResult, merged: Bool)] = [], merging = false
         func tracked(_ id: UUID) -> TrackedProject {
             TrackedProject(id: id, allowlist: Allowlist(entries: [], ownBundleID: "x"), offMac: id == AddedSyncFuzzTests.projects[2])
         }
@@ -92,6 +94,7 @@ import Core
             for o in out {
                 switch o {
                 case let .ended(r):
+                    truth.append((r, merging))
                     guard let rec = record else { continue }
                     try Ledger.closeStretch(ctx, record: rec, result: r, day: AddedSyncFuzzTests.cal.dayInterval(containing: r.startedAt), allowanceSec: 3600, now: now)
                     record = nil
@@ -134,7 +137,7 @@ import Core
                let pieces = Stint(id: r.id, startedAt: e.startedAt, endedAt: nil, events: e.events)
                    .yielding(to: others, origin: Ledger.origin(of: r, in: Ledger.records(ctx, device: Ledger.mac, since: since), cal),
                              now: now, auto: true, tailMin: p == offMac ? nil : 300, othersWinTies: false) {
-                try apply(tracker.stop(at: now), now: now)
+                merging = true; try apply(tracker.stop(at: now), now: now); merging = false
                 try Ledger.cut(ctx, r, into: pieces, now: now)
                 if pieces.count > 1, pieces.last?.end == now { yielded = p }
             }
@@ -280,15 +283,6 @@ import Core
             macStep = 0; phoneStep = 0
             for _ in 0..<4 { for _ in 0..<2 { now += 1; try macSync() }; for _ in 0..<15 { now += 1; try phoneSync() }; phoneStep = 0 }
         }
-        /// The merge's own fault, not added time's: a Mac stint's tail begins where the phone switched, the phone's stint then yields to
-        /// it on the tie and goes to nothing, recorded time and all. What was under that stint is told apart here, and counted.
-        func underTieFault(_ d: DateInterval) throws -> Bool {
-            let tails = try mac.all().filter { $0.device == Ledger.mac && $0.id.uuid.6 >> 4 == 5 } // derived ids are version 5
-            return phone.own.contains { p in
-                p.endedAt.map { $0.timeIntervalSince(p.startedAt) <= Stint.tie } ?? false && d.start >= p.startedAt - Stint.tie && d.end < p.startedAt + 86400
-                    && tails.contains { abs($0.startedAt.timeIntervalSince(p.startedAt)) <= Stint.tie }
-            }
-        }
         /// Accepted time that neither added rows nor stints hold in the end, pieces under a minute left out.
         func lost() throws -> [DateInterval] {
             let held = try mac.all().filter { $0.device != Ledger.phone }.map { ($0.startedAt, $0.endedAt ?? now) }
@@ -307,13 +301,12 @@ import Core
     }
 
     @Test func noAddedSecondIsLostUnlessAStintHoldsIt() throws {
-        var bad = 0, added = 0, tie = 0
+        var bad = 0, added = 0
         for i in 0..<Self.cases {
             let w = try World(Self.seed &* 1_000_003 &+ UInt64(i))
             try w.go()
             added += w.accepted.count
-            let all = try w.lost(), lost = try all.filter { try !w.underTieFault($0) }
-            tie += all.count - lost.count
+            let lost = try w.lost()
             if !lost.isEmpty {
                 bad += 1
                 if bad <= 3 {
@@ -332,7 +325,7 @@ import Core
             #expect(stamps() == before, "case \(i): still changing")
             AddedTests.keep.removeLast(2)
         }
-        print("fuzz: \(Self.cases) cases, \(added) pieces added, \(bad) cases lost time, \(tie) pieces lost with a stint of the phone's to the merge's tie fault, seed \(Self.seed)")
+        print("fuzz: \(Self.cases) cases, \(added) pieces added, \(bad) cases lost time, seed \(Self.seed)")
         #expect(bad == 0, "\(bad) of \(Self.cases) cases lost time, \(added) pieces added, seed \(Self.seed)")
     }
 }
