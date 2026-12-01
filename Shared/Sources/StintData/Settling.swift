@@ -40,12 +40,16 @@ public extension Ledger {
     static func settleClosed(_ ctx: ModelContext, device: String, others: [Stint], now: Date, calendar cal: PeriodCalendar,
                              observed: (SessionRecord) -> Bool) throws -> Bool {
         let own = records(ctx, device: device, since: now.addingTimeInterval(-settleWindow))
-        var changed = false
-        for r in own {
+        // Before any is cut: what midnight split off a row can't be followed back to it once its end is gone.
+        var origins = own.map { origin(of: $0, in: own, cal) }, changed = false
+        for (i, r) in own.enumerated() {
             guard let end = r.endedAt else { continue }
             let auto = end == cal.dayInterval(containing: end).start // midnight ended it, nobody did
-            guard let pieces = r.stint(asOf: now, cal).yielding(to: others, origin: origin(of: r, in: own, cal), now: now, auto: auto,
+            guard let pieces = r.stint(asOf: now, cal).yielding(to: others, origin: origins[i], now: now, auto: auto,
                                                                  tailMin: observed(r) ? 300 : nil, othersWinTies: device == phone) else { continue }
+            if pieces.count > 1, let last = pieces.last, last.end == end { // in use again by midnight: the next day goes on from there
+                for j in own.indices where j > i && origins[j] == origins[i] && own[j].projectID == r.projectID { origins[j] = last.start }
+            }
             try cut(ctx, r, into: pieces, now: now)
             changed = true
         }
