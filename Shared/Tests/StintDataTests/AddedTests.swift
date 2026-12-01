@@ -142,30 +142,65 @@ import Core
         for (m, n) in zip(p.sorted { $0.id.uuidString < $1.id.uuidString }, q.sorted { $0.id.uuidString < $1.id.uuidString }) {
             #expect(abs(m.startedAt.timeIntervalSince(n.startedAt)) <= 0.001 && abs(m.endedAt!.timeIntervalSince(n.endedAt!)) <= 0.001)
             #expect(m.focusedSec == n.focusedSec && m.projectID == n.projectID && abs(m.createdAt.timeIntervalSince(n.createdAt)) <= 0.001)
+            #expect(m.device == n.device && m.endKind == n.endKind && abs(m.updatedAt.timeIntervalSince(n.updatedAt)) <= 0.001)
+        }
+    }
+
+    func wire(_ i: DateInterval) -> DateInterval { DateInterval(start: wire(i.start), end: wire(i.end)) }
+    func seconds(_ c: ModelContext) -> Double { Ledger.addedRows(c).reduce(0) { $0 + $1.endedAt!.timeIntervalSince($1.startedAt) } }
+
+    /// Twin derived rows for one piece (made on two devices from different parents) must not zero each other.
+    @Test func twinDerivedRowsLeaveOne() throws {
+        var seed: UInt64 = 7
+        func rnd() -> Double { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(seed >> 33) / Double(1 << 31) }
+        for i in 0..<120 {
+            let one = try ctx(), two = try ctx()
+            _ = try Ledger.addTime(one, projectID: a, in: iv(0, 60), taken: [], now: at(90))
+            try exchange(one, two)
+            let x = iv(20, 30), y = DateInterval(start: at(40), end: at(45) + (i % 4 == 0 ? 0.4995 + rnd() * 0.001 : rnd()))
+            _ = try Ledger.trimAdded(one, recorded: [x], now: at(91))
+            _ = try Ledger.trimAdded(one, recorded: [x, y], now: at(92))
+            _ = try Ledger.trimAdded(two, recorded: [x, wire(y)], now: at(92))
+            try exchange(one, two); try exchange(two, one)
+            _ = try Ledger.trimAdded(one, recorded: [x, y], now: at(93)); _ = try Ledger.trimAdded(two, recorded: [x, wire(y)], now: at(93))
+            try exchange(one, two); try exchange(two, one)
+            for c in [one, two] {
+                #expect(abs(c === one ? seconds(one) - seconds(two) : 0) < 0.01)
+                #expect(Ledger.addedRows(c).contains { abs($0.startedAt.timeIntervalSince(y.end)) < 0.002 && abs($0.endedAt!.timeIntervalSince(at(60))) < 0.002 }, "case \(i)")
+            }
+            #expect(try !Ledger.trimAdded(one, recorded: [x, y], now: at(94)) && !Ledger.trimAdded(two, recorded: [x, wire(y)], now: at(94)), "case \(i)")
         }
     }
 
     @Test func manyFractionalCutsSettle() throws {
         var seed: UInt64 = 42
         func rnd(_ n: Double) -> Double { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(seed >> 33) / Double(1 << 31) * n }
+        func edge(_ minute: Double) -> Date { // sometimes within 0.5 ms of a half second
+            at(minute) + (rnd(1) < 0.4 ? 0.5 + (rnd(1) - 0.5) * 0.001 : rnd(1))
+        }
         for i in 0..<200 {
             let one = try ctx(), two = try ctx()
-            let start = at(0) + rnd(1)
-            _ = try Ledger.addTime(one, projectID: a, in: DateInterval(start: start, end: at(60) + rnd(1)), taken: [], now: at(90) + rnd(1))
+            let row = DateInterval(start: edge(0), end: edge(60))
+            _ = try Ledger.addTime(one, projectID: a, in: row, taken: [], now: at(90) + rnd(1))
             try exchange(one, two)
-            let cut: DateInterval
-            switch i % 3 {
-            case 0: cut = DateInterval(start: at(-5), end: at(10) + rnd(600))
-            case 1: cut = DateInterval(start: at(40) + rnd(600), end: at(70))
-            default: let s = at(15) + rnd(600); cut = DateInterval(start: s, end: s + 120 + rnd(900))
+            var cuts: [DateInterval] = []
+            for _ in 0..<(1 + i % 4) {
+                let s = rnd(70) - 5, e = s + 2 + rnd(15)
+                cuts.append(DateInterval(start: edge(0) + s * 60, end: edge(0) + e * 60))
             }
-            for round in 0..<3 {
-                _ = try Ledger.trimAdded(one, recorded: [cut], now: at(100 + Double(round)))
-                _ = try Ledger.trimAdded(two, recorded: [cut], now: at(100 + Double(round)))
-                try exchange(one, two); try exchange(two, one)
-            }
-            #expect(try !Ledger.trimAdded(one, recorded: [cut], now: at(110)) && !Ledger.trimAdded(two, recorded: [cut], now: at(110)), "cut \(i)")
+            let expected = freeTime(in: row, occupied: cuts).reduce(0) { $0 + $1.duration }
+            // each device first trims with a partial view; the other one sees wire-rounded edges
+            let seen1 = cuts.filter { _ in rnd(1) < 0.6 }, seen2 = cuts.filter { _ in rnd(1) < 0.6 }.map(wire)
+            // the devices' clocks differ by whole ms, either ahead, and advance each round
+            let skew = (Double(Int(rnd(40)) + 1) / 1000) * (rnd(1) < 0.5 ? 1 : -1)
+            func now(_ round: Double, _ d: Double) -> Date { at(100 + round) + d }
+            _ = try Ledger.trimAdded(one, recorded: seen1, now: now(0, 0)); _ = try Ledger.trimAdded(two, recorded: seen2, now: now(0, skew))
+            try exchange(one, two); try exchange(two, one)
+            _ = try Ledger.trimAdded(one, recorded: cuts, now: now(1, 0)); _ = try Ledger.trimAdded(two, recorded: cuts.map(wire), now: now(1, skew))
+            try exchange(one, two); try exchange(two, one)
+            #expect(try !Ledger.trimAdded(one, recorded: cuts, now: now(2, 0)) && !Ledger.trimAdded(two, recorded: cuts.map(wire), now: now(2, skew)), "cut \(i)")
             same(one, two)
+            #expect(abs(seconds(one) - expected) < 0.01 * Double(cuts.count + 1) + 0.01 && abs(seconds(two) - expected) < 0.01 * Double(cuts.count + 1) + 0.01, "cut \(i)")
         }
     }
 

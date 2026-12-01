@@ -58,7 +58,7 @@ public extension Ledger {
         func ms(_ d: Date) -> Double { (d.timeIntervalSince1970 * 1000).rounded() }
         let rows = addedRows(ctx).filter { $0.startedAt >= since }.sorted {
             ms($0.createdAt) != ms($1.createdAt) ? ms($0.createdAt) < ms($1.createdAt)
-                : $0.startedAt != $1.startedAt ? $0.startedAt > $1.startedAt : $0.id.uuidString < $1.id.uuidString
+                : ms($0.startedAt) != ms($1.startedAt) ? ms($0.startedAt) > ms($1.startedAt) : $0.id.uuidString < $1.id.uuidString
         }
         for r in rows {
             let was = span(r)
