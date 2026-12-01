@@ -12,6 +12,7 @@ import Core
     nonisolated static let env = ProcessInfo.processInfo.environment
     nonisolated static let cases = env["STINT_FUZZ_CASES"].flatMap { Int($0) } ?? 60
     nonisolated static let seed = env["STINT_FUZZ_SEED"].flatMap { UInt64($0) } ?? 1
+    static let overlap = 60.01
     static let cal = PeriodCalendar(timeZone: TimeZone(identifier: "Europe/London")!)
     static let uid = UUID(), projects = [UUID(), UUID(), UUID()] // the last is off-Mac
 
@@ -295,6 +296,14 @@ import Core
             return accepted.flatMap { freeTime(in: $0, occupied: held.map { DateInterval(start: $0, end: max($0, $1)) }) }
                 .filter { $0.duration > 60.01 }
         }
+        /// Added time that a settled stint or other added time holds too, and for how long.
+        func twice() -> [DateInterval] {
+            func span(_ r: SessionRecord) -> DateInterval { DateInterval(start: r.startedAt, end: max(r.startedAt, r.endedAt ?? now)) }
+            let rows = Ledger.addedRows(mac.ctx)
+            let stints = (Ledger.records(mac.ctx, device: Ledger.mac, since: .distantPast) + phone.own).map(span)
+            return rows.enumerated().flatMap { i, r in (stints + rows[(i + 1)...].map(span)).compactMap { span(r).intersection(with: $0) } }
+                .filter { $0.duration > AddedSyncFuzzTests.overlap }
+        }
     }
 
     @Test func noAddedSecondIsLostUnlessAStintHoldsIt() throws {
@@ -313,7 +322,9 @@ import Core
             }
             let m = Ledger.addedRows(w.mac.ctx).map { [$0.id.uuidString, "\(Int(($0.startedAt.timeIntervalSince(w.start) * 1000).rounded()))", "\(Int(($0.endedAt!.timeIntervalSince(w.start) * 1000).rounded()))"] }
             let p = Ledger.addedRows(w.phone.ctx).map { [$0.id.uuidString, "\(Int(($0.startedAt.timeIntervalSince(w.start) * 1000).rounded()))", "\(Int(($0.endedAt!.timeIntervalSince(w.start) * 1000).rounded()))"] }
-            #expect(Set(m.map { $0[0] }) == Set(p.map { $0[0] }), "case \(i): the devices differ")
+            #expect(Set(m) == Set(p), "case \(i): the devices differ")
+            let twice = w.twice()
+            #expect(twice.isEmpty, "case \(i): held twice \(twice.map { [$0.start.timeIntervalSince(w.start) / 60, $0.end.timeIntervalSince(w.start) / 60] })\n\(w.log.prefix(90).joined(separator: "\n"))")
             // It settles down: another full exchange changes no added row.
             let stamps = { Dictionary(uniqueKeysWithValues: Ledger.records(w.mac.ctx, device: Ledger.added, since: .distantPast).map { ($0.id, $0.updatedAt) }) }
             let before = stamps()

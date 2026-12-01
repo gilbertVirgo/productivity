@@ -374,6 +374,10 @@ struct SyncIntegrationTests {
         let em = SyncEngine(client: client, context: mac, defaults: defaults())
         let p = Project(name: "Northwind"); mac.insert(p); try mac.save()
         let made = try #require(try Ledger.addTime(mac, projectID: p.id, in: DateInterval(start: .now.addingTimeInterval(-7200), duration: 3600), taken: [], device: Ledger.mac, now: .now).first)
+        // And one from 10 days ago, which nothing but the reset brings. It was removed, so it isn't listed with the other.
+        let old10 = try #require(try Ledger.addTime(mac, projectID: p.id, in: DateInterval(start: .now.addingTimeInterval(-10 * 86400), duration: 3600), taken: [], device: Ledger.mac, now: .now).first)
+        try Ledger.removeAdded(mac, old10, device: Ledger.mac, now: .now)
+        func held() -> SessionRecord? { Ledger.records(phone, device: Ledger.added, since: .distantPast).first { $0.id == old10.id } }
         try await em.push(userID: uid)
         // As an older build left it: cursor past the row and outside the overlap, new flag unset.
         func old() -> UserDefaults {
@@ -387,10 +391,13 @@ struct SyncIntegrationTests {
         #expect(Ledger.addedRows(phone).map(\.id) == [made.id] && Ledger.addedRows(mac2).map(\.id) == [made.id])
         #expect(dp.bool(forKey: "mirrorsAdded") && dp.double(forKey: "sync.watermark.session") < Date.now.addingTimeInterval(600).timeIntervalSince1970)
         // Spent: a cursor that has moved on again is not reset by the next pull.
+        phone.delete(try #require(held()))
         for r in Ledger.addedRows(phone) { phone.delete(r) }; try phone.save()
         dp.set(Date.now.addingTimeInterval(3600).timeIntervalSince1970, forKey: "sync.watermark.session")
+        let cursor = dp.double(forKey: "sync.watermark.session")
         try await ep.pull()
-        #expect(Ledger.addedRows(phone).isEmpty)
+        #expect(dp.double(forKey: "sync.watermark.session") == cursor)
+        #expect(held() == nil)
         try await client.auth.signOut()
     }
 

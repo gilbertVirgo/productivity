@@ -127,12 +127,13 @@ public extension Ledger {
 
     /// Stamps `updatedAt` on a whole ms (what the wire keeps), after the row's last stamp and not before `now`. Even ms for the
     /// Mac and odd for the phone, so two devices editing at the same instant never tie and last-write-wins always has a winner.
-    /// A trim gives no `now`: just after the row's own stamp, it loses to whatever a person does to the row, before or after.
-    private static func set(_ r: SessionRecord, _ s: DateInterval, device: String, now: Date = .distantPast) {
+    /// A trim gives no `now`: it goes 1 or 2 ms after the row's own stamp. A removal goes a whole second (`above`) after it, however
+    /// far behind this device's clock is, so it beats the trims of a device that hasn't heard of it, up to a few hundred in a row.
+    private static func set(_ r: SessionRecord, _ s: DateInterval, device: String, now: Date = .distantPast, above: Int64 = 1) {
         r.startedAt = s.start; r.endedAt = s.end
         r.setTotals(sessionTotals(start: s.start, end: s.end, events: []))
         func ms(_ d: Date) -> Int64 { Int64((d.timeIntervalSince1970 * 1000).rounded()) }
-        var m = max(ms(now), ms(r.updatedAt) + 1)
+        var m = max(ms(now), ms(r.updatedAt) + above)
         if m & 1 != (device == mac ? 0 : 1) { m += 1 }
         r.updatedAt = Date(timeIntervalSince1970: Double(m) / 1000)
         r.syncedAt = nil
@@ -142,7 +143,7 @@ public extension Ledger {
     static func removeAdded(_ ctx: ModelContext, _ r: SessionRecord, device: String, now: Date) throws {
         let id = r.id
         guard let r = try ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })).first else { return }
-        set(r, DateInterval(start: r.startedAt, duration: 0), device: device, now: now)
+        set(r, DateInterval(start: r.startedAt, duration: 0), device: device, now: now, above: 1000)
         try ctx.save()
     }
 

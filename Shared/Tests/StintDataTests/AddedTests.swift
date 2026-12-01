@@ -361,6 +361,30 @@ import Core
         same(one, two)
     }
 
+    /// A removal beats trims made without having heard of it, whatever the two clocks say: made before them or after,
+    /// on either device, with the remover's clock a minute behind or ahead. A second above the row, not the one or two ms of a trim.
+    @Test(arguments: [Ledger.mac, Ledger.phone], [-60.0, 60]) func aRemovalBeatsTrimsWhateverTheClocksSay(remover: String, skew: Double) throws {
+        let trimmer = remover == Ledger.mac ? Ledger.phone : Ledger.mac
+        func ms(_ d: Date) -> Int64 { Int64((d.timeIntervalSince1970 * 1000).rounded()) }
+        for removalFirst in [true, false] {
+            let one = try ctx(), two = try ctx()
+            let r = try Ledger.addTime(one, projectID: a, in: iv(0, 60), taken: [], device: trimmer, now: at(90))[0]
+            try exchange(one, two)
+            let copy = try #require(Ledger.addedRows(two).first), was = ms(r.updatedAt)
+            func remove() throws {
+                let now = at(90) + 5 + skew + 0.0004
+                try Ledger.removeAdded(two, copy, device: remover, now: now)
+                #expect(ms(copy.updatedAt) >= max(was + 1000, ms(now)) && abs(ms(copy.updatedAt)) % 2 == (remover == Ledger.mac ? 0 : 1), "removal first \(removalFirst)")
+            }
+            if removalFirst { try remove() }
+            for x in [50.0, 40, 30] { #expect(try Ledger.trimAdded(one, recorded: [iv(x, 90)], device: trimmer, now: at(91))) } // not having heard
+            if !removalFirst { try remove() }
+            if removalFirst { try exchange(one, two); try exchange(two, one) } else { try exchange(two, one); try exchange(one, two) }
+            #expect(spans(one).isEmpty && spans(two).isEmpty, "removal first \(removalFirst)")
+            same(one, two)
+        }
+    }
+
     /// An automatic trim, and what it splits off, is stamped just after the row's own stamp: by parity 1 or 2 ms, never `now`.
     @Test(arguments: [Ledger.mac, Ledger.phone]) func aTrimIsStampedJustAfterTheRow(device: String) throws {
         let c = try ctx()
