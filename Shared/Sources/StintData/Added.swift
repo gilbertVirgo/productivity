@@ -22,29 +22,34 @@ public extension Ledger {
     private static func span(_ r: SessionRecord) -> DateInterval { DateInterval(start: r.startedAt, end: max(r.startedAt, r.endedAt ?? r.startedAt)) }
 
     @discardableResult
-    static func addTime(_ ctx: ModelContext, projectID: UUID, in asked: DateInterval, taken: [DateInterval], now: Date) throws -> [SessionRecord] {
-        let rows = freeTime(in: asked, occupied: taken + addedRows(ctx).map(span)).map { insert(ctx, projectID, $0, createdAt: now, now: now) }
+    static func addTime(_ ctx: ModelContext, projectID: UUID, in asked: DateInterval, taken: [DateInterval], device: String, now: Date) throws -> [SessionRecord] {
+        let rows = freeTime(in: asked, occupied: taken + addedRows(ctx).map(span)).map { insert(ctx, projectID, $0, createdAt: now, device: device, now: now) }
         try ctx.save()
         return rows
     }
 
-    private static func insert(_ ctx: ModelContext, _ projectID: UUID, _ s: DateInterval, createdAt: Date, now: Date) -> SessionRecord {
+    private static func insert(_ ctx: ModelContext, _ projectID: UUID, _ s: DateInterval, createdAt: Date, device: String, now: Date) -> SessionRecord {
         let r = SessionRecord(projectID: projectID, firstTaskID: nil, plannedMin: 0, startedAt: s.start, allowData: Data("[]".utf8))
         r.device = added; r.endKind = StretchEnd.stopped.rawValue; r.createdAt = createdAt
-        set(r, s, now: now)
+        set(r, s, device: device, now: now)
         ctx.insert(r)
         return r
     }
 
-    private static func set(_ r: SessionRecord, _ s: DateInterval, now: Date) {
+    /// Stamps `updatedAt` on a whole ms (what the wire keeps), after the row's last stamp and not before `now`. Even ms for the
+    /// Mac and odd for the phone, so two devices editing at the same instant never tie and last-write-wins always has a winner.
+    private static func set(_ r: SessionRecord, _ s: DateInterval, device: String, now: Date) {
         r.startedAt = s.start; r.endedAt = s.end
         r.setTotals(sessionTotals(start: s.start, end: s.end, events: []))
-        r.updatedAt = max(now, r.updatedAt.addingTimeInterval(0.001))
+        func ms(_ d: Date) -> Int64 { Int64((d.timeIntervalSince1970 * 1000).rounded()) }
+        var m = max(ms(now), ms(r.updatedAt) + 1)
+        if m & 1 != (device == mac ? 0 : 1) { m += 1 }
+        r.updatedAt = Date(timeIntervalSince1970: Double(m) / 1000)
         r.syncedAt = nil
     }
 
-    static func removeAdded(_ ctx: ModelContext, _ r: SessionRecord, now: Date) throws {
-        set(r, DateInterval(start: r.startedAt, duration: 0), now: now)
+    static func removeAdded(_ ctx: ModelContext, _ r: SessionRecord, device: String, now: Date) throws {
+        set(r, DateInterval(start: r.startedAt, duration: 0), device: device, now: now)
         try ctx.save()
     }
 
@@ -52,7 +57,7 @@ public extension Ledger {
     /// A row is left alone unless something overlaps it by more than `Stint.tie`: times lose fractions of a millisecond on the
     /// wire, and cutting at exact edges (not inside the tie) leaves both devices slack to agree. Saving errors are the caller's to roll back.
     @discardableResult
-    static func trimAdded(_ ctx: ModelContext, recorded: [DateInterval], now: Date) throws -> Bool {
+    static func trimAdded(_ ctx: ModelContext, recorded: [DateInterval], device: String, now: Date) throws -> Bool {
         let since = now.addingTimeInterval(-settleWindow)
         var kept: [DateInterval] = [], changed = false // only spans that rows really hold
         func ms(_ d: Date) -> Double { (d.timeIntervalSince1970 * 1000).rounded() }
@@ -66,12 +71,12 @@ public extension Ledger {
             guard !hits.isEmpty else { kept.append(was); continue }
             let free = freeTime(in: was, occupied: hits)
             changed = true
-            set(r, free.first ?? DateInterval(start: was.start, duration: 0), now: now)
+            set(r, free.first ?? DateInterval(start: was.start, duration: 0), device: device, now: now)
             if let first = free.first { kept.append(first) }
             for p in free.dropFirst() {
-                let id = SyncIDs.derived(r.id, "added", Int(p.start.timeIntervalSince1970.rounded()))
+                let id = SyncIDs.derived(r.id, "added", Int((p.start.timeIntervalSince1970 * 1000).rounded()))
                 guard try ctx.fetchCount(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })) == 0 else { continue }
-                insert(ctx, r.projectID, p, createdAt: r.createdAt, now: now).id = id
+                insert(ctx, r.projectID, p, createdAt: r.createdAt, device: device, now: now).id = id
                 kept.append(p)
             }
         }
