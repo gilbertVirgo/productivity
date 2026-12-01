@@ -27,7 +27,26 @@ import StintData
         #expect(check(0, 60, [iv(-5, 70)]).problem == "All of this time is already recorded.")
         let part = check(0, 75, [iv(30, 45)])
         #expect(part.sec == 3600 && part.problem == nil)
-        #expect(part.note == "Acme was recorded \(clockText(t0 + 1800)) to \(clockText(t0 + 2700)).")
+        #expect(part.note == "Acme was recorded \(clockText(t0 + 1800)) to \(clockText(t0 + 2700)). Adds 1h 00m.")
+        #expect(check(0, 75, [iv(30, 75)]).note?.hasSuffix(" Adds 30m.") == true && check(0, 90, [iv(80, 90)]).note?.hasSuffix(" Adds 1h 20m.") == true)
+        #expect(check(0, 60, [iv(59.5, 70)]).note?.hasSuffix(" Adds 59m.") == true && check(0, 75).note == nil)
+        #expect(check(0, 61, [iv(60.5, 70)]).note?.hasSuffix(" Adds 1h 00m.") == true) // an hour and half a minute is an hour, as on the button
+    }
+
+    /// No piece lasts a minute, but not all of the time is recorded.
+    @Test func gapsUnderAMinuteAreNotCalledRecorded() {
+        let short = "No free time here lasts a minute."
+        #expect(check(0, 60, [iv(-5, 59.5)]).problem == short && check(0, 60, [iv(0.5, 60)]).problem == short)
+        #expect(check(0, 60, [iv(-5, 30), iv(30.9, 59.1)]).problem == short) // 1m 48s free, in two pieces
+        #expect(check(0, 60, [iv(-5, 50), iv(10, 20), iv(50.5, 70)]).problem == short) // one inside another
+        #expect(check(0, 0.5).problem == short) // nothing recorded in it at all
+        // Not free at all: whole, in pieces that touch or overlap, or apart by no more than the wire moves an edge.
+        for t in [[iv(0, 60)], [iv(0, 60), iv(90, 100)], [iv(-50, -40), iv(0, 60)], [iv(30, 60), iv(0, 30)], [iv(-5, 40), iv(20, 70)], [iv(-5, 50), iv(10, 20), iv(50, 70)],
+                  [DateInterval(start: t0 - 60, end: t0 + 1799.999), DateInterval(start: t0 + 1800, end: t0 + 3600.5)],
+                  [DateInterval(start: t0 + 0.001, end: t0 + 3599.999)]] {
+            #expect(check(0, 60, t).problem == "All of this time is already recorded.")
+        }
+        #expect(check(0, 60, [DateInterval(start: t0 - 60, end: t0 + 1799.997), DateInterval(start: t0 + 1800, end: t0 + 3600)]).problem == short)
     }
 
     /// A stint that ends or begins where the range does doesn't touch it, even when the wire has moved its edge a little.
@@ -35,7 +54,7 @@ import StintData
         #expect(check(0, 60, [iv(-30, 0), iv(60, 90)]).note == nil)
         #expect(check(0, 60, [DateInterval(start: t0 - 1800, end: t0 + 0.001)]).note == nil)
         #expect(check(0, 60, [DateInterval(start: t0 - 1800, end: t0 + 1)]).note != nil)
-        #expect(check(0, 60, [iv(40, 50), iv(10, 20)]).note == "Acme was recorded \(clockText(t0 + 600)) to \(clockText(t0 + 1200)). Acme was recorded \(clockText(t0 + 2400)) to \(clockText(t0 + 3000)).")
+        #expect(check(0, 60, [iv(40, 50), iv(10, 20)]).note == "Acme was recorded \(clockText(t0 + 600)) to \(clockText(t0 + 1200)). Acme was recorded \(clockText(t0 + 2400)) to \(clockText(t0 + 3000)). Adds 40m.")
     }
 
     @Test func neverInTheFuture() {
@@ -145,6 +164,20 @@ import StintData
         #expect(AddPress.make(shown: check(0, 75, [iv(0, 15)]).free, fresh: check(0, 75, [iv(30, 45)]).free) { true } == .changed)
     }
 
+    /// An edge the wire has moved by under a millisecond doesn't stop a save, unless it changes the amount on screen.
+    @Test func anEdgeMovedByTheWireStillSaves() {
+        func p(_ a: Double, _ b: Double) -> DateInterval { DateInterval(start: t0 + a, end: t0 + b) }
+        func press(_ shown: [DateInterval], _ fresh: [DateInterval]) -> AddPress { .make(shown: shown, fresh: fresh) { true } }
+        #expect(press([p(0, 1830)], [p(0.0008, 1830)]) == .saved && press([p(0.0008, 1830)], [p(0, 1830)]) == .saved)
+        #expect(press([p(0, 1830)], [p(0, 1829.9992)]) == .saved) // a second fewer counted, 30m all the same
+        #expect(press([p(0, 1800)], [p(0, 1799.9992)]) == .changed) // 30m on screen, 29m now
+        #expect(press([p(0, 1799.9992)], [p(0, 1800)]) == .changed)
+        #expect(press([p(0, 1830)], [p(0.003, 1830)]) == .changed && press([p(0, 1830)], [p(0, 1829.997)]) == .changed)
+        #expect(press([p(0.003, 1830)], [p(0, 1830)]) == .changed && press([p(0, 1830)], [p(0, 1830.003)]) == .changed)
+        #expect(press([p(0, 600), p(900, 1500)], [p(0, 600), p(900.0008, 1500)]) == .saved)
+        #expect(press([p(0, 600), p(900, 1500)], [p(0, 600)]) == .changed && press([p(0, 600)], [p(0, 600), p(900, 901)]) == .changed)
+    }
+
     /// The start can move while the sheet is open: the stint is cut at midnight, or time added elsewhere leads into it.
     @Test func theChosenStartFollows() {
         let cut = earlier(-30, [iv(-90, -60)], start: 15 * 60) // midnight
@@ -212,6 +245,24 @@ import StintData
         private var pressable: [NSObject] { elements.filter { (ask($0, "accessibilityRole") as? String) == "AXButton" } }
         var says: [String] { elements.flatMap(words) }
         var buttons: [String] { pressable.flatMap(words) }
+        private var views: [NSView] {
+            func walk(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(walk) }
+            return walk(window.contentView!)
+        }
+        var times: [NSDatePicker] { views.compactMap { $0 as? NSDatePicker } }
+        private var menus: [NSPopUpButton] { views.compactMap { $0 as? NSPopUpButton } }
+        func menu(_ i: Int) -> [String] { menus[i].itemTitles }
+        /// Picks a time as a person does, or one the picker's own limits wouldn't let through.
+        func pick(_ i: Int, _ d: Date) {
+            guard times.indices.contains(i) else { Issue.record("no time picker \(i)"); return }
+            let t = times[i]
+            t.minDate = nil; t.maxDate = nil; t.dateValue = d
+            t.sendAction(t.action, to: t.target); settle()
+        }
+        func choose(_ i: Int, _ title: String) {
+            guard menus.indices.contains(i), let item = menus[i].item(withTitle: title), let a = item.action else { Issue.record("no \(title)"); return }
+            menus[i].select(item); NSApp.sendAction(a, to: item.target, from: item); settle()
+        }
         func press(_ s: String) -> Bool {
             let sel = NSSelectorFromString("accessibilityPerformPress")
             guard let e = pressable.first(where: { words($0).contains(s) }), let m = e.method(for: sel), e.responds(to: sel) else { return false }
@@ -220,7 +271,7 @@ import StintData
             return true
         }
     }
-    final class Box { var taken: [Taken] = [], works = true, saved: [DateInterval] = [], removed: [UUID] = [], closed = 0, now = Date.now }
+    final class Box { var taken: [Taken] = [], works = true, saved: [DateInterval] = [], removed: [UUID] = [], closed = 0, now = Date.now, said: [String] = [] }
     let sorry = "Couldn’t save. Try again."
 
     /// 12:00 today, so nothing here depends on when it runs.
@@ -229,7 +280,7 @@ import StintData
 
     func addForm(_ b: Box, added: @escaping () -> [SessionRecord] = { [] }, projects: [Project] = [], tracked: UUID? = nil) -> AddTimeForm {
         AddTimeForm(projects: projects.isEmpty ? [Project(name: "Acme")] : projects, trackedID: tracked, taken: { b.taken }, added: added, name: { _ in "Acme" },
-                    add: { _, s in b.saved.append(s); return b.works }, remove: { b.removed.append($0.id); return b.works }, close: { b.closed += 1 }, now: { b.now })
+                    add: { _, s in b.saved.append(s); return b.works }, remove: { b.removed.append($0.id); return b.works }, close: { b.closed += 1 }, now: { b.now }, say: { b.said.append($0) })
     }
 
     @Test func addTimeIsPrefilledAndSavedOnce() {
@@ -274,7 +325,7 @@ import StintData
         b.taken += all([noons(-40, -25)]) // synced in, and nothing has drawn it yet
         #expect(s.press("Add 1h 15m"))
         #expect(b.saved.isEmpty && b.closed == 0 && s.buttons.contains("Add 1h 00m"))
-        #expect(s.says.contains("Acme was recorded \(clockText(noon - 2400)) to \(clockText(noon - 1500))."))
+        #expect(s.says.contains("Acme was recorded \(clockText(noon - 2400)) to \(clockText(noon - 1500)). Adds 1h 00m."))
         #expect(s.press("Add 1h 00m") && b.saved == [noons(-75, 0)] && b.closed == 1)
     }
 
@@ -295,12 +346,21 @@ import StintData
     }
 
     /// Open over midnight: the range stays on its own day, now Yesterday.
-    @Test func pastMidnightTheRangeStaysOnItsDay() {
+    @Test func pastMidnightTheRangeStaysOnItsDay() throws {
+        let b = Box(); b.now = noon; b.taken = all([noons(-120, -75)])
+        let s = Screen(addForm(b)), keep = try store()
+        b.now = noon + 13 * 3600
+        keep.mainContext.insert(Project(name: "Halden")); try keep.mainContext.save(); s.settle() // a save elsewhere draws it
+        #expect(s.says.contains("Yesterday") && !s.says.contains("Today"))
+        #expect(s.press("Add 1h 15m") && b.saved == [noons(-75, 0)] && b.closed == 1)
+    }
+
+    /// Pressed past midnight before anything has drawn it.
+    @Test func pastMidnightUndrawnItIsSavedOnItsDay() {
         let b = Box(); b.now = noon; b.taken = all([noons(-120, -75)])
         let s = Screen(addForm(b))
         b.now = noon + 13 * 3600
         #expect(s.press("Add 1h 15m") && b.saved == [noons(-75, 0)] && b.closed == 1)
-        #expect(s.says.contains("Yesterday") && !s.says.contains("Today"))
     }
 
     /// The same when it is drawn again before anyone presses Add.
@@ -346,7 +406,7 @@ import StintData
 
     @Test func addedRowsAreToldApartAndRemoved() throws {
         let keep = try store(), c = keep.mainContext, b = Box()
-        b.now = noon
+        b.now = noon; b.taken = all([noons(-100, -90), noons(-60, -45)])
         for (x, y) in [(-100.0, -90.0), (-60, -45), (-60 - 1440, -45 - 1440)] { // the last one is yesterday's
             try Ledger.addTime(c, projectID: acme, in: noons(x, y), taken: [], device: Ledger.mac, now: noon)
         }
@@ -355,6 +415,23 @@ import StintData
         #expect(s.says.contains("Added") && s.buttons.filter { $0.hasPrefix("Remove") } == [line(-100, -90), line(-60, -45)])
         b.works = false
         #expect(s.press(line(-60, -45)) && s.says.contains(sorry) && b.removed.count == 1)
+        // With the row it is about, wherever that is: read after it, and before the next.
+        func order() -> [String] { s.says.filter { [sorry, line(-100, -90), line(-60, -45)].contains($0) } }
+        #expect(order() == [line(-100, -90), line(-60, -45), sorry])
+        #expect(s.press(line(-100, -90)) && order() == [line(-100, -90), sorry, line(-60, -45)])
+        #expect(s.press(line(-60, -45)) && order() == [line(-100, -90), line(-60, -45), sorry] && b.removed.count == 3)
+        // One apology at a time: Add's is said over the list, and goes when a row is pressed.
+        let add = try #require(s.buttons.first { $0.hasPrefix("Add ") })
+        #expect(s.press(add) && order() == [sorry, line(-100, -90), line(-60, -45)])
+        #expect(s.press(line(-60, -45)) && order() == [line(-100, -90), line(-60, -45), sorry] && b.removed.count == 4)
+        // Nor does either stay for another day, or wait on the first one.
+        s.choose(1, "Yesterday"); s.choose(1, "Today")
+        #expect(order() == [line(-100, -90), line(-60, -45)])
+        #expect(s.press(add) && s.says.contains(sorry))
+        s.choose(1, "Yesterday")
+        #expect(!s.says.contains(sorry))
+        s.choose(1, "Today")
+        b.removed.removeLast(3)
         b.works = true
         #expect(s.press(line(-60, -45)) && !s.says.contains(sorry) && b.removed.count == 2)
         #expect(b.removed.first == Ledger.addedRows(c).first { $0.startedAt == noon - 3600 }?.id && b.closed == 0)
@@ -380,11 +457,257 @@ import StintData
         #expect(b.removed.isEmpty && removes().isEmpty && !s.says.contains("Added") && ids.count == 2)
     }
 
+    // MARK: read out
+
+    /// Whatever pressing Add came to, unless the form closes, VoiceOver hears it in the words on screen.
+    @Test func whatHappenedIsReadOut() {
+        let b = Box(); b.now = noon; b.taken = all([noons(-120, -75)]); b.works = false
+        let s = Screen(addForm(b))
+        #expect(b.said.isEmpty && s.press("Add 1h 15m") && b.said == [sorry])
+        b.taken += all([noons(-40, -25)])
+        #expect(s.press("Add 1h 15m") && b.said.count == 2 && s.says.contains(b.said[1]) && b.said[1].hasSuffix(" Adds 1h 00m."))
+        b.taken += all([noons(-80, 0)])
+        #expect(s.press("Add 1h 00m") && b.said.count == 3 && b.said[2] == "All of this time is already recorded." && s.says.contains(b.said[2]))
+        let c = Box(); c.now = noon; c.taken = all([noons(-120, -75), noons(-75, -74.5)]) // nothing in the way any more: no note
+        let t = Screen(addForm(c))
+        #expect(t.press("Add 1h 14m") && c.said.isEmpty && c.closed == 1)
+    }
+
+    @Test func aFreedRangeIsReadOutWithoutANote() {
+        let b = Box(); b.now = noon; b.taken = all([noons(-120, -75)]); b.works = false
+        let s = Screen(addForm(b))
+        b.taken += all([noons(-40, -25)])
+        #expect(s.press("Add 1h 15m"))
+        b.taken.removeLast(); b.said = []
+        #expect(s.press("Add 1h 00m") && b.said == ["Adds 1h 15m"] && b.saved.isEmpty)
+    }
+
+    @Test func aDayJumpIsReadOutOnce() throws {
+        for pressed in [true, false] {
+            let b = Box(); b.now = noon; b.taken = all([noons(-120, -75)])
+            let s = Screen(addForm(b)), keep = try store()
+            b.now = noon + 7 * 86400
+            if pressed { #expect(s.press("Add 1h 15m")) } else {
+                keep.mainContext.insert(Project(name: "Halden")); try keep.mainContext.save(); s.settle()
+            }
+            #expect(b.said == ["Today"])
+        }
+        // Midnight alone moves nothing, so it says nothing.
+        let b = Box(); b.now = noon; b.taken = all([noons(-120, -75)])
+        let s = Screen(addForm(b)), keep = try store()
+        b.now = noon + 86400
+        keep.mainContext.insert(Project(name: "Halden")); try keep.mainContext.save(); s.settle()
+        #expect(s.says.contains("Yesterday") && b.said.isEmpty)
+    }
+
+    @Test func anArchivedProjectIsReadOut() {
+        let a = Project(name: "Acme"), h = Project(name: "Halden"), b = Box()
+        b.now = noon; b.taken = all([noons(-120, -75)])
+        let s = Screen(twoProjects(b, a, h, Into()))
+        h.archivedAt = .now
+        #expect(s.press("Add 1h 15m") && b.said == ["Choose a project"])
+    }
+
+    @Test func aFailedRemoveIsReadOut() throws {
+        let keep = try store(), c = keep.mainContext, b = Box()
+        b.now = noon
+        try Ledger.addTime(c, projectID: acme, in: noons(-60, -45), taken: [], device: Ledger.mac, now: noon)
+        let s = Screen(addForm(b, added: { Ledger.addedRows(c) })), line = try #require(s.buttons.first { $0.hasPrefix("Remove") })
+        #expect(s.press(line) && b.said.isEmpty)
+        b.works = false
+        #expect(s.press(line) && b.said == [sorry])
+    }
+
+    @Test func startedEarlierReadsOutWhatIsOnScreen() {
+        let b = Box(); b.taken = all([noons(-90, -60)]); b.works = false
+        let s = Screen(earlierForm(b, at: noon - 1800))
+        #expect(b.said.isEmpty && s.press("Add 30m") && b.said == [sorry])
+        b.taken += all([noons(-20, -10)])
+        #expect(s.press("Add 30m") && b.said.last == "Adds 10m" && s.says.contains("10m"))
+        b.taken += all([noons(-15, 0)])
+        #expect(s.press("Add 10m") && b.said.count == 3 && b.said[2] == "Nothing to add: Acme ended at \(clockText(noon))." && s.says.contains(b.said[2]))
+        let c = Box(); c.taken = all([noons(-90, -60)])
+        #expect(Screen(earlierForm(c, at: noon - 1800)).press("Add 30m") && c.said.isEmpty)
+    }
+
+    // MARK: the pickers
+
+    /// macOS 26 gives a field with a stepper less width than its text needs, and cuts off the last figure.
+    @Test(arguments: ["en_GB", "en_US"]) func macTimesFit(_ locale: String) {
+        let b = Box(); b.now = noon; b.taken = all([noons(-120, -75)])
+        let l = Locale(identifier: locale)
+        let times = Screen(addForm(b).environment(\.locale, l)).times + Screen(earlierForm(b, at: noon - 1800).environment(\.locale, l)).times
+        #expect(times.count == 3)
+        for t in times {
+            let f = DateFormatter(); f.locale = l; f.setLocalizedDateFormatFromTemplate("jmm")
+            let text = (f.string(from: t.dateValue) as NSString).size(withAttributes: [.font: t.font!]).width
+            #expect(t.datePickerStyle == .textField && t.frame.width >= text + 5)
+        }
+    }
+
+    /// From, To and Started: whole minutes, on the form's own day, and the apology goes.
+    @Test func pickedTimesAreSaved() {
+        let b = Box(); b.now = noon; b.taken = all([noons(-120, -75)]); b.works = false
+        let s = Screen(addForm(b))
+        #expect(s.press("Add 1h 15m") && s.says.contains(sorry))
+        s.pick(0, noon - 3600 + 42)
+        #expect(!s.says.contains(sorry) && s.press("Add 1h 00m") && s.says.contains(sorry) && b.saved.last == noons(-60, 0))
+        s.pick(1, noon - 600 + 42)
+        #expect(!s.says.contains(sorry) && s.press("Add 50m") && b.saved.last == noons(-60, -10))
+        s.pick(0, noon - 86400)
+        #expect(s.press("Add 11h 05m") && b.saved.last?.start == noon - 43200) // the day's start, less what is recorded
+        b.now = noon + 14 * 3600 // past midnight: the day after isn't still to come
+        s.pick(1, noon + 13 * 3600)
+        #expect(s.press("Add 23h 14m") && b.saved.last?.end == noon + 43199)
+
+        let e = Box(); e.taken = all([noons(-90, -60)]); e.works = false
+        let t = Screen(earlierForm(e, at: noon - 1800))
+        #expect(t.press("Add 30m") && t.says.contains(sorry))
+        t.pick(0, noon - 1200 + 42)
+        #expect(!t.says.contains(sorry) && t.press("Add 20m") && e.saved.last == noons(-20, 0))
+        t.pick(0, noon - 7200)
+        #expect(t.press("Add 1h 00m") && e.saved.last == noons(-60, 0)) // no further than the earliest
+    }
+
+    @Test func toStartsFromFromAndFromFromTo() {
+        let b = Box(); b.now = noon
+        let s = Screen(addForm(b))
+        #expect(s.press("Choose From")); s.pick(0, noon - 5400)
+        #expect(s.press("Choose To") && s.times.map(\.dateValue) == [noon - 5400, noon - 5400])
+        let t = Screen(addForm(b))
+        #expect(t.press("Choose To") && t.times.map(\.dateValue) == [noon - 10800]); t.pick(0, noon - 5400)
+        #expect(t.press("Choose From") && t.times.map(\.dateValue) == [noon - 5400, noon - 5400])
+    }
+
+    @Test func theDaysByNameAndTheDayPicked() {
+        let b = Box(); b.now = noon; b.taken = all([noons(-120, -75), noons(-1440 - 120, -1440 - 75), noons(-1440 - 60, -1440 - 30)])
+        let s = Screen(addForm(b)), f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("EEEdMMM")
+        #expect(s.menu(1) == ["Today", "Yesterday"] + (2...6).map { f.string(from: Calendar.current.date(byAdding: .day, value: -$0, to: noon)!) })
+        s.choose(1, "Yesterday")
+        #expect(s.press("Add 15m") && b.saved == [noons(-1440 - 75, -1440 - 60)])
+    }
+
+    /// A form with two projects, and where what is added goes.
+    final class Into { var ids: [UUID] = [] }
+    func twoProjects(_ b: Box, _ a: Project, _ h: Project, _ into: Into) -> AddTimeForm {
+        AddTimeForm(projects: [a, h], trackedID: h.id, taken: { b.taken }, added: { [] }, name: { _ in "Acme" },
+                    add: { p, _ in into.ids.append(p); return b.works }, remove: { _ in true }, close: { b.closed += 1 }, now: { b.now }, say: { b.said.append($0) })
+    }
+
+    @Test func theProjectPickedIsTheOneSavedTo() {
+        let a = Project(name: "Acme"), h = Project(name: "Halden"), b = Box(), into = Into()
+        b.now = noon; b.taken = all([noons(-120, -75)])
+        let s = Screen(twoProjects(b, a, h, into))
+        #expect(s.menu(0) == ["Acme", "Halden"])
+        s.choose(0, "Acme")
+        #expect(s.press("Add 1h 15m") && into.ids == [a.id])
+    }
+
+    /// The chosen project is archived by a sync: nothing is saved to another one until it is picked.
+    @Test func anArchivedProjectIsNotReplacedSilently() {
+        let a = Project(name: "Acme"), h = Project(name: "Halden"), b = Box(), into = Into()
+        b.now = noon; b.taken = all([noons(-120, -75)])
+        let s = Screen(twoProjects(b, a, h, into))
+        h.archivedAt = .now; s.settle()
+        #expect(s.says.contains("Choose a project") && !s.buttons.contains { $0.hasPrefix("Add ") } && s.menu(0) == ["Choose", "Acme"])
+        h.archivedAt = nil; s.settle()
+        #expect(s.says.contains("Choose a project")) // it isn't chosen again by itself
+        s.choose(0, "Acme")
+        #expect(!s.says.contains("Choose a project") && s.press("Add 1h 15m") && into.ids == [a.id])
+        #expect(!s.menu(0).contains("Choose"))
+    }
+
+    /// The same, and it has left the list altogether.
+    @Test func aProjectThatLeftTheListIsNotReplacedSilently() {
+        let a = Project(name: "Acme"), h = Project(name: "Halden"), b = Box(), into = Into()
+        b.now = noon; b.taken = all([noons(-120, -75)])
+        @MainActor final class M: ObservableObject { @Published var all: [Project]; init(_ p: [Project]) { all = p } }
+        struct Host: View { @ObservedObject var m: M; let form: ([Project]) -> AddTimeForm; var body: some View { form(m.all) } }
+        let m = M([a, h])
+        let s = Screen(Host(m: m) { p in
+            AddTimeForm(projects: p, trackedID: h.id, taken: { b.taken }, added: { [] }, name: { _ in "Acme" },
+                        add: { p, _ in into.ids.append(p); return true }, remove: { _ in true }, close: {}, now: { b.now })
+        })
+        b.taken += all([noons(-40, -25)]); m.all = [a]; s.settle()
+        #expect(s.says.contains("Choose a project") && !s.buttons.contains { $0.hasPrefix("Add ") } && into.ids.isEmpty)
+        #expect(!s.says.contains { $0.contains("was recorded") }) // nothing is being added yet
+        s.choose(0, "Acme")
+        #expect(s.says.contains { $0.contains("was recorded") })
+    }
+
+    /// Archived, and pressed before anything has drawn it.
+    @Test func anArchivedProjectIsNotSavedTo() {
+        let a = Project(name: "Acme"), h = Project(name: "Halden"), b = Box(), into = Into()
+        b.now = noon; b.taken = all([noons(-120, -75)])
+        let s = Screen(twoProjects(b, a, h, into))
+        h.archivedAt = .now
+        #expect(s.press("Add 1h 15m") && into.ids.isEmpty && b.closed == 0 && s.says.contains("Choose a project"))
+    }
+
+    /// An archived project is never the one it starts on.
+    @Test func doesNotStartOnAnArchivedProject() {
+        let a = Project(name: "Acme"), h = Project(name: "Halden"), b = Box(), into = Into()
+        b.now = noon; b.taken = all([noons(-120, -75)]); h.archivedAt = noon
+        let s = Screen(twoProjects(b, a, h, into))
+        #expect(s.press("Add 1h 15m") && into.ids == [a.id])
+    }
+
+    // MARK: after it is saved
+
+    /// Saved, and sliding away: what it shows stays, whatever is drawn or saved meanwhile, and Add does nothing more.
+    @Test func afterASaveNothingMoves() throws {
+        let keep = try store(), c = keep.mainContext, b = Box(), acme = Project(name: "Acme")
+        b.now = noon; b.taken = all([noons(-120, -75)])
+        let s = Screen(AddTimeForm(projects: [acme], trackedID: nil, taken: { b.taken }, added: { Ledger.addedRows(c) }, name: { _ in "Acme" },
+                                   add: { p, i in
+                                       b.saved.append(i); b.taken += [Taken(projectID: p, span: i)]
+                                       _ = try? Ledger.addTime(c, projectID: p, in: i, taken: [], device: Ledger.mac, now: noon)
+                                       return true
+                                   }, remove: { b.removed.append($0.id); return true }, close: { b.closed += 1 }, now: { b.now }))
+        let before = s.says
+        #expect(s.press("Add 1h 15m") && b.closed == 1 && s.says == before)
+        b.taken.removeLast() // free again, so only having saved stops a second press
+        #expect(s.press("Add 1h 15m") && b.saved.count == 1 && b.closed == 1)
+        b.now = noon + 7 * 86400 // and the day falls off the list
+        acme.archivedAt = noon
+        c.insert(Project(name: "Halden")); try c.save(); s.settle()
+        #expect(s.buttons == ["Add 1h 15m", "Cancel"] && s.says.contains("1h 15m") && !s.says.contains("Added"))
+        #expect(s.times.map(\.dateValue) == [noon - 4500, noon])
+        #expect(s.press("Add 1h 15m") && b.saved.count == 1 && b.closed == 1)
+    }
+
+    @Test func afterASaveRemoveDoesNothing() throws {
+        let keep = try store(), c = keep.mainContext, b = Box()
+        b.now = noon; b.taken = all([noons(-120, -75)])
+        try Ledger.addTime(c, projectID: acme, in: noons(-60, -45), taken: [], device: Ledger.mac, now: noon)
+        let s = Screen(addForm(b, added: { Ledger.addedRows(c) })), line = try #require(s.buttons.first { $0.hasPrefix("Remove") })
+        #expect(s.press("Add 1h 15m") && b.closed == 1 && s.press(line) && b.removed.isEmpty)
+    }
+
+    @Test func afterASaveNothingMovesInStartedEarlier() throws {
+        @MainActor final class M: ObservableObject { @Published var start: Date; init(_ d: Date) { start = d } }
+        struct Host: View { @ObservedObject var m: M; let form: (Date) -> StartedEarlierForm; var body: some View { form(m.start) } }
+        let b = Box(), m = M(noon); b.taken = all([noons(-90, -60)])
+        let s = Screen(Host(m: m) { d in
+            StartedEarlierForm(projectID: acme, start: d, taken: { b.taken }, name: { _ in "Acme" },
+                               add: { p, i in b.saved.append(i); b.taken += [Taken(projectID: p, span: i)]; m.start = i.start; return true },
+                               close: { b.closed += 1 }, at: noon - 1800)
+        })
+        let before = s.says
+        #expect(s.press("Add 30m") && b.closed == 1 && s.says == before)
+        m.start = noon - 7200; s.settle()
+        #expect(s.says == before && s.times.map(\.dateValue) == [noon - 1800])
+        #expect(s.press("Add 30m") && b.saved == [noons(-30, 0)] && b.closed == 1)
+        b.taken.removeLast() // free again, so only having saved stops a second press
+        #expect(s.press("Add 30m") && b.saved == [noons(-30, 0)] && b.closed == 1)
+    }
+
     // MARK: started earlier on screen
 
     func earlierForm(_ b: Box, at: Date?) -> StartedEarlierForm {
         StartedEarlierForm(projectID: acme, start: noon, taken: { b.taken }, name: { _ in "Acme" }, add: { _, s in b.saved.append(s); return b.works },
-                           close: { b.closed += 1 }, at: at)
+                           close: { b.closed += 1 }, at: at, say: { b.said.append($0) })
     }
 
     @Test func startedEarlierSaysWhatItAdds() {
@@ -398,6 +721,9 @@ import StintData
         b.taken = all([noons(-90, -0.5)])
         let nothing = Screen(earlierForm(b, at: nil))
         #expect(nothing.says.contains("Nothing to add: Acme ended at \(clockText(noon - 30)).") && nothing.buttons == ["Cancel"])
+        let first = Calendar.current.startOfDay(for: noon)
+        let dawn = Screen(StartedEarlierForm(projectID: acme, start: first + 30, taken: { [] }, name: { _ in "Acme" }, add: { _, _ in true }, close: {}))
+        #expect(dawn.says.contains("Nothing to add: the day began at \(clockText(first)).") && dawn.buttons == ["Cancel"])
     }
 
     @Test func startedEarlierShowsTheNewAmountFirst() {
@@ -429,7 +755,7 @@ import StintData
         let s = Screen(addForm(b, added: { gone ? [] : Ledger.addedRows(c) }))
         let line = try #require(s.buttons.first { $0.hasPrefix("Remove") })
         gone = true
-        #expect(s.press(line) && b.removed.isEmpty && !s.says.contains(sorry) && !s.buttons.contains(line))
+        #expect(s.press(line) && b.removed.isEmpty && b.said.isEmpty && !s.says.contains(sorry) && !s.buttons.contains(line))
     }
 
     /// The stint's own start moved a little by the wire, so the chosen start stays: pressing must still draw what there is now.
@@ -439,6 +765,17 @@ import StintData
         b.taken += all([DateInterval(start: noon - 0.0015, end: noon + 1800)])
         #expect(s.press("Add 30m") && b.saved.isEmpty && s.buttons.contains("Add 29m"))
         #expect(s.press("Add 29m") && b.saved == [noons(-30, 0)] && b.closed == 1)
+    }
+
+    /// Time that comes free again gives back the start that was chosen.
+    @Test func startedEarlierKeepsWhatWasChosen() throws {
+        let b = Box(); b.taken = all([noons(-90, -60)])
+        let s = Screen(earlierForm(b, at: noon - 1800)), keep = try store()
+        b.taken += all([noons(-20, -10)])
+        #expect(s.press("Add 30m") && b.saved.isEmpty && s.buttons.contains("Add 10m"))
+        b.taken.removeLast()
+        keep.mainContext.insert(Project(name: "Halden")); try keep.mainContext.save(); s.settle()
+        #expect(s.buttons.contains("Add 30m") && s.press("Add 30m") && b.saved == [noons(-30, 0)])
     }
 
     @Test func startedEarlierLosesEverything() {

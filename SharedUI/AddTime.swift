@@ -4,6 +4,10 @@ import Core
 import StintData
 
 private let cantSave = "Couldn’t save. Try again."
+private let pickProject = "Choose a project"
+
+/// Read out by VoiceOver.
+private func speak(_ s: String) { AccessibilityNotification.Announcement(s).post() }
 
 extension View {
     /// Draws again when anything is saved. A row changed in another context (`Ledger.whole`) doesn't announce itself.
@@ -11,15 +15,26 @@ extension View {
         onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { _ in n.wrappedValue += 1 }
     }
 
-    /// iOS time pickers have no baseline, and its menus sit 12 pt in: both back on the row's line and column.
+    /// iOS time pickers have no baseline, and its menus sit in from the edge: both back on the row's line and column.
+    /// On macOS 26 a field with a stepper cuts off the last figure, whatever its font: a field alone doesn't.
     @ViewBuilder fileprivate func onTheLine(menu: Bool = false) -> some View {
         #if os(iOS)
-        if menu { padding(.leading, -12) } else { alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 } }
+        if menu { modifier(MenuInset()) } else { alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 } }
         #else
-        self
+        if menu { self } else { datePickerStyle(.field) }
         #endif
     }
 }
+
+#if os(iOS)
+/// How far in a menu's text sits: 12 pt, and 1.9 more for each of the five largest text sizes (measured on iOS 27.2, within 1 pt).
+private struct MenuInset: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var type
+    func body(content: Content) -> some View {
+        content.padding(.leading, -12 - 1.9 * CGFloat(DynamicTypeSize.allCases.filter { $0 > .xxxLarge && $0 <= type }.count))
+    }
+}
+#endif
 
 extension [DateInterval] {
     /// What the rows saved for these pieces will count in the day's totals.
@@ -38,10 +53,22 @@ struct AddTimeCheck: Equatable {
         guard to > from else { return .init(problem: "To must be after From") }
         guard to <= now else { return .init(problem: "That time is still to come") }
         let free = freeTime(in: DateInterval(start: from, end: to), occupied: taken.map(\.span))
-        guard !free.isEmpty else { return .init(problem: "All of this time is already recorded.") }
+        guard !free.isEmpty else {
+            return .init(problem: hasGap(from, to, taken) ? "No free time here lasts a minute." : "All of this time is already recorded.")
+        }
         let hit = taken.filter { min($0.span.end, to).timeIntervalSince(max($0.span.start, from)) > Stint.tie }.sorted { $0.span.start < $1.span.start }
-        let note = hit.isEmpty ? nil : hit.map { "\(name($0.projectID)) was recorded \(clockText($0.span.start)) to \(clockText($0.span.end))." }.joined(separator: " ")
-        return .init(free: free, note: note)
+        let said = hit.map { "\(name($0.projectID)) was recorded \(clockText($0.span.start)) to \(clockText($0.span.end))." }
+        return .init(free: free, note: hit.isEmpty ? nil : (said + ["Adds \(spentText(free.sec))."]).joined(separator: " "))
+    }
+
+    /// Anything left at all, however short. Not what the wire alone can open up.
+    private static func hasGap(_ from: Date, _ to: Date, _ taken: [Taken]) -> Bool {
+        var cursor = from
+        for s in taken.map(\.span).sorted(by: { $0.start < $1.start }) {
+            if min(s.start, to).timeIntervalSince(cursor) > Stint.tie { return true }
+            cursor = max(cursor, s.end)
+        }
+        return to.timeIntervalSince(cursor) > Stint.tie
     }
 }
 
@@ -49,6 +76,7 @@ struct AddTimeCheck: Equatable {
 struct EarlierCheck {
     /// What ended last before it that day. Not the stint itself, or added time of its own.
     let before: Taken?
+    let start: Date
     let day: Date
     let earliest: Date
     let at: Date
@@ -63,16 +91,19 @@ struct EarlierCheck {
         let before = taken.filter { $0.span.start < start - Stint.tie && $0.span.end > day }.max { $0.span.end < $1.span.end }
         let earliest = min(start, max(day, before?.span.end ?? day)), at = max(earliest, min(start, at ?? start))
         let free = freeTime(in: DateInterval(start: at, end: start), occupied: taken.map(\.span))
-        return .init(before: before, day: day, earliest: earliest, at: at, free: free, nothing: start.timeIntervalSince(earliest) < 60)
+        return .init(before: before, start: start, day: day, earliest: earliest, at: at, free: free, nothing: start.timeIntervalSince(earliest) < 60)
     }
 }
 
 /// What pressing Add comes to (spec 2026-11-30 add time §6). Only what was on screen is saved; anything else is shown first.
+/// Edges may have moved by what the wire moves them, as long as the amount reads the same.
 enum AddPress {
     case saved, failed, changed
 
     static func make(shown: [DateInterval], fresh: [DateInterval], save: () -> Bool) -> AddPress {
-        guard !fresh.isEmpty, fresh == shown else { return .changed }
+        guard !fresh.isEmpty, fresh.count == shown.count, spentText(fresh.sec) == spentText(shown.sec), zip(fresh, shown).allSatisfy({
+            abs($0.start.timeIntervalSince($1.start)) <= Stint.tie && abs($0.end.timeIntervalSince($1.end)) <= Stint.tie
+        }) else { return .changed }
         return save() ? .saved : .failed
     }
 }
@@ -104,23 +135,25 @@ struct StartedEarlierForm: View {
     let add: (UUID, DateInterval) -> Bool
     let close: () -> Void
     @State var at: Date?
+    var say: (String) -> Void = speak
     @State private var error: String?
     /// `taken` isn't observed: counted up to draw again.
     @State private var drawn = 0
+    /// What was saved. Shown as it was while the sheet goes away.
+    @State private var done: EarlierCheck?
 
     var body: some View {
         let _ = drawn
-        let check = EarlierCheck.make(start: start, at: at, taken: taken())
+        let check = done ?? EarlierCheck.make(start: start, at: at, taken: taken())
         VStack(alignment: .leading, spacing: 0) {
             Heading("Started earlier")
             if check.nothing {
-                Row(opens: true) { Text(check.before.map { "Nothing to add: \(name($0.projectID)) ended at \(clockText($0.span.end))." } ?? "Nothing to add: the day began at \(clockText(check.day)).") }
+                Row(opens: true) { Text(nothing(check)) }
                 FormButtons(sec: nil, error: nil, add: {}, close: close)
             } else {
                 Row("Started", opens: true, bold: false) {
-                    let range = check.earliest...start
-                    DatePicker("Started", selection: Binding(get: { check.at }, set: { at = AddTimeForm.picked($0, in: range); error = nil }),
-                               in: range, displayedComponents: .hourAndMinute).labelsHidden().onTheLine()
+                    DatePicker("Started", selection: Binding(get: { check.at }, set: { at = AddTimeForm.minute($0); error = nil }),
+                               in: check.earliest...check.start, displayedComponents: .hourAndMinute).labelsHidden().onTheLine()
                 }
                 Row("Earliest") { Text(check.before.map { "\(clockText(check.earliest)), when \(name($0.projectID)) ended" } ?? clockText(check.earliest)) }
                 Row("Adds") { Text(spentText(check.sec)) }
@@ -131,13 +164,18 @@ struct StartedEarlierForm: View {
         .drawnAgain($drawn)
     }
 
+    private func nothing(_ c: EarlierCheck) -> String {
+        c.before.map { "Nothing to add: \(name($0.projectID)) ended at \(clockText($0.span.end))." } ?? "Nothing to add: the day began at \(clockText(c.day))."
+    }
+
     private func save(_ shown: EarlierCheck) {
-        let fresh = EarlierCheck.make(start: start, at: shown.at, taken: taken())
-        error = nil; drawn += 1
-        switch AddPress.make(shown: shown.free, fresh: fresh.free, save: { add(projectID, DateInterval(start: shown.at, end: start)) }) {
-        case .saved: close()
-        case .failed: error = cantSave
-        case .changed: at = fresh.at; AccessibilityNotification.Announcement("Adds \(spentText(fresh.sec))").post()
+        guard done == nil else { return }
+        let fresh = EarlierCheck.make(start: shown.start, at: shown.at, taken: taken())
+        error = nil
+        switch AddPress.make(shown: shown.free, fresh: fresh.free, save: { add(projectID, DateInterval(start: shown.at, end: shown.start)) }) {
+        case .saved: done = shown; close()
+        case .failed: error = cantSave; drawn += 1; say(cantSave)
+        case .changed: drawn += 1; say(fresh.nothing ? nothing(fresh) : "Adds \(spentText(fresh.sec))")
         }
     }
 }
@@ -152,7 +190,9 @@ struct AddTimeForm: View {
     let remove: (SessionRecord) -> Bool
     let close: () -> Void
     var now: () -> Date = { .now }
+    var say: (String) -> Void = speak
 
+    /// nil once the chosen project is gone, until another is picked.
     @State private var chosen: UUID?
     /// Where the day starts; nil until the form has appeared.
     @State private var chosenDay: Date?
@@ -160,10 +200,17 @@ struct AddTimeForm: View {
     @State private var from: Date?
     @State private var to: Date?
     @State private var error: String?
+    /// The added row that couldn't be removed.
+    @State private var stuck: UUID?
     /// `taken` and `added` aren't observed: counted up to draw again.
     @State private var drawn = 0
+    /// What was saved. Shown as it was while the sheet goes away.
+    @State private var done: Shown?
 
-    private var project: Project? { projects.first { $0.id == (chosen ?? trackedID) } ?? projects.first }
+    private struct Shown { let check: AddTimeCheck, lines: [Line] }
+
+    private var open: [Project] { projects.filter { $0.archivedAt == nil } }
+    private var project: Project? { chosenDay == nil ? open.first { $0.id == trackedID } ?? open.first : open.first { $0.id == chosen } }
     private var days: [Date] { Self.days(now: now()) }
     private var day: Date { chosenDay ?? days[0] }
 
@@ -182,10 +229,9 @@ struct AddTimeForm: View {
     static func span(of day: Date, cal: Calendar = .current) -> DateInterval { cal.dateInterval(of: .day, for: day)! }
 
     /// What a picker showing minutes gives: whole minutes, inside its range.
-    static func picked(_ d: Date, in range: ClosedRange<Date>) -> Date {
-        let minute = Date(timeIntervalSinceReferenceDate: (d.timeIntervalSinceReferenceDate / 60).rounded(.down) * 60)
-        return min(max(minute, range.lowerBound), range.upperBound)
-    }
+    static func picked(_ d: Date, in range: ClosedRange<Date>) -> Date { min(max(minute(d), range.lowerBound), range.upperBound) }
+
+    static func minute(_ d: Date) -> Date { Date(timeIntervalSinceReferenceDate: (d.timeIntervalSinceReferenceDate / 60).rounded(.down) * 60) }
 
     private func check() -> AddTimeCheck? {
         from.flatMap { f in to.map { AddTimeCheck.make(from: f, to: $0, taken: taken(), now: now(), name: name) } }
@@ -204,17 +250,20 @@ struct AddTimeForm: View {
                 if chosenDay == nil { chosenDay = days[0] }
             }
             .onChange(of: chosenDay) { prefill() }
+            .onChange(of: project?.id) { _, id in if id == nil { chosen = nil } }
             .drawnAgain($drawn)
     }
 
     @ViewBuilder private var form: some View {
         let _ = drawn
-        let check = check(), lines = lines(), days = days
+        let shown = done ?? check().map { Shown(check: $0, lines: lines()) }, check = shown?.check, lines = shown?.lines ?? lines(), days = days
+        let problem = done == nil && project == nil ? pickProject : check?.problem
         VStack(alignment: .leading, spacing: 0) {
             Heading("Add time")
             Row("Project", opens: true, bold: false) {
                 Picker("Project", selection: Binding(get: { project?.id }, set: { chosen = $0 })) {
-                    ForEach(projects) { Text($0.name).tag(Optional($0.id)) }
+                    if project == nil { Text("Choose").tag(UUID?.none) }
+                    ForEach(open) { Text($0.name).tag(Optional($0.id)) }
                 }.labelsHidden().onTheLine(menu: true)
             }
             Row("Day") {
@@ -223,16 +272,16 @@ struct AddTimeForm: View {
             time("From", $from)
             time("To", $to)
             Row("Adds") {
-                if let check { Text(check.problem ?? spentText(check.sec)) }
-                if let note = check?.note { Text(note).font(.stint(15)).foregroundStyle(Theme.soft) }
+                if let problem { Text(problem) } else if let check { Text(spentText(check.sec)) }
+                if problem == nil, let note = check?.note { Text(note).font(.stint(15)).foregroundStyle(Theme.soft) }
             }
-            FormButtons(sec: check.flatMap { $0.problem == nil && project != nil ? $0.sec : nil }, error: error,
-                        add: { if let check { save(check) } }, close: close)
+            FormButtons(sec: problem == nil ? check?.sec : nil, error: error, add: { if let shown { save(shown) } }, close: close)
             if !lines.isEmpty {
                 Heading("Added").padding(.top, 12)
                 ForEach(Array(lines.enumerated()), id: \.element.id) { i, l in
                     Row(opens: i == 0) {
                         Text(l.text)
+                        if stuck == l.id { Text(cantSave).font(.stint(15)).foregroundStyle(Theme.error) }
                     } value: {
                         Button("Remove") { take(l.id) }.buttonStyle(WordStyle(size: 15)).accessibilityLabel("Remove \(l.text)")
                     }
@@ -240,7 +289,10 @@ struct AddTimeForm: View {
             }
         }
         .padding(16)
-        .onChange(of: days) { _, d in chosenDay = Self.day(day, in: d) }
+        .onChange(of: days) { _, days in
+            let d = Self.day(day, in: days)
+            if d != day { jump(to: d) }
+        }
     }
 
     private func title(_ d: Date) -> String {
@@ -261,26 +313,37 @@ struct AddTimeForm: View {
         }
     }
 
-    private func prefill() {
-        let gap = latestGap(in: Self.span(of: day), occupied: taken().map(\.span), now: now())
-        from = gap?.start; to = gap?.end; error = nil
+    /// The day shown has fallen off the list.
+    private func jump(to d: Date) {
+        guard done == nil else { return }
+        chosenDay = d
+        say(title(d))
     }
 
-    private func save(_ shown: AddTimeCheck) {
-        error = nil; drawn += 1
+    private func prefill() {
+        let gap = latestGap(in: Self.span(of: day), occupied: taken().map(\.span), now: now())
+        from = gap?.start; to = gap?.end; error = nil; stuck = nil
+    }
+
+    private func save(_ shown: Shown) {
+        guard done == nil else { return }
+        error = nil; stuck = nil
         let listed = Self.day(day, in: days)
-        guard listed == day else { chosenDay = listed; return }
-        guard let p = project, let from, let to, let fresh = check() else { return }
-        switch AddPress.make(shown: shown.free, fresh: fresh.free, save: { add(p.id, DateInterval(start: from, end: to)) }) {
-        case .saved: close()
-        case .failed: error = cantSave
-        case .changed: AccessibilityNotification.Announcement(fresh.problem ?? "Adds \(spentText(fresh.sec))").post()
+        guard listed == day else { return jump(to: listed) }
+        guard let p = project else { drawn += 1; return say(pickProject) }
+        guard let from, let to, let fresh = check() else { return }
+        switch AddPress.make(shown: shown.check.free, fresh: fresh.free, save: { add(p.id, DateInterval(start: from, end: to)) }) {
+        case .saved: done = shown; close()
+        case .failed: error = cantSave; drawn += 1; say(cantSave)
+        case .changed: drawn += 1; say(fresh.problem ?? fresh.note ?? "Adds \(spentText(fresh.sec))")
         }
     }
 
     /// Looked up again: the row may have gone since it was drawn.
     private func take(_ id: UUID) {
-        error = added().first { $0.id == id }.map(remove) == false ? cantSave : nil
-        drawn += 1
+        guard done == nil else { return }
+        let failed = added().first { $0.id == id }.map(remove) == false
+        error = nil; stuck = failed ? id : nil; drawn += 1
+        if failed { say(cantSave) }
     }
 }
