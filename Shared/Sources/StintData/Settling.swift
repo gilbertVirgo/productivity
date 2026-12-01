@@ -41,27 +41,38 @@ public extension Ledger {
                              observed: (SessionRecord) -> Bool) throws -> Bool {
         let own = records(ctx, device: device, since: now.addingTimeInterval(-settleWindow))
         // Before any is cut: what midnight split off a row can't be followed back to it once its end is gone.
-        var origins = own.map { origin(of: $0, in: own, cal) }, changed = false
-        for (i, r) in own.enumerated() {
+        let origins: [Stint.Origin] = own.map { origin(of: $0, in: own, cal) }
+        var changed = false
+        for (r, origin) in zip(own, origins) {
             guard let end = r.endedAt else { continue }
             let auto = end == cal.dayInterval(containing: end).start // midnight ended it, nobody did
-            guard let pieces = r.stint(asOf: now, cal).yielding(to: others, origin: origins[i], now: now, auto: auto,
+            guard let pieces = r.stint(asOf: now, cal).yielding(to: others, origin: origin, now: now, auto: auto,
                                                                  tailMin: observed(r) ? 300 : nil, othersWinTies: device == phone) else { continue }
-            if pieces.count > 1, let last = pieces.last, last.end == end { // in use again by midnight: the next day goes on from there
-                for j in own.indices where j > i && origins[j] == origins[i] && own[j].projectID == r.projectID { origins[j] = last.start }
-            }
             try cut(ctx, r, into: pieces, now: now)
             changed = true
         }
         return changed
     }
 
-    /// When a stint was really begun: midnight splits are followed back.
+    /// When a stint was really begun, and its other days: midnight splits are followed both ways.
+    static func origin(of r: SessionRecord, in own: [SessionRecord], _ cal: PeriodCalendar) -> Stint.Origin {
+        func midnight(_ d: Date) -> Bool { d == cal.dayInterval(containing: d).start }
+        func stint(_ r: SessionRecord) -> Stint { Stint(id: r.id, startedAt: r.startedAt, endedAt: r.endedAt, events: r.events) }
+        var o = Stint.Origin(start: r.startedAt, before: []), end = r.endedAt
+        while midnight(o.start), let b = own.first(where: { $0.id != r.id && $0.projectID == r.projectID && $0.endedAt == o.start && $0.startedAt < o.start }) {
+            o.before?.append(stint(b)); o.start = b.startedAt
+        }
+        while let e = end, midnight(e), let a = own.first(where: { $0.id != r.id && $0.projectID == r.projectID && $0.startedAt == e && $0.endedAt ?? .distantFuture > e }) {
+            o.after.append(stint(a)); end = a.endedAt
+        }
+        if let e = end, !o.after.isEmpty, !midnight(e) { o.ended = e }
+        return o
+    }
+    /// Only the start. `yielding` gets the other days too, unless it is asked for a `Date`.
+    @_disfavoredOverload
     static func origin(of r: SessionRecord, in own: [SessionRecord], _ cal: PeriodCalendar) -> Date {
-        var r = r
-        while r.startedAt == cal.dayInterval(containing: r.startedAt).start,
-              let before = own.first(where: { $0.id != r.id && $0.projectID == r.projectID && $0.endedAt == r.startedAt && $0.startedAt < r.startedAt }) { r = before }
-        return r.startedAt
+        let o: Stint.Origin = origin(of: r, in: own, cal)
+        return o.start
     }
 
     /// The record keeps the first piece; the others become records of their own, with ids that come out the same every time.

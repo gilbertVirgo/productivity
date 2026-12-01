@@ -15,23 +15,42 @@ public struct Stint: Equatable, Sendable {
         public var totals: SessionTotals { sessionTotals(start: start, end: end, events: events) }
     }
 
+    /// What midnight split a stint off from, and what it split off it: one stint, in a row for each day.
+    public struct Origin: Equatable, Sendable {
+        /// When it was really begun; earlier than `startedAt` if midnight split it off.
+        public var start: Date
+        /// The other days. nil: not known. Then a split-off row is taken to have been in use since another device's stint, but not since a Stop.
+        public var before: [Stint]?, after: [Stint]
+        /// When it ended, if on a later day and not at midnight.
+        public var ended: Date?
+        public init(start: Date, before: [Stint]? = nil, after: [Stint] = [], ended: Date? = nil) {
+            self.start = start; self.before = before; self.after = after; self.ended = ended
+        }
+    }
+
+    private func focusedSec(from: Date, to: Date) -> Int {
+        let from = max(from, startedAt), to = min(to, endedAt ?? to)
+        guard from < to else { return 0 }
+        return sessionTotals(start: from, end: to, events: Self.clip(events, from: from, to: to, first: from == startedAt)).focusedSec
+    }
+
     /// The wire carries milliseconds, so the same instant can differ by a fraction of one between devices.
     public static let tie: TimeInterval = 0.002
 
     /// What is left of this stint once the other device's stints have taken their time: the newest start wins and each
     /// minute counts once. nil when nothing changes. The first piece always begins at `startedAt` (and may be empty).
-    /// - origin: when this stint was really begun; earlier than `startedAt` if midnight split it off.
     /// - auto: nobody ended it: it is still running, or midnight closed it.
-    /// - tailMin: for an `auto` stint, focused seconds a later piece needs to be kept; nil drops them all,
-    ///   because nothing shows anyone was there.
+    /// - tailMin: for an `auto` stint, focused seconds a later piece needs to be kept, over all its days up to the next of the other
+    ///   device's stints; nil drops them all, because nothing shows anyone was there.
     /// - othersWinTies: the Mac keeps a takeover from the same second, so the phone yields on a tie.
-    public func yielding(to others: [Stint], origin: Date? = nil, now: Date, auto: Bool, tailMin: Int?, othersWinTies: Bool) -> [Piece]? {
-        let end = endedAt ?? now, origin = origin ?? startedAt
-        var holes: [(from: Date, to: Date)] = []
+    public func yielding(to others: [Stint], origin: Origin, now: Date, auto: Bool, tailMin: Int?, othersWinTies: Bool) -> [Piece]? {
+        let end = endedAt ?? now
+        var holes: [(from: Date, to: Date)] = [], last: Stint? // the last of them begun before this row
         for o in others where o.id != id {
-            let newer = o.startedAt.timeIntervalSince(origin) > Self.tie
+            let newer = o.startedAt.timeIntervalSince(origin.start) > Self.tie
                 || (othersWinTies && abs(o.startedAt.timeIntervalSince(startedAt)) <= Self.tie)
             guard newer else { continue }
+            if o.startedAt <= startedAt, o.startedAt >= last?.startedAt ?? o.startedAt { last = o }
             let from: Date
             if endedAt == nil { from = min(max(o.startedAt, startedAt), end) } // a clock slightly ahead still ends us
             else if o.startedAt < end { from = max(o.startedAt, startedAt) } else { continue }
@@ -44,7 +63,12 @@ public struct Stint: Equatable, Sendable {
             holes.append((from, to))
         }
         guard !holes.isEmpty else { return nil }
-        let splitAfter = origin < startedAt && others.contains { $0.endedAt.map { $0 <= startedAt } ?? false && $0.endedAt! > $0.startedAt && $0.startedAt > origin }
+        // Use on the other days, in the same gap between the other device's stints.
+        let next = others.map(\.startedAt).filter { $0 >= end }.min() ?? .distantFuture
+        let usedBefore = last.flatMap { l in l.endedAt.map { e in
+            origin.before.map { $0.reduce(0) { $0 + $1.focusedSec(from: e, to: startedAt) } } ?? (e > l.startedAt ? Int(startedAt.timeIntervalSince(e)) : 0)
+        } } ?? 0
+        let usedAfter = origin.after.reduce(0) { $0 + $1.focusedSec(from: end, to: min(next, $1.endedAt ?? now)) }
         holes.sort { $0.from < $1.from }
         var cuts = [(startedAt, holes[0].from)], cursor = holes[0].to
         for h in holes.dropFirst() {
@@ -52,16 +76,25 @@ public struct Stint: Equatable, Sendable {
             cursor = max(cursor, h.to)
         }
         if cursor < end { cuts.append((cursor, end)) }
+        // By hand, that is, and not by a stint of the other device's.
+        let byHand = origin.ended.map { e in !others.contains { abs($0.startedAt.timeIntervalSince(e)) <= Self.tie } } ?? false
         let pieces = cuts.enumerated().compactMap { i, c in
             let p = Piece(start: c.0, end: c.1, events: Self.clip(events, from: c.0, to: c.1, first: i == 0))
             guard i > 0 else { return p }
-            // After a midnight split only the rest of the use is in this stint: the part before it vouches too.
-            let need = auto ? tailMin.map { splitAfter ? 1 : $0 } : 1
-            return need.map { p.totals.focusedSec >= $0 } == true ? p : nil
+            let used = p.totals.focusedSec, before = c.0 == startedAt ? usedBefore : 0, after = c.1 == end ? usedAfter : 0
+            guard auto else { return used > 0 ? p : nil }
+            guard let tailMin else { return nil }
+            // What came before goes on here, used or not; what comes after only saves what was used.
+            return before + used >= tailMin || (used > 0 && (byHand || before + used + after >= tailMin)) ? p : nil
         }
         // A hole before a midnight split that leaves all of it: cutting would only rename it, again and again.
         if pieces.count == 2, pieces[0].end == startedAt, pieces[1].start == startedAt, pieces[1].end == end { return nil }
         return pieces
+    }
+
+    /// The same for when the other days aren't known, or don't matter.
+    public func yielding(to others: [Stint], origin: Date? = nil, now: Date, auto: Bool, tailMin: Int?, othersWinTies: Bool) -> [Piece]? {
+        yielding(to: others, origin: Origin(start: origin ?? startedAt), now: now, auto: auto, tailMin: tailMin, othersWinTies: othersWinTies)
     }
 
     /// `events` inside `from...to`, opening what was already going on and closing what still is.

@@ -102,4 +102,88 @@ import Core
             #expect(p.held.filter { $0[0] < 2340 } == [[0, 61], [end, 900], [900, 2340]], "\(how)")
         }
     }
+
+    // MARK: (c) five minutes of real use
+
+    /// After the phone's stint or Stop the Mac needs 5 minutes of use to go on, the same evening and the next morning.
+    @Test(arguments: How.allCases, [0.4, 2, 20, 290, 299, 300, 310, 3600]) func fiveMinutesOfUseAreNeeded(how: How, sec: Double) throws {
+        for open in [600.0, 1440] where !(how == .open && open == 600) { // the phone still records on the same evening
+            let p = try away(how), now = at(open, sec), stays = sec >= 300, what = "\(how), opened at \(open), +\(sec) s"
+            let from = how == .stop ? 61.0 : 180
+            if how != .open { try add(p, iv(400, 460), at(500)) }
+            if open == 1440 { try add(p, iv(1000, 1060), at(1200)) } // at night
+            try p.sleep(false, at(open))
+            try p.sync(now)
+            #expect(p.mac.tracker.isTracking == stays, "\(what)")
+            let on = p.min(now)
+            let after = !stays ? [] : open == 600 ? [[from, on], [on, .infinity]] : [[900, .infinity]]
+            #expect(p.held == [[0, 61]] + after, "\(what)")
+            if !stays { #expect(p.added == (how == .open ? [] : [[400, 460]]) + (open == 600 ? [] : [[1000, 1060]]), "\(what)") }
+            #expect(how != .open || p.phones == [[61, 900]])
+        }
+    }
+
+    /// Midnight split the use in two: both parts count together, and what one of them lacks the other makes up.
+    @Test(arguments: [How.stop, .stint], [0.4, 60, 179, 180, 600]) func theUseIsCountedOverMidnight(how: How, sec: Double) throws {
+        for nap in [false, true] {
+            let p = try away(how), from = how == .stop ? 61.0 : 180, stays = sec >= 180
+            try p.sleep(false, at(898)) // 2 minutes, without a network
+            if nap { try p.sleep(true, at(900)); try p.sleep(false, at(1440)) }
+            let now = at(nap ? 1440 : 900, sec)
+            try p.sync(now)
+            #expect(p.held == [[0, 61]] + (stays ? [[from, 900], [900, .infinity]] : []), "\(how) +\(sec) s, \(nap)")
+            #expect(p.mac.tracker.isTracking == stays)
+            try p.sync(now + 60)
+            #expect(p.held == [[0, 61]] + (stays ? [[from, 900], [900, .infinity]] : []), "\(how) +\(sec) s, \(nap)")
+        }
+    }
+
+    /// A day in between is kept for what the days around it were used, and only if it was used itself.
+    @Test(arguments: [How.stop, .stint]) func everyDaysUseCounts(how: How) throws {
+        for (tue, wed, thu, stays) in [(100.0, 0.0, 200.0, true), (100, 0, 199, false), (100, 100, 100, true), (0, 0, 300, true)] {
+            let p = try away(how)
+            for (day, n) in [(1440.0, tue), (2880, wed)] where n > 0 { try p.sleep(false, at(day)); try p.sleep(true, at(day, n)) }
+            try p.sleep(false, at(4320))
+            try p.sync(at(4320, thu))
+            var want: [[Double]] = [[0, 61]]
+            if stays { want += (tue > 0 ? [[900, 2340]] : []) + (wed > 0 ? [[2340, 3780]] : []) + [[3780, .infinity]] }
+            #expect(p.held == want, "\(how) \(tue) \(wed) \(thu)")
+        }
+    }
+
+    /// Ended by hand in the end, before the first sync: then what was used is kept, as on one day, and what was slept through is not.
+    @Test(arguments: [How.stop, .stint]) func endedByHandDaysLater(how: How) throws {
+        let p = try away(how), from = how == .stop ? 61.0 : 180
+        try p.sleep(false, at(800)); try p.sleep(true, at(802))
+        try p.sleep(false, at(2880))
+        try p.mac.stop(at(2880, 20))
+        try p.sync(at(2881))
+        #expect(p.held == [[0, 61], [from, 900], [2340, p.min(at(2880, 20))]], "\(how)")
+    }
+
+    /// Where a stint of the phone's cut it is no end by hand.
+    @Test func aTakeoverDaysLaterIsNoEndByHand() throws {
+        let p = try away(.stop)
+        try p.sleep(false, at(100)); try p.sleep(true, at(101))
+        try p.phone.act(.switchTo(projectID: b), at(200)); try p.phone.act(.stop, at(210))
+        try p.sleep(false, at(1440)); try p.sleep(true, at(1446))
+        try p.phone.act(.switchTo(projectID: b), at(1450)); try p.phoneSync(at(1451))
+        try p.sleep(false, at(1455))
+        try p.sync(at(1456))
+        #expect(p.held == [[0, 61], [900, 1450]])
+    }
+
+    /// One stint is what midnight split, and nothing else that meets it: no other project's row, no empty one, and none that was begun anew.
+    @Test func onlyMidnightMakesOneStintOfRows() throws {
+        let c = try Pair(t0).mac.ctx
+        func row(_ p: UUID, _ x: Double, _ y: Double?) throws -> SessionRecord {
+            let r = try Ledger.openStretch(c, projectID: p, startedAt: at(x)); r.endedAt = y.map { at($0) }; return r
+        }
+        let mon = try row(a, 0, 900), tue = try row(a, 900, 1000), again = try row(a, 1000, nil)
+        let all = [try row(b, 1, 900), mon, try row(a, 900, 900), try row(b, 900, 950), tue, again]
+        let o: [Stint.Origin] = [mon, tue, again].map { Ledger.origin(of: $0, in: all, cal) }
+        #expect(o.map { [$0.start] + ($0.before ?? []).map(\.startedAt) } == [[at(0)], [at(0), at(0)], [at(1000)]])
+        #expect(o.map { $0.after.map(\.id) } == [[tue.id], [], []])
+        #expect(o.map(\.ended) == [at(1000), nil, nil])
+    }
 }

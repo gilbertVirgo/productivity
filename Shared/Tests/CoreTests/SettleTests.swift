@@ -74,4 +74,27 @@ import Testing
     @Test func aFastClockStillEndsUs() {
         #expect(run(stint(0, nil), [stint(61, nil)], now: 60, auto: true, ties: true) == [[0, 60]])
     }
+
+    /// The 5 minutes are counted between two of the other device's stints, over all days. Monday is [0, 900]; used from `x` for `sec`, else asleep.
+    @Test func fiveMinutesCountOverAllDaysUpToTheNextStint() {
+        func used(_ a: Double, _ b: Double?, _ x: Double, _ sec: Double) -> Stint {
+            stint(a, b, (x > a ? [SessionEvent(.sleep, at: at(a)), SessionEvent(.wake, at: at(x))] : []) + [SessionEvent(.sleep, at: at(x) + sec)])
+        }
+        func tue(_ own: Stint, mon: Stint, _ others: [Stint]) -> [[Double]]? {
+            spans(own.yielding(to: others, origin: Stint.Origin(start: at(0), before: [mon]), now: at(1200), auto: true, tailMin: 300, othersWinTies: false))
+        }
+        let p = stint(61, 180), day = used(900, 1200, 900, 250)
+        #expect(tue(day, mon: used(0, 900, 200, 50), [p]) == nil && tue(day, mon: used(0, 900, 200, 49), [p]) == [[900, 900]])
+        #expect(tue(day, mon: used(0, 900, 40, 600), [stint(20, 30), p]) == [[900, 900]]) // before the last of them
+        #expect(tue(day, mon: used(0, 900, 200, 50), [p, stint(950, 960)]) == [[900, 900], [900, 950]]) // before the next
+        #expect(tue(used(900, 1200, 970, 250), mon: used(0, 900, 200, 50), [p, stint(950, 960)]) == [[900, 900]]) // after it
+        #expect(tue(day, mon: used(0, 900, 200, 50), [p, stint(900, 900)]) == [[900, 900]]) // a Stop at midnight
+        #expect(tue(used(900, 1200, 900, 0), mon: used(0, 900, 200, 300), [p]) == nil) // it goes on, used or not
+        // Monday, for which Tuesday's use up to the next stint counts.
+        func mon(_ next: [Stint]) -> [[Double]]? {
+            spans(used(0, 900, 200, 50).yielding(to: [p] + next, origin: Stint.Origin(start: at(0), before: [], after: [used(900, 1200, 1000, 250)]),
+                                                 now: at(1200), auto: true, tailMin: 300, othersWinTies: false))
+        }
+        #expect(mon([]) == [[0, 61], [180, 900]] && mon([stint(950, 960)]) == [[0, 61]] && mon([stint(900, 900)]) == [[0, 61]])
+    }
 }
