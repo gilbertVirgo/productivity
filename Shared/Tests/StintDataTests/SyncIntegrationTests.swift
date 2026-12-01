@@ -294,6 +294,8 @@ struct SyncIntegrationTests {
         #expect(r.id == made.id && r.device == Ledger.added)
         #expect(r.updatedAt == made.updatedAt && ms(r.updatedAt) % 2 == 0) // the stamp survives the wire bit for bit
         #expect(abs(r.createdAt.timeIntervalSince(made.createdAt)) < 0.001)
+        let first = r.createdAt
+        r.createdAt = first.addingTimeInterval(-1000) // the server copy the Mac gets differs from the one it holds
         try Ledger.removeAdded(phone, r, device: Ledger.phone, now: .now)
         let stamp = r.updatedAt
         #expect(ms(stamp) % 2 == 1)
@@ -303,7 +305,7 @@ struct SyncIntegrationTests {
         try await em.pull()
         #expect(Ledger.addedRows(mac).isEmpty)
         #expect(made.updatedAt == stamp && ms(made.updatedAt) % 2 == 1 && !made.isDirty) // onto an existing row
-        #expect(abs(made.createdAt.timeIntervalSince(r.createdAt)) < 0.001)
+        #expect(abs(made.createdAt.timeIntervalSince(r.createdAt)) < 0.001 && abs(made.createdAt.timeIntervalSince(first) + 1000) < 0.001)
         #expect(try await ep.runningSession() == nil)
         try await client.auth.signOut()
     }
@@ -349,15 +351,46 @@ struct SyncIntegrationTests {
         try await ep.pull()
         #expect(try phone.fetch(FetchDescriptor<SessionRecord>()).isEmpty) // the phone doesn't mirror Mac stints
         let ps1 = stint(Ledger.phone, .now.addingTimeInterval(-5000)); phone.insert(ps1)
+        let foreignOnPhone = stint(Ledger.mac, .now.addingTimeInterval(-20000)); phone.insert(foreignOnPhone) // dirty, the Mac's
+        let foreignOnMac = stint(Ledger.phone, .now.addingTimeInterval(-30000)); mac.insert(foreignOnMac); try mac.save() // dirty, the phone's
         // The phone adds time and the Mac never sees it as its own stint to push.
         let made = try #require(try Ledger.addTime(phone, projectID: p.id, in: DateInterval(start: .now.addingTimeInterval(-3600), duration: 1800), taken: [], device: Ledger.phone, now: .now).first)
         try await ep.push(userID: uid)
+        try await em.push(userID: uid)
+        let onServer = (try await client.from("session").select("id").execute().value as [IDRow]).map(\.id)
+        #expect(!onServer.contains(foreignOnPhone.id) && !onServer.contains(foreignOnMac.id) && onServer.contains(made.id))
         try await em.pull()
         let rows = try mac.fetch(FetchDescriptor<SessionRecord>())
         #expect(rows.contains { $0.id == ps1.id && $0.device == Ledger.phone && !$0.isDirty }) // the Mac mirrors the phone's
         let got = try #require(Ledger.addedRows(mac).first)
         #expect(got.id == made.id && !got.isDirty && got.updatedAt == made.updatedAt && ms(got.updatedAt) % 2 == 1)
         #expect(abs(got.createdAt.timeIntervalSince(made.createdAt)) < 0.001)
+        try await client.auth.signOut()
+    }
+
+    @Test func olderBuildsCursorIsResetOnceOnBothDevices() async throws {
+        let (client, uid) = try await signedInClient()
+        let mac = try ctx(), phone = try ctx(), mac2 = try ctx()
+        let em = SyncEngine(client: client, context: mac, defaults: defaults())
+        let p = Project(name: "Northwind"); mac.insert(p); try mac.save()
+        let made = try #require(try Ledger.addTime(mac, projectID: p.id, in: DateInterval(start: .now.addingTimeInterval(-7200), duration: 3600), taken: [], device: Ledger.mac, now: .now).first)
+        try await em.push(userID: uid)
+        // As an older build left it: cursor past the row and outside the overlap, new flag unset.
+        func old() -> UserDefaults {
+            let d = defaults(); d.set(true, forKey: "mirrorsPhone")
+            d.set(Date.now.addingTimeInterval(3600).timeIntervalSince1970, forKey: "sync.watermark.session"); return d
+        }
+        let dp = old(), dm = old()
+        let ep = SyncEngine(client: client, context: phone, defaults: dp, pushesProfile: false, device: Ledger.phone)
+        let em2 = SyncEngine(client: client, context: mac2, defaults: dm)
+        try await ep.pull(); try await em2.pull()
+        #expect(Ledger.addedRows(phone).map(\.id) == [made.id] && Ledger.addedRows(mac2).map(\.id) == [made.id])
+        #expect(dp.bool(forKey: "mirrorsAdded") && dp.double(forKey: "sync.watermark.session") < Date.now.addingTimeInterval(600).timeIntervalSince1970)
+        // Spent: a cursor that has moved on again is not reset by the next pull.
+        for r in Ledger.addedRows(phone) { phone.delete(r) }; try phone.save()
+        dp.set(Date.now.addingTimeInterval(3600).timeIntervalSince1970, forKey: "sync.watermark.session")
+        try await ep.pull()
+        #expect(Ledger.addedRows(phone).isEmpty)
         try await client.auth.signOut()
     }
 }

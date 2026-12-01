@@ -127,6 +127,12 @@ public final class SyncEngine {
         if device == Ledger.mac, !defaults.bool(forKey: "mirrorsPhone") {
             defaults.removeObject(forKey: "sync.watermark.session"); defaults.set(true, forKey: "mirrorsPhone")
         }
+        // An older build of either device skipped added time but moved past it: read every session row once more.
+        // The cursor goes first and the flag second, so a failed pull never spends the flag without the reset (the cursor stays gone).
+        // Sign-out clears the cursors and leaves the flag: a new account has no cursor, so it reads everything anyway.
+        if !defaults.bool(forKey: "mirrorsAdded") {
+            defaults.removeObject(forKey: "sync.watermark.session"); defaults.set(true, forKey: "mirrorsAdded")
+        }
         // Built after each network await, so edits made meanwhile are seen; deleted models are skipped.
         func byID<M: PersistentModel>(_ type: M.Type, _ id: (M) -> UUID) throws -> [UUID: M] {
             Dictionary(try context.fetch(FetchDescriptor<M>()).filter { !$0.isDeleted }.map { (id($0), $0) }, uniquingKeysWith: { a, _ in a })
