@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import CoreTransferable
 import UniformTypeIdentifiers
 import Core
 import StintData
@@ -93,13 +92,6 @@ struct RundownPicture: View {
     }
 }
 
-struct PNGFile: Transferable {
-    let data: Data
-    static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .png) { $0.data }.suggestedFileName("Stint.png")
-    }
-}
-
 /// Preview, "Project names" switch and Share button, used by both ends of the day.
 struct SharePicture<Picture: View>: View {
     let title: String
@@ -129,14 +121,31 @@ struct SharePicture<Picture: View>: View {
             }
             VStack(spacing: 12) {
                 Toggle("Project names", isOn: $names).tint(Theme.ink)
-                let file = PNGFile(data: image?.pngData() ?? Data())
-                ShareLink(item: file, preview: SharePreview(title, image: file)) { Text("Share picture") }
+                Button("Share picture") { if let image { share(image) } }
                     .buttonStyle(BlockStyle(filled: true, height: 52)).disabled(image == nil)
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
             .background(Theme.paper).overlay(alignment: .top) { Rule() }
         }
         .background(Theme.paper.ignoresSafeArea())
+    }
+
+    /// Not `ShareLink`: it never says whether the picture was shared, and this screen closes once it was.
+    @MainActor private func share(_ image: UIImage) {
+        guard let png = image.pngData() else { return }
+        let item = NSItemProvider()
+        item.suggestedName = "Stint"
+        item.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { $0(png, nil); return nil }
+        let items = UIActivityItemsConfiguration(itemProviders: [item])
+        items.metadataProvider = { [title] in $0 == .title ? title : nil }
+        items.previewProvider = { _, _, _ in NSItemProvider(object: image) }
+        let sheet = UIActivityViewController(activityItemsConfiguration: items)
+        // Backing out of one app reports not completed: stay, so another can be picked.
+        sheet.completionWithItemsHandler = { _, completed, _, _ in if completed { close() } }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        var top = (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.keyWindow?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        top?.present(sheet, animated: true)
     }
 
     @MainActor private func render() -> UIImage? {
