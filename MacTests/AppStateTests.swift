@@ -332,12 +332,12 @@ import StintData
     /// What is trimmed against is the timeline after the merge: this Mac's stint, cut by the phone's, gives its time up first.
     @MainActor @Test func settleTrimsAfterTheMerge() throws {
         let (app, c, a, b, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
-        app.switchTo(a, at: noon) // left running until the phone took over
+        a.offMac = true // so nothing after the phone's stint shows it went on: the merge ends it there
+        app.switchTo(a, at: noon)
         try phoneStint(c, b, noon + 600, noon + 1200)
         try added(c, b.id, noon + 1800, noon + 3600)
-        app.settle(attended: false, now: noon + 1201)
-        #expect(!app.isTracking && own(c).map(\.endedAt) == [noon + 600])
         app.settle(attended: false, now: noon + 7200)
+        #expect(!app.isTracking && own(c).map(\.endedAt) == [noon + 600])
         #expect(Ledger.addedRows(c).map(\.focusedSec) == [1800])
     }
 
@@ -398,7 +398,7 @@ import StintData
         #expect(!app.removeAdded(r))
         #expect(c.insertedModelsArray.compactMap { ($0 as? Project)?.name } == ["Halden"] && c.insertedModelsArray.count == 1)
         #expect(c.changedModelsArray.isEmpty && c.deletedModelsArray.isEmpty)
-        withKnownIssue("macOS 26.6: after a failed save() alone, fetch lists a pending insert twice") {
+        withKnownIssue("macOS 26.6: after a failed save() alone, fetch lists a pending insert twice", isIntermittent: true) {
             let names = try c.fetch(FetchDescriptor<Project>()).map(\.name)
             #expect(names == ["Halden"])
         }
@@ -476,6 +476,64 @@ import StintData
         r.updatedAt = .distantPast
         #expect(app.addTime(a.id, DateInterval(start: sec - 9000, end: sec - 8000)))
         #expect(abs(r.updatedAt.timeIntervalSinceNow) < 5)
+        app.stop()
+    }
+
+    /// The disk fills up, then has room again: what was reported as not saved must not turn up later.
+    @MainActor @Test func aFailedEditIsNotWrittenByTheNextSave() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("stint-\(UUID()).store")
+        let k = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(url: url)), c = k.mainContext
+        c.autosaveEnabled = false
+        let pid = UUID(), app = AppState(context: c), r = try added(c, pid, noon - 7200, noon - 3600)
+        fullDisk {
+            #expect(!app.addTime(pid, DateInterval(start: noon - 1800, end: noon)))
+            #expect(!app.removeAdded(r))
+        }
+        r.focusedSec += 1; try c.save() // the row itself is written, with everything it holds
+        let disk = allAdded(ModelContext(try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(url: url))))
+        #expect(disk.map(\.endedAt) == [noon - 3600] && disk.map(\.focusedSec) == [3601])
+        #expect(app.removeAdded(r)) // and the same edit works now
+    }
+    /// No file may grow while `f` runs, so a save fails as on a full disk. For the whole process, so nothing may be awaited.
+    func fullDisk(_ f: () -> Void) {
+        signal(SIGXFSZ, SIG_IGN)
+        var l = rlimit(); getrlimit(RLIMIT_FSIZE, &l)
+        var none = l; none.rlim_cur = 1
+        setrlimit(RLIMIT_FSIZE, &none); defer { setrlimit(RLIMIT_FSIZE, &l) }
+        f()
+    }
+
+    @MainActor @Test func addedTimeCountsInTheDaysTotals() throws {
+        let (app, c, a, _, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        app.now = noon
+        try phoneStint(c, a, noon - 60, noon)
+        try added(c, a.id, noon - 7200, noon - 3600)
+        app.settle(attended: false, now: noon)
+        app.now = noon
+        #expect(Ledger.addedRows(c).map(\.focusedSec) == [3600])
+        guard Date.now > noon - 7200, Calendar.current.isDateInToday(noon) else { return }
+        #expect(app.focusedToday(a.id) == 3660 && app.todayStats().focusedSec == 3660)
+    }
+
+    @MainActor @Test func emptyStintsOccupyNothing() throws {
+        let (app, c, a, _, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        try phoneStint(c, a, noon, noon)
+        #expect(app.taken(now: noon + 60).isEmpty)
+    }
+
+    /// Moving the phone's stint here shows it at once, so what it leads from has to be trimmed by then.
+    @MainActor @Test func settleTrimsBeforeItMovesTheStintHere() throws {
+        let (app, c, a, b, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        var pushes: [LivePush] = []; app.onLive = { pushes.append($0) }
+        let start = sec - 2
+        guard Calendar.current.isDateInToday(start) else { return }
+        try added(c, a.id, start - 1200, start)
+        try phoneStint(c, b, start - 1000, start - 500)
+        try phoneStint(c, a, start)
+        app.settle(attended: true)
+        #expect(app.isTracking && app.lead == 500)
+        let from = try #require(pushes.first?.contentState.countFrom)
+        #expect(abs(from - (start - 500).timeIntervalSince1970) <= 2)
         app.stop()
     }
 }

@@ -47,9 +47,9 @@ public enum Ledger {
         record.syncedAt = nil
         try ctx.save()
 
-        let start = day.start, end = day.end
+        let start = day.start, end = day.end, added = Ledger.added // added time earns no points
         let closed = try ctx.fetch(FetchDescriptor<SessionRecord>(
-            predicate: #Predicate { $0.endedAt != nil && $0.startedAt >= start && $0.startedAt < end }))
+            predicate: #Predicate { $0.endedAt != nil && $0.startedAt >= start && $0.startedAt < end && $0.device != added }))
         let today = closed.reduce(SessionTotals()) {
             $0 + SessionTotals(focusedSec: $1.focusedSec, offtaskSec: $1.offtaskSec, breakSec: $1.breakSec)
         }

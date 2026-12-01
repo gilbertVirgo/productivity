@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import Core
+import os
 
 /// Time that is already somebody's, with its project, for the forms.
 public struct Taken: Equatable, Sendable {
@@ -20,6 +21,22 @@ public extension Ledger {
     }
 
     private static func span(_ r: SessionRecord) -> DateInterval { DateInterval(start: r.startedAt, end: max(r.startedAt, r.endedAt ?? r.startedAt)) }
+
+    /// An edit of added time that is saved whole or not at all. It is made in a context of its own, thrown away if it fails:
+    /// after a failed save `rollback()` isn't enough. macOS 26.6 keeps changed values and new rows, and the next save writes them;
+    /// iOS 27.2 gives changed values back, but still writes the new rows unless something was fetched in between.
+    /// Whatever is unsaved in `ctx` (a checkpoint, a project being typed into, a pull halfway) is saved first, so the edit sees
+    /// it; if that throws, the edit isn't begun. Afterwards the rows held in `ctx` are brought up to date.
+    static func whole<T>(_ ctx: ModelContext, _ edit: (ModelContext) throws -> T) throws -> T {
+        try ctx.save()
+        let own = ModelContext(ctx.container)
+        own.autosaveEnabled = false
+        let done = try edit(own)
+        let device = added
+        do { _ = try ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.device == device })) }
+        catch { Logger(subsystem: "dev.stint", category: "ledger").error("after added: \(error)") } // saved all the same
+        return done
+    }
 
     @discardableResult
     static func addTime(_ ctx: ModelContext, projectID: UUID, in asked: DateInterval, taken: [DateInterval], device: String, now: Date) throws -> [SessionRecord] {
@@ -48,14 +65,17 @@ public extension Ledger {
         r.syncedAt = nil
     }
 
+    /// `r` may be held in another context than the one it is removed in.
     static func removeAdded(_ ctx: ModelContext, _ r: SessionRecord, device: String, now: Date) throws {
+        let id = r.id
+        guard let r = try ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })).first else { return }
         set(r, DateInterval(start: r.startedAt, duration: 0), device: device, now: now)
         try ctx.save()
     }
 
     /// Gives back what was recorded after all, on the other device. Only ever takes time away, and the same on both devices.
     /// A row is left alone unless something overlaps it by more than `Stint.tie`: times lose fractions of a millisecond on the
-    /// wire, and cutting at exact edges (not inside the tie) leaves both devices slack to agree. Saving errors are the caller's to roll back.
+    /// wire, and cutting at exact edges (not inside the tie) leaves both devices slack to agree. Run it in `whole`, so one that can't be saved is undone.
     @discardableResult
     static func trimAdded(_ ctx: ModelContext, recorded: [DateInterval], device: String, now: Date) throws -> Bool {
         let since = now.addingTimeInterval(-settleWindow)

@@ -30,6 +30,19 @@ import Testing
         #expect(LiveSessionState.ended(projectName: "CHL", colorHex: "#000000", icon: nil, focusedSec: 60).status == .ended)
     }
 
+    /// While nothing counts, only a changed figure is news, and time passing doesn't change it.
+    @Test(arguments: [SessionEventType.breakStart, .idleStart, .sleep, .offtaskStart]) func aStoppedClockDiffersOnlyByItsFigure(_ type: SessionEventType) {
+        func state(_ at: Date, _ t: Date, lead: Int = 0) -> LiveSessionState {
+            .make(projectName: "CHL", colorHex: "#000000", icon: nil, focusedSec: sessionTotals(start: now - 600.4, end: t, events: [SessionEvent(type, at: at)]).focusedSec + lead,
+                  onBreak: type == .breakStart, offTask: type == .offtaskStart, paused: type == .idleStart || type == .sleep, now: t)
+        }
+        for f in [0, 0.001, 0.4, 0.6, 0.999] {
+            let at = now + f, first = state(at, at)
+            for dt in [0, 0.001, 0.5, 1, 1.5, 61, 3600.7] { #expect(!state(at, at + dt).differs(from: first)) }
+            #expect(state(at, at + 1, lead: 1200).differs(from: first))
+        }
+    }
+
     @Test func pushBodyShape() throws {
         let p = LivePush(event: .start, sessionID: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,
                          attributes: LiveSessionInfo(sessionID: "S"),

@@ -378,6 +378,28 @@ import Supabase
         _ = try s.take([macRow(pid, noon - 5400, noon - 3600)], running: nil, events: [], now: noon); #expect(try there())
         #expect(Ledger.addedRows(c).map(\.endedAt) == [noon - 1800] && Ledger.addedRows(c).map(\.isDirty) == [true])
     }
+
+    /// The disk fills up, then has room again: what was reported as not saved must not turn up later.
+    @Test func aFailedEditIsNotWrittenByTheNextSave() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("stint-\(UUID()).store")
+        let k = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(url: url)), c = k.mainContext
+        Self.containers.append(k); c.autosaveEnabled = false
+        let pid = UUID(), s = PhoneSync(context: c, defaults: defaults(), info: [:]), r = try added(c, pid, noon - 7200, noon - 1800)
+        // No file may grow, so a save fails as on a full disk. For the whole process, so nothing is awaited.
+        signal(SIGXFSZ, SIG_IGN)
+        var l = rlimit(); getrlimit(RLIMIT_FSIZE, &l)
+        var none = l; none.rlim_cur = 1
+        setrlimit(RLIMIT_FSIZE, &none)
+        let add = s.addTime(pid, DateInterval(start: noon - 1800, end: noon)), remove = s.removeAdded(r)
+        let again = try? s.take([macRow(pid, noon - 5400, noon - 3600)], running: nil, events: [], now: noon)
+        setrlimit(RLIMIT_FSIZE, &l)
+        #expect(!add && !remove && again == false)
+        r.focusedSec += 1; try c.save() // the row itself is written, with everything it holds
+        let disk = ModelContext(try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(url: url)))
+        let rows = Ledger.records(disk, device: Ledger.added, since: .distantPast)
+        #expect(rows.map(\.endedAt) == [noon - 1800] && rows.map(\.focusedSec) == [5401])
+        #expect(s.removeAdded(r) && r.endedAt == r.startedAt) // and the same edit works now, also in the row held here
+    }
 }
 
 private final class MemoryStorage: AuthLocalStorage, @unchecked Sendable {

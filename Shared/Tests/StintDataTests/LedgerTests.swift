@@ -124,4 +124,53 @@ import Core
         try Ledger.closeStretch(ctx, record: rec, result: r, day: day, allowanceSec: 3600, now: t0 + 700)
         #expect(try ctx.fetch(FetchDescriptor<PointEvent>()).count == 1)
     }
+
+    /// Spec 2026-11-30 add time §3: no points for added time, though it counts in every total.
+    @Test(arguments: [false, true]) func addedTimeEarnsNoPoints(recovered: Bool) throws {
+        let ctx = try makeCtx(), p = project(ctx), cal = PeriodCalendar(timeZone: .current)
+        let day = cal.dayInterval(containing: Date(timeIntervalSinceReferenceDate: 1_000_000)), t = day.start + 43200
+        try Ledger.addTime(ctx, projectID: p.id, in: DateInterval(start: t - 3600, duration: 3600), taken: [], device: Ledger.mac, now: t)
+        let r = try Ledger.openStretch(ctx, projectID: p.id, startedAt: t)
+        if recovered {
+            try Ledger.checkpoint(ctx, record: r, events: [], allowAdded: [], at: t + 60)
+            #expect(try Ledger.recoverOrphans(ctx, now: t + 90) == [r.id])
+        } else {
+            let res = StretchResult(projectID: p.id, startedAt: t, endedAt: t + 60, end: .stopped, events: [], totals: sessionTotals(start: t, end: t + 60, events: []))
+            try Ledger.closeStretch(ctx, record: r, result: res, day: day, allowanceSec: 3600, now: t + 60)
+        }
+        let points = try ctx.fetch(FetchDescriptor<PointEvent>())
+        #expect(points.map(\.kind) == ["focus"] && points.map(\.delta) == [1])
+        #expect(Ledger.summaries(ctx, since: day.start).reduce(0) { $0 + $1.focusedSec } == 3660)
+    }
+
+    @Test func anEditOfAddedTimeIsWholeOrNotAtAll() throws {
+        struct Full: Error {}
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("stint-\(UUID()).store"), t = Date(timeIntervalSinceReferenceDate: 1_000_000)
+        func box(_ saves: Bool) throws -> ModelContainer {
+            try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(url: url, allowsSave: saves))
+        }
+        let k = try box(true), ctx = ModelContext(k), p = project(ctx)
+        ctx.autosaveEnabled = false
+        let r = try #require(try Ledger.addTime(ctx, projectID: p.id, in: DateInterval(start: t, duration: 3600), taken: [], device: Ledger.mac, now: t).first)
+        p.name = "Halden" // unsaved, and not the edit's to undo
+        #expect(throws: Full.self) {
+            try Ledger.whole(ctx) { c in
+                #expect(try c.fetch(FetchDescriptor<Project>()).map(\.name) == ["Halden"]) // saved before the edit begins
+                c.insert(Project(name: "New"))
+                for r in Ledger.addedRows(c) { r.endedAt = r.startedAt }
+                throw Full()
+            }
+        }
+        #expect(p.name == "Halden" && r.endedAt == t + 3600 && !ctx.hasChanges)
+        #expect(try ctx.fetchCount(FetchDescriptor<Project>()) == 1)
+        try Ledger.whole(ctx) { try Ledger.removeAdded($0, r, device: Ledger.mac, now: t) } // `r` is held in another context
+        #expect(r.endedAt == t && r.focusedSec == 0) // brought up to date
+        let full = try box(false), stuck = ModelContext(full)
+        stuck.autosaveEnabled = false
+        stuck.insert(Project(name: "Pending"))
+        var begun = false
+        #expect(throws: (any Error).self) { try Ledger.whole(stuck) { _ in begun = true } }
+        #expect(!begun && stuck.insertedModelsArray.count == 1)
+        withExtendedLifetime((k, full)) {}
+    }
 }

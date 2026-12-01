@@ -337,13 +337,7 @@ final class AppState {
         let now = Date.now
         return edit { _ = try Ledger.addTime($0, projectID: projectID, in: span, taken: recorded(now: now).map(\.span), device: Ledger.mac, now: now) }
     }
-    func removeAdded(_ r: SessionRecord) -> Bool {
-        let id = r.id
-        return edit { c in
-            guard let r = try c.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })).first else { return }
-            try Ledger.removeAdded(c, r, device: Ledger.mac, now: .now)
-        }
-    }
+    func removeAdded(_ r: SessionRecord) -> Bool { edit { try Ledger.removeAdded($0, r, device: Ledger.mac, now: .now) } }
 
     private func edit(_ f: (ModelContext) throws -> Void) -> Bool {
         checkpoint()
@@ -352,23 +346,14 @@ final class AppState {
         return true
     }
 
-    /// An edit that is saved whole or not at all. It is made in a context of its own, thrown away if it fails: on macOS `rollback()`
-    /// keeps the values of a failed save, and the next save would write them. Whatever is unsaved here (a checkpoint, a project
-    /// being typed into, a pull halfway) is saved first, so the edit sees it; if even that fails, the edit isn't begun.
+    /// nil if it couldn't be saved; then nothing has changed.
     func whole<T>(_ f: (ModelContext) throws -> T) -> T? {
-        do { try ctx.save() } catch { Self.log.error("before added: \(error)"); return nil }
-        let own = ModelContext(ctx.container)
-        own.autosaveEnabled = false
-        do {
-            let done = try f(own)
-            _ = Ledger.records(ctx, device: Ledger.added, since: .distantPast) // brings the rows held here up to date
-            return done
-        } catch { Self.log.error("added: \(error)"); return nil }
+        do { return try Ledger.whole(ctx, f) } catch { Self.log.error("added: \(error)"); return nil }
     }
 
     // MARK: plumbing
 
-    private func run(checkpoint: Bool = true, _ f: (inout Tracker) -> [Tracker.Output]) {
+    func run(checkpoint: Bool = true, _ f: (inout Tracker) -> [Tracker.Output]) {
         apply(f(&tracker), checkpoint: checkpoint)
     }
 

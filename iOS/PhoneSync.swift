@@ -286,7 +286,7 @@ final class PhoneSync {
     func take(_ rows: [SessionTotalsRow], running run: RunningSession?, events: [SessionEventRow], now: Date) throws -> Bool {
         feed.rows = rows; feed.events = events; feed.running = run
         let settled = try PhoneLedger.settle(ctx, mac: settleOthers, now: now, calendar: cal)
-        let trimmed = whole { try Ledger.trimAdded(ctx, recorded: recorded(now: now).map(\.span), device: Ledger.phone, now: now) } ?? false
+        let trimmed = whole { try Ledger.trimAdded($0, recorded: recorded(now: now).map(\.span), device: Ledger.phone, now: now) } ?? false
         apply(week: rows, running: run, events: events, now: now)
         return settled || trimmed
     }
@@ -590,11 +590,11 @@ extension PhoneSync {
     /// False if it couldn't be saved; then nothing has changed.
     func addTime(_ projectID: UUID, _ span: DateInterval) -> Bool {
         let now = Date.now
-        return edit { _ = try Ledger.addTime(ctx, projectID: projectID, in: span, taken: recorded(now: now).map(\.span), device: Ledger.phone, now: now) }
+        return edit { _ = try Ledger.addTime($0, projectID: projectID, in: span, taken: recorded(now: now).map(\.span), device: Ledger.phone, now: now) }
     }
-    func removeAdded(_ r: SessionRecord) -> Bool { edit { try Ledger.removeAdded(ctx, r, device: Ledger.phone, now: .now) } }
+    func removeAdded(_ r: SessionRecord) -> Bool { edit { try Ledger.removeAdded($0, r, device: Ledger.phone, now: .now) } }
 
-    private func edit(_ f: () throws -> Void) -> Bool {
+    private func edit(_ f: (ModelContext) throws -> Void) -> Bool {
         guard whole(f) != nil else { return false }
         rebuild(now: .now)
         Task {
@@ -604,11 +604,9 @@ extension PhoneSync {
         return true
     }
 
-    /// An edit that is saved whole or undone whole. Whatever else is unsaved (a project being typed into, a pull halfway) is saved
-    /// first, so undoing can't take it along; if even that fails, the edit isn't begun.
-    private func whole<T>(_ f: () throws -> T) -> T? {
-        do { try ctx.save() } catch { Self.log.error("before added: \(error.localizedDescription, privacy: .public)"); return nil }
-        do { return try f() } catch { ctx.rollback(); Self.log.error("added: \(error.localizedDescription, privacy: .public)"); return nil }
+    /// nil if it couldn't be saved; then nothing has changed.
+    private func whole<T>(_ f: (ModelContext) throws -> T) -> T? {
+        do { return try Ledger.whole(ctx, f) } catch { Self.log.error("added: \(error.localizedDescription, privacy: .public)"); return nil }
     }
 }
 

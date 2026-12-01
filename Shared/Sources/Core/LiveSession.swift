@@ -43,7 +43,7 @@ public struct LiveSessionState: Codable, Hashable, Sendable {
         if status != o.status || projectName != o.projectName || colorHex != o.colorHex || icon != o.icon || taskTitle != o.taskTitle || dayRev != o.dayRev { return true }
         switch (countFrom, o.countFrom) {
         case let (a?, b?): return abs(a - b) > 30
-        case (nil, nil): return false
+        case (nil, nil): return focusedSec != o.focusedSec // it stands still, unless added time leads in
         default: return true
         }
     }
