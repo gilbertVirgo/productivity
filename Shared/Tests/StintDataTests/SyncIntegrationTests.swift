@@ -274,4 +274,90 @@ struct SyncIntegrationTests {
         #expect(try await engine.shareLinks().isEmpty)
         #expect(try await page() == "null")
     }
+
+    // MARK: added time
+
+    private func ms(_ d: Date) -> Int64 { Int64((d.timeIntervalSince1970 * 1000).rounded()) }
+
+    @Test func addedTimeSyncsBothWays() async throws {
+        let (client, uid) = try await signedInClient()
+        let mac = try ctx(), phone = try ctx()
+        let em = SyncEngine(client: client, context: mac, defaults: defaults())
+        let ep = SyncEngine(client: client, context: phone, defaults: defaults(), pushesProfile: false, device: Ledger.phone)
+        let p = Project(name: "Northwind"); mac.insert(p); try mac.save()
+        let start = Date.now.addingTimeInterval(-7200)
+        let made = try #require(try Ledger.addTime(mac, projectID: p.id, in: DateInterval(start: start, duration: 3600), taken: [], device: Ledger.mac, now: .now).first)
+        try await em.push(userID: uid)
+        try await ep.pull()
+        let r = try #require(Ledger.addedRows(phone).first)
+        #expect(r.focusedSec == 3600 && !r.isDirty)
+        #expect(r.id == made.id && r.device == Ledger.added)
+        #expect(r.updatedAt == made.updatedAt && ms(r.updatedAt) % 2 == 0) // the stamp survives the wire bit for bit
+        #expect(abs(r.createdAt.timeIntervalSince(made.createdAt)) < 0.001)
+        try Ledger.removeAdded(phone, r, device: Ledger.phone, now: .now)
+        let stamp = r.updatedAt
+        #expect(ms(stamp) % 2 == 1)
+        try await ep.pull() // an older copy must not bring it back
+        #expect(Ledger.addedRows(phone).isEmpty && r.updatedAt == stamp && r.isDirty)
+        try await ep.push(userID: uid)
+        try await em.pull()
+        #expect(Ledger.addedRows(mac).isEmpty)
+        #expect(made.updatedAt == stamp && ms(made.updatedAt) % 2 == 1 && !made.isDirty) // onto an existing row
+        #expect(abs(made.createdAt.timeIntervalSince(r.createdAt)) < 0.001)
+        #expect(try await ep.runningSession() == nil)
+        try await client.auth.signOut()
+    }
+
+    @Test func addedRowsPullEquallyOldOrOlderChangesNothing() async throws {
+        let (client, uid) = try await signedInClient()
+        let mac = try ctx(), phone = try ctx()
+        let em = SyncEngine(client: client, context: mac, defaults: defaults())
+        let ep = SyncEngine(client: client, context: phone, defaults: defaults(), pushesProfile: false, device: Ledger.phone)
+        let p = Project(name: "Northwind"); mac.insert(p); try mac.save()
+        try Ledger.addTime(mac, projectID: p.id, in: DateInterval(start: .now.addingTimeInterval(-7200), duration: 3600), taken: [], device: Ledger.mac, now: .now)
+        try await em.push(userID: uid)
+        try await ep.pull()
+        let r = try #require(Ledger.addedRows(phone).first)
+        // Same stamp, different content (a copy that is not strictly newer): the local row stays.
+        r.endedAt = r.startedAt.addingTimeInterval(600)
+        let before = (r.endedAt, r.updatedAt, r.syncedAt)
+        let fresh = SyncEngine(client: client, context: phone, defaults: defaults(), pushesProfile: false, device: Ledger.phone)
+        try await fresh.pull() // fresh defaults: reads everything again
+        #expect(r.endedAt == before.0 && r.updatedAt == before.1 && r.syncedAt == before.2)
+        // A newer local edit survives the older server copy and is then pushed.
+        try Ledger.removeAdded(phone, r, device: Ledger.phone, now: .now)
+        try await fresh.pull()
+        #expect(r.focusedSec == 0 && r.isDirty)
+        try await fresh.push(userID: uid)
+        try await em.pull()
+        #expect(Ledger.addedRows(mac).isEmpty)
+        try await client.auth.signOut()
+    }
+
+    @Test func addedTimePushesFromEitherDeviceAndStintsStayAsTheyWere() async throws {
+        let (client, uid) = try await signedInClient()
+        let mac = try ctx(), phone = try ctx()
+        let em = SyncEngine(client: client, context: mac, defaults: defaults())
+        let ep = SyncEngine(client: client, context: phone, defaults: defaults(), pushesProfile: false, device: Ledger.phone)
+        let p = Project(name: "Northwind"); mac.insert(p)
+        func stint(_ device: String, _ at: Date) -> SessionRecord {
+            let s = SessionRecord(projectID: p.id, firstTaskID: nil, plannedMin: 25, startedAt: at, allowData: Data("[]".utf8))
+            s.device = device; s.endedAt = at.addingTimeInterval(1500); s.endKind = "completed"; return s
+        }
+        let ms1 = stint(Ledger.mac, .now.addingTimeInterval(-9000)); mac.insert(ms1); try mac.save()
+        try await em.push(userID: uid)
+        try await ep.pull()
+        #expect(try phone.fetch(FetchDescriptor<SessionRecord>()).isEmpty) // the phone doesn't mirror Mac stints
+        let ps1 = stint(Ledger.phone, .now.addingTimeInterval(-5000)); phone.insert(ps1)
+        // The phone adds time and the Mac never sees it as its own stint to push.
+        let made = try #require(try Ledger.addTime(phone, projectID: p.id, in: DateInterval(start: .now.addingTimeInterval(-3600), duration: 1800), taken: [], device: Ledger.phone, now: .now).first)
+        try await ep.push(userID: uid)
+        try await em.pull()
+        let rows = try mac.fetch(FetchDescriptor<SessionRecord>())
+        #expect(rows.contains { $0.id == ps1.id && $0.device == Ledger.phone && !$0.isDirty }) // the Mac mirrors the phone's
+        let got = try #require(Ledger.addedRows(mac).first)
+        #expect(got.id == made.id && !got.isDirty && got.updatedAt == made.updatedAt && ms(got.updatedAt) % 2 == 1)
+        #expect(abs(got.createdAt.timeIntervalSince(made.createdAt)) < 0.001)
+        try await client.auth.signOut()
+    }
 }

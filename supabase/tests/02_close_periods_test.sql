@@ -1,5 +1,5 @@
 begin;
-select plan(26);
+select plan(28);
 
 insert into auth.users (id, email) values
   ('00000000-0000-0000-0000-00000000000a', 'a@test.local'),
@@ -76,6 +76,11 @@ select public.close_periods('2026-11-24 15:00+00');
 select is(pg_temp.res('10000000-0000-0000-0000-000000000001', 'day', '2026-11-17', 'hours'), '(2.00,t)', 'a later goal change does not undo a met day');
 delete from public.session where started_at = '2026-11-17 16:00+00';
 select is(public.close_periods('2026-11-24 16:00+00'), 0, 'a result is never lowered');
+-- time added afterwards (device 'added', finished, 90 min) counts like any late time
+insert into public.session (user_id, project_id, planned_min, started_at, ended_at, end_kind, device)
+values ('00000000-0000-0000-0000-00000000000a', '10000000-0000-0000-0000-000000000001', null, '2026-11-17 18:00+00', '2026-11-17 19:30+00', 'stopped', 'added');
+select is(public.close_periods('2026-11-24 17:00+00'), 2, 'added time raises its day and its week');
+select is(pg_temp.res('10000000-0000-0000-0000-000000000001', 'day', '2026-11-17', 'hours'), '(3.00,t)', 'added time counts in a closed day');
 
 -- 2 h grace: C (London, = UTC in winter) has a session 23:30 Fri 20 → 00:40 Sat 21 (70 min)
 insert into auth.users (id, email) values ('00000000-0000-0000-0000-00000000000c', 'c@test.local');

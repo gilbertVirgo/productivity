@@ -35,7 +35,7 @@ public final class SyncEngine {
         try await pushEditable("task", TaskItem.self) { m in Mapping.row(m, userID: userID).map { ($0, m.updatedAt) } }
         try await pushEditable("treat", Treat.self) { m in (Mapping.row(m, userID: userID), m.updatedAt) }
 
-        let sessions = try dirty(SessionRecord.self).filter { $0.device == device } // only the owner writes a row
+        let sessions = try dirty(SessionRecord.self).filter { $0.device == device || $0.device == Ledger.added } // only the owner writes a row; added time has none
         let sent = sessions.map { ($0, Mapping.row($0, userID: userID), Mapping.sessionChildren($0, userID: userID)) }
         try await upsert("session", sent.map(\.1))
         try await upsert("session_allow", sent.flatMap(\.2.allow), ignoreDuplicates: true)
@@ -169,10 +169,12 @@ public final class SyncEngine {
         // Own sessions: update existing local rows only, never insert. The Mac also mirrors the phone's, with their events;
         // the phone reads the Mac's through its own feed instead.
         let srs: [SessionRow] = try await fetchAll("session", column: "server_updated_at")
-        let theirs = device == Ledger.mac ? srs.filter { $0.device == Ledger.phone } : []
-        let theirEvents = Dictionary(grouping: try await events(of: theirs.map(\.id)), by: \.sessionID)
+        // Added time is mirrored on both devices; on the Mac, the phone's stints too.
+        let theirs = srs.filter { $0.device == Ledger.added || (device == Ledger.mac && $0.device == Ledger.phone) }
+        let theirEvents = Dictionary(grouping: try await events(of: theirs.filter { $0.device != Ledger.added }.map(\.id)), by: \.sessionID)
         var sessions = try byID(SessionRecord.self, \.id)
         for r in theirs {
+            if r.device == Ledger.added, let s = sessions[r.id], s.updatedAt >= r.updatedAt { continue } // edited here since, or nothing new
             let s = sessions[r.id] ?? SessionRecord(projectID: r.projectID, firstTaskID: nil, plannedMin: 0, startedAt: r.startedAt, allowData: Data("[]".utf8))
             if sessions[r.id] == nil { context.insert(s) }
             Mapping.mirror(r, events: SessionEvent.list(theirEvents[r.id] ?? []), into: s)
