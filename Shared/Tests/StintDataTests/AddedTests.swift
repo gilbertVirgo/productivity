@@ -116,4 +116,104 @@ import Core
         #expect(try Ledger.trimAdded(c, recorded: [iv(20, 40)], now: at(101)))
         #expect(try !Ledger.trimAdded(c, recorded: [iv(20, 40)], now: at(102)))
     }
+
+    // MARK: convergence between two devices (times pass through the wire's millisecond rounding)
+
+    func wire(_ d: Date) -> Date { (try! SyncCoding.decoder.decode([Date].self, from: SyncCoding.encoder.encode([d])))[0] }
+
+    /// Copies every added row of `from` into `to` the way a pull would: rounded times, newer `updatedAt` wins.
+    func exchange(_ from: ModelContext, _ to: ModelContext) throws {
+        for r in Ledger.records(from, device: Ledger.added, since: .distantPast) {
+            let id = r.id
+            let mine = try to.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })).first
+            let c = mine ?? SessionRecord(projectID: r.projectID, firstTaskID: nil, plannedMin: 0, startedAt: wire(r.startedAt), allowData: Data("[]".utf8))
+            if mine == nil { c.id = id; to.insert(c) } else if wire(r.updatedAt) <= c.updatedAt { continue }
+            c.device = r.device; c.projectID = r.projectID; c.endKind = r.endKind
+            c.createdAt = wire(r.createdAt); c.updatedAt = wire(r.updatedAt)
+            c.startedAt = wire(r.startedAt); c.endedAt = r.endedAt.map(wire)
+            c.focusedSec = r.focusedSec
+        }
+        try to.save()
+    }
+
+    func same(_ x: ModelContext, _ y: ModelContext) {
+        let p = Ledger.records(x, device: Ledger.added, since: .distantPast), q = Ledger.records(y, device: Ledger.added, since: .distantPast)
+        #expect(p.map(\.id) == q.map(\.id))
+        for (m, n) in zip(p.sorted { $0.id.uuidString < $1.id.uuidString }, q.sorted { $0.id.uuidString < $1.id.uuidString }) {
+            #expect(abs(m.startedAt.timeIntervalSince(n.startedAt)) <= 0.001 && abs(m.endedAt!.timeIntervalSince(n.endedAt!)) <= 0.001)
+            #expect(m.focusedSec == n.focusedSec && m.projectID == n.projectID && abs(m.createdAt.timeIntervalSince(n.createdAt)) <= 0.001)
+        }
+    }
+
+    @Test func manyFractionalCutsSettle() throws {
+        var seed: UInt64 = 42
+        func rnd(_ n: Double) -> Double { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(seed >> 33) / Double(1 << 31) * n }
+        for i in 0..<200 {
+            let one = try ctx(), two = try ctx()
+            let start = at(0) + rnd(1)
+            _ = try Ledger.addTime(one, projectID: a, in: DateInterval(start: start, end: at(60) + rnd(1)), taken: [], now: at(90) + rnd(1))
+            try exchange(one, two)
+            let cut: DateInterval
+            switch i % 3 {
+            case 0: cut = DateInterval(start: at(-5), end: at(10) + rnd(600))
+            case 1: cut = DateInterval(start: at(40) + rnd(600), end: at(70))
+            default: let s = at(15) + rnd(600); cut = DateInterval(start: s, end: s + 120 + rnd(900))
+            }
+            for round in 0..<3 {
+                _ = try Ledger.trimAdded(one, recorded: [cut], now: at(100 + Double(round)))
+                _ = try Ledger.trimAdded(two, recorded: [cut], now: at(100 + Double(round)))
+                try exchange(one, two); try exchange(two, one)
+            }
+            #expect(try !Ledger.trimAdded(one, recorded: [cut], now: at(110)) && !Ledger.trimAdded(two, recorded: [cut], now: at(110)), "cut \(i)")
+            same(one, two)
+        }
+    }
+
+    @Test(arguments: [true, false]) func aParentStretchedBackYieldsToItsDerivedRow(derivedBelow: Bool) throws {
+        let c = try ctx()
+        var r: SessionRecord
+        var d: SessionRecord
+        repeat {
+            r = try Ledger.addTime(c, projectID: a, in: iv(0, 60), taken: [], now: at(90))[0]
+            _ = try Ledger.trimAdded(c, recorded: [iv(20, 30)], now: at(91))
+            d = Ledger.addedRows(c).first { $0.id != r.id }!
+            if (d.id.uuidString < r.id.uuidString) == derivedBelow { break }
+            c.delete(r); c.delete(d); try c.save()
+        } while true
+        r.endedAt = at(60); r.updatedAt = at(95) // a stale copy wins again
+        #expect(try Ledger.trimAdded(c, recorded: [iv(20, 30)], now: at(100)))
+        #expect(spans(c) == [[0, 20], [30, 60]])
+        #expect(try !Ledger.trimAdded(c, recorded: [iv(20, 30)], now: at(101)))
+    }
+
+    @Test func aRemovedDerivedRowStaysRemoved() throws {
+        let c = try ctx()
+        let r = try Ledger.addTime(c, projectID: a, in: iv(0, 60), taken: [], now: at(90))[0]
+        _ = try Ledger.trimAdded(c, recorded: [iv(20, 30)], now: at(91))
+        try Ledger.removeAdded(c, Ledger.addedRows(c).first { $0.id != r.id }!, now: at(92))
+        let later = try Ledger.addTime(c, projectID: b, in: iv(25, 70), taken: [], now: at(96))
+        #expect(later.count == 1)
+        r.endedAt = at(60); r.updatedAt = at(97)
+        #expect(try Ledger.trimAdded(c, recorded: [iv(20, 30)], now: at(100)))
+        #expect(spans(c) == [[0, 20], [30, 70]])
+        #expect(try !Ledger.trimAdded(c, recorded: [iv(20, 30)], now: at(101)))
+    }
+
+    @Test func adjoiningAfterATrimAndRounding() throws {
+        let one = try ctx(), two = try ctx()
+        _ = try Ledger.addTime(one, projectID: a, in: iv(0, 60), taken: [], now: at(90))
+        let cut = DateInterval(start: at(40) + 0.1234, end: at(50) + 0.4321)
+        _ = try Ledger.trimAdded(one, recorded: [cut], now: at(91))
+        try exchange(one, two)
+        #expect(abs(Ledger.adjoining(two, projectID: a, startedAt: cut.start) - (40 * 60 + 0.1234)) < 0.01)
+    }
+
+    @Test func aCoveredRowUnderAMinuteGoesToZero() throws {
+        let c = try ctx()
+        let r = SessionRecord(projectID: a, firstTaskID: nil, plannedMin: 0, startedAt: at(0), allowData: Data("[]".utf8))
+        r.device = Ledger.added; r.createdAt = at(90); r.endedAt = at(0) + 59.999; r.endKind = "stopped"
+        c.insert(r)
+        #expect(try Ledger.trimAdded(c, recorded: [iv(-1, 1)], now: at(100)))
+        #expect(spans(c).isEmpty)
+    }
 }

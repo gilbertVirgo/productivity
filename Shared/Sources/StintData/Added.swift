@@ -49,28 +49,31 @@ public extension Ledger {
     }
 
     /// Gives back what was recorded after all, on the other device. Only ever takes time away, and the same on both devices.
+    /// A row is left alone unless something overlaps it by more than `Stint.tie`: times lose fractions of a millisecond on the
+    /// wire, and cutting at exact edges (not inside the tie) leaves both devices slack to agree. Saving errors are the caller's to roll back.
     @discardableResult
     static func trimAdded(_ ctx: ModelContext, recorded: [DateInterval], now: Date) throws -> Bool {
         let since = now.addingTimeInterval(-settleWindow)
-        var kept: [DateInterval] = [], changed = false
-        // The same instant can differ by a fraction of a millisecond between devices: let that much overlap.
-        func shrunk(_ s: [DateInterval]) -> [DateInterval] {
-            s.filter { $0.duration > 2 * Stint.tie }.map { DateInterval(start: $0.start + Stint.tie, end: $0.end - Stint.tie) }
+        var kept: [DateInterval] = [], changed = false // only spans that rows really hold
+        func ms(_ d: Date) -> Double { (d.timeIntervalSince1970 * 1000).rounded() }
+        let rows = addedRows(ctx).filter { $0.startedAt >= since }.sorted {
+            ms($0.createdAt) != ms($1.createdAt) ? ms($0.createdAt) < ms($1.createdAt)
+                : $0.startedAt != $1.startedAt ? $0.startedAt > $1.startedAt : $0.id.uuidString < $1.id.uuidString
         }
-        let occupied = shrunk(recorded)
-        let rows = addedRows(ctx).filter { $0.startedAt >= since }
-            .sorted { $0.createdAt != $1.createdAt ? $0.createdAt < $1.createdAt : $0.id.uuidString < $1.id.uuidString }
         for r in rows {
-            let was = span(r), free = freeTime(in: was, occupied: occupied + shrunk(kept))
-            guard free != [was], was.duration >= 60 || !free.isEmpty else { kept.append(was); continue }
+            let was = span(r)
+            let hits = (recorded + kept).filter { $0.duration > 0 && min($0.end, was.end).timeIntervalSince(max($0.start, was.start)) > Stint.tie }
+            guard !hits.isEmpty else { kept.append(was); continue }
+            let free = freeTime(in: was, occupied: hits)
             changed = true
             set(r, free.first ?? DateInterval(start: was.start, duration: 0), now: now)
+            if let first = free.first { kept.append(first) }
             for p in free.dropFirst() {
                 let id = SyncIDs.derived(r.id, "added", Int(p.start.timeIntervalSince1970.rounded()))
                 guard try ctx.fetchCount(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })) == 0 else { continue }
                 insert(ctx, r.projectID, p, createdAt: r.createdAt, now: now).id = id
+                kept.append(p)
             }
-            kept += free
         }
         if changed { try ctx.save() }
         return changed
