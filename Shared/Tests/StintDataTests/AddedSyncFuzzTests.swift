@@ -1,0 +1,327 @@
+import Foundation
+import Testing
+import SwiftData
+import Core
+@testable import StintData
+
+/// Added time against a Mac and a phone that record, take over, stop, sleep, cross midnight and sync in any order, steps interleaved:
+/// no added second is lost unless the stints, once everything has settled, cover it (or what is left between them is under a minute).
+/// Real: Ledger, PhoneLedger, Tracker, SessionFeed, Mapping and the wire's rounding. Copies of app code, kept as short as they can be:
+/// AppState.settle/refreshPhone/apply (`Mac`), PhoneSync.take/refresh (`Phone`), SyncEngine.push/pull and the server's stale check.
+@MainActor @Suite struct AddedSyncFuzzTests {
+    nonisolated static let env = ProcessInfo.processInfo.environment
+    nonisolated static let cases = env["STINT_FUZZ_CASES"].flatMap { Int($0) } ?? 60
+    nonisolated static let seed = env["STINT_FUZZ_SEED"].flatMap { UInt64($0) } ?? 1
+    static let cal = PeriodCalendar(timeZone: TimeZone(identifier: "Europe/London")!)
+    static let uid = UUID(), projects = [UUID(), UUID(), UUID()] // the last is off-Mac
+
+    struct Random { // SplitMix64
+        var s: UInt64
+        mutating func next() -> UInt64 {
+            s &+= 0x9E3779B97F4A7C15
+            var z = s
+            z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9; z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+            return z ^ (z >> 31)
+        }
+        mutating func unit() -> Double { Double(next() >> 11) / Double(1 << 53) }
+        mutating func flip(_ p: Double) -> Bool { unit() < p }
+        mutating func upTo(_ n: Double) -> Double { unit() * n }
+    }
+
+    /// The `session` and `session_event` tables.
+    final class Server {
+        var rows: [UUID: SessionRow] = [:], events: [UUID: [Int: SessionEvent]] = [:]
+        static func wire<T: Codable>(_ v: T) -> T { try! SyncCoding.decoder.decode(T.self, from: SyncCoding.encoder.encode(v)) }
+        func upsert(_ r: SessionRow, _ ev: [SessionEvent]) {
+            let r = Self.wire(r)
+            if let old = rows[r.id], r.updatedAt < old.updatedAt {} else { rows[r.id] = r } // reject_stale
+            for (i, e) in ev.enumerated() where events[r.id]?[i] == nil { events[r.id, default: [:]][i] = SessionEvent(e.type, at: Self.wire([e.at])[0]) } // ignoreDuplicates
+        }
+        func events(_ id: UUID) -> [SessionEvent] { (events[id] ?? [:]).sorted { $0.key < $1.key }.map(\.value).sorted { $0.at < $1.at } }
+        func close(_ id: UUID, _ end: Date) { // closeForeign
+            if var r = rows[id], r.endedAt == nil { r.endedAt = Self.wire([end])[0]; r.endKind = "stopped"; rows[id] = r }
+        }
+    }
+
+    @MainActor class Device {
+        let ctx: ModelContext, name: String, server: Server
+        init(_ name: String, _ server: Server) throws {
+            self.name = name; self.server = server
+            let c = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+            AddedTests.keep.append(c); ctx = c.mainContext
+            for (i, id) in AddedSyncFuzzTests.projects.enumerated() { let p = Project(name: "P\(i)"); p.id = id; p.offMac = i == 2; ctx.insert(p) }
+            try ctx.save()
+        }
+        func all() throws -> [SessionRecord] { try ctx.fetch(FetchDescriptor<SessionRecord>()) }
+        func push() throws { // SyncEngine.push
+            for r in try all() where r.isDirty && (r.device == name || r.device == Ledger.added) {
+                server.upsert(Mapping.row(r, userID: AddedSyncFuzzTests.uid), r.events)
+                r.syncedAt = r.updatedAt
+            }
+            try ctx.save()
+        }
+        func pull() throws { // SyncEngine.pull
+            let mine = Dictionary(uniqueKeysWithValues: try all().map { ($0.id, $0) })
+            for r in server.rows.values {
+                if r.device == Ledger.added || (name == Ledger.mac && r.device == Ledger.phone) {
+                    if r.device == Ledger.added, let s = mine[r.id], s.updatedAt >= r.updatedAt { continue }
+                    let s = mine[r.id] ?? SessionRecord(projectID: r.projectID, firstTaskID: nil, plannedMin: 0, startedAt: r.startedAt, allowData: Data("[]".utf8))
+                    if mine[r.id] == nil { ctx.insert(s) }
+                    Mapping.mirror(r, events: r.device == Ledger.added ? [] : server.events(r.id), into: s)
+                } else if r.device == name, let s = mine[r.id] { _ = Mapping.apply(r, to: s) }
+            }
+            try ctx.save()
+        }
+        func trim(_ recorded: [Taken], now: Date) throws -> Bool {
+            try Ledger.whole(ctx) { try Ledger.trimAdded($0, recorded: recorded.map(\.span), device: name, now: now) }
+        }
+        func add(_ span: DateInterval, project: UUID, taken: [Taken], now: Date) throws -> [DateInterval] {
+            try Ledger.whole(ctx) { try Ledger.addTime($0, projectID: project, in: span, taken: taken.map(\.span), device: name, now: now).map { DateInterval(start: $0.startedAt, end: $0.endedAt!) } }
+        }
+    }
+
+    /// AppState, without what it shows.
+    final class Mac: Device {
+        var tracker = Tracker(calendar: AddedSyncFuzzTests.cal), record: SessionRecord?, phone: SessionRecord?, toClose: [UUID: Date] = [:]
+        var asleep = false
+        func tracked(_ id: UUID) -> TrackedProject {
+            TrackedProject(id: id, allowlist: Allowlist(entries: [], ownBundleID: "x"), offMac: id == AddedSyncFuzzTests.projects[2])
+        }
+        func apply(_ out: [Tracker.Output], now: Date) throws {
+            for o in out {
+                switch o {
+                case let .ended(r):
+                    guard let rec = record else { continue }
+                    try Ledger.closeStretch(ctx, record: rec, result: r, day: AddedSyncFuzzTests.cal.dayInterval(containing: r.startedAt), allowanceSec: 3600, now: now)
+                    record = nil
+                case let .started(id, at): record = try Ledger.openStretch(ctx, projectID: id, startedAt: at)
+                default: break
+                }
+            }
+            if let e = tracker.engine, let r = record { try Ledger.checkpoint(ctx, record: r, events: e.events, allowAdded: [], at: now) }
+        }
+        func tick(_ now: Date) throws { try apply(tracker.tick(at: now), now: now) }
+        func switchTo(_ id: UUID, at when: Date, now: Date) throws {
+            try apply(tracker.switchTo(tracked(id), at: when), now: now)
+            if phone != nil { try refreshPhone(now) }
+        }
+        func stop(_ now: Date) throws {
+            if tracker.isTracking { try apply(tracker.stop(at: now), now: now) }
+            else if let p = phone { // stopPhone
+                let m = try Ledger.openStretch(ctx, projectID: p.projectID, startedAt: now)
+                m.endedAt = m.startedAt; m.endKind = StretchEnd.stopped.rawValue
+                try ctx.save(); try refreshPhone(now)
+            }
+        }
+        func refreshPhone(_ now: Date) throws {
+            let since = now.addingTimeInterval(-Ledger.settleWindow), cal = AddedSyncFuzzTests.cal
+            let own = Ledger.records(ctx, device: Ledger.mac, since: since), phones = Ledger.records(ctx, device: Ledger.phone, since: since)
+            phone = nil
+            for r in phones where r.endedAt == nil {
+                guard let e = Ledger.phoneEnd(r, own: own, phones: phones, now: now, calendar: cal) else { phone = r; continue }
+                r.endedAt = e; r.endKind = StretchEnd.stopped.rawValue; toClose[r.id] = e
+            }
+            try ctx.save()
+        }
+        func recorded(_ now: Date, sure: Bool) -> [Taken] { Ledger.recordedOnMac(ctx, sure: sure, now: now, calendar: AddedSyncFuzzTests.cal) }
+        func settle(_ now: Date, attended: Bool) throws {
+            try tick(now)
+            let since = now.addingTimeInterval(-Ledger.settleWindow), cal = AddedSyncFuzzTests.cal, offMac = AddedSyncFuzzTests.projects[2]
+            let others = Ledger.records(ctx, device: Ledger.phone, since: since).map { $0.stint(asOf: now, cal) }
+            var yielded: UUID?
+            if let r = record, let e = tracker.engine, let p = tracker.currentID,
+               let pieces = Stint(id: r.id, startedAt: e.startedAt, endedAt: nil, events: e.events)
+                   .yielding(to: others, origin: Ledger.origin(of: r, in: Ledger.records(ctx, device: Ledger.mac, since: since), cal),
+                             now: now, auto: true, tailMin: p == offMac ? nil : 300, othersWinTies: false) {
+                try apply(tracker.stop(at: now), now: now)
+                try Ledger.cut(ctx, r, into: pieces, now: now)
+                if pieces.count > 1, pieces.last?.end == now { yielded = p }
+            }
+            try Ledger.settleClosed(ctx, device: Ledger.mac, others: others, now: now, calendar: cal) { $0.projectID != offMac }
+            try refreshPhone(now)
+            if let yielded, phone == nil { try switchTo(yielded, at: now, now: now) }
+            _ = try trim(recorded(now, sure: true), now: now)
+            if attended, let p = phone, now.timeIntervalSince(p.startedAt) < 60, p.events.isEmpty { try switchTo(p.projectID, at: p.startedAt, now: now) }
+        }
+    }
+
+    final class Phone: Device {
+        var feed = SessionFeed()
+        var own: [SessionRecord] { Ledger.records(ctx, device: Ledger.phone, since: .distantPast) }
+        var mine: Set<UUID> { Set((own + Ledger.records(ctx, device: Ledger.added, since: .distantPast)).map(\.id)) }
+        func totals() -> [SessionTotalsRow] {
+            server.rows.values.map { SessionTotalsRow(sessionID: $0.id, projectID: $0.projectID, startedAt: $0.startedAt, endedAt: $0.endedAt, focusedSec: 0, breakSec: 0) }
+        }
+        func unlisted(_ rows: [SessionTotalsRow]) -> Bool { // SyncEngine.totalsThenPull
+            let listed = Set(rows.map(\.sessionID))
+            return Ledger.records(ctx, device: Ledger.added, since: .distantPast).contains { !$0.isDirty && !listed.contains($0.id) }
+        }
+        func running() -> RunningSession? {
+            let ids = Set(own.map(\.id))
+            return server.rows.values.filter { $0.endedAt == nil && !ids.contains($0.id) }.max { $0.startedAt < $1.startedAt }
+                .map { RunningSession(id: $0.id, projectID: $0.projectID, firstTaskID: nil, startedAt: $0.startedAt, lastSeen: $0.updatedAt, events: server.events($0.id), device: $0.device) }
+        }
+        func recorded(_ now: Date, sure: Bool) -> [Taken] { Ledger.recordedOnPhone(ctx, feed: feed, mine: mine, sure: sure, now: now, calendar: AddedSyncFuzzTests.cal) }
+        func superseded(_ now: Date) -> (id: UUID, end: Date)? {
+            guard let r = feed.running, let next = own.first(where: { $0.startedAt.timeIntervalSince(r.startedAt) > Stint.tie }) else { return nil }
+            return (r.id, r.isStale(at: next.startedAt) ? max(r.startedAt, r.lastSeen) : next.startedAt)
+        }
+        func take(_ rows: [SessionTotalsRow], _ run: RunningSession?, _ now: Date) throws -> Bool {
+            feed.rows = rows; feed.running = run
+            let settled = try PhoneLedger.settle(ctx, mac: feed.others(than: mine), now: now, calendar: AddedSyncFuzzTests.cal)
+            return try trim(recorded(now, sure: true), now: now) || settled
+        }
+        func act(_ cmd: SessionCommand, _ now: Date) throws {
+            let mac = superseded(now) == nil ? feed.running : nil
+            _ = try PhoneLedger.act(ctx, cmd, over: mac, now: now, calendar: AddedSyncFuzzTests.cal)
+        }
+    }
+
+    /// One case. Times move forward by anything from seconds to hours; each device syncs in steps that the other's fall between.
+    @MainActor final class World {
+        var rnd: Random, now: Date, log: [String] = [], accepted: [DateInterval] = []
+        let server = Server(), mac: Mac, phone: Phone
+        var macStep = 0, phoneStep = 0, rows: [SessionTotalsRow] = [], run: RunningSession?, retried = false
+        let start: Date
+        init(_ seed: UInt64) throws {
+            rnd = Random(s: seed)
+            start = ISO8601DateFormatter().date(from: "2031-03-03T08:00:00Z")! // ahead of the clock: PhoneLedger stamps no earlier than now
+            now = start
+            mac = try Mac(Ledger.mac, server); phone = try Phone(Ledger.phone, server)
+        }
+        func note(_ s: String) { log.append("\(String(format: "%.1f", now.timeIntervalSince(start) / 60)) \(s)") }
+        func macSync() throws {
+            guard !mac.asleep else { macStep = 0; return }
+            try mac.tick(now)
+            switch macStep {
+            case 0: try mac.push(); note("mac push"); macStep = 1
+            default:
+                try mac.pull(); try mac.settle(now, attended: rnd.flip(0.3)); note("mac pull, settle \(shown(mac))"); macStep = 0
+                for (id, e) in mac.toClose { server.close(id, e) }
+                mac.toClose = [:]
+            }
+        }
+        func phoneSync() throws {
+            switch phoneStep {
+            case 0: try phone.push(); note("phone push"); phoneStep = 1; retried = false
+            case 1: rows = phone.totals(); note("phone totals"); phoneStep = 2
+            case 2:
+                try phone.pull(); note("phone pull"); phoneStep = 3
+                if !retried, phone.unlisted(rows) { retried = true; phoneStep = 1 }
+            case 3: run = phone.running(); phoneStep = 4
+            default:
+                let changed = try phone.take(rows, run, now)
+                note("phone take \(shown(phone))"); phoneStep = changed ? 0 : 9
+                if let s = phone.superseded(now) { server.close(s.id, s.end) }
+                if phoneStep == 9 { phoneStep = 0 }
+            }
+        }
+        func shown(_ d: Device) -> String {
+            let all = ((try? d.all()) ?? []).filter { $0.device == d.name || $0.device == Ledger.added }.sorted { $0.startedAt < $1.startedAt }
+            return all.map { "\($0.device.prefix(1))[\(Int($0.startedAt.timeIntervalSince(start) / 60)),\($0.endedAt.map { "\(Int($0.timeIntervalSince(start) / 60))" } ?? "")]" }.joined(separator: " ")
+        }
+        func act() throws {
+            let onMac = rnd.flip(0.5), p = AddedSyncFuzzTests.projects[Int(rnd.upTo(3))]
+            if onMac {
+                if mac.asleep { if rnd.flip(0.5) { mac.asleep = false; try mac.apply(mac.tracker.setAsleep(false, at: now), now: now); note("mac wakes") }; return }
+                try mac.tick(now)
+                switch rnd.upTo(10) {
+                case ..<3: try mac.switchTo(p, at: now, now: now); note("mac switch")
+                case ..<5: try mac.stop(now); note("mac stop")
+                case ..<7.5: try mac.apply(mac.tracker.setAsleep(true, at: now), now: now); mac.asleep = true; note("mac sleeps"); if rnd.flip(0.5) { try mac.push() }
+                case ..<8.5: let on = !(mac.tracker.engine?.idle ?? false); try mac.apply(mac.tracker.setIdle(on, at: now), now: now); note("mac idle \(on)")
+                default: if let r = mac.phone { try mac.switchTo(r.projectID, at: now, now: now); note("mac continue here") }
+                }
+            } else {
+                switch rnd.upTo(10) {
+                case ..<4: try phone.act(.switchTo(projectID: p), now); note("phone switch")
+                case ..<7: try phone.act(.stop, now); note("phone stop")
+                case ..<8.5: try phone.act(.breakStart, now); note("phone break")
+                default: try phone.act(.breakEnd, now); note("phone resume")
+                }
+            }
+        }
+        func add() throws {
+            let onMac = rnd.flip(0.5)
+            guard !(onMac && mac.asleep) else { return }
+            if onMac { try mac.tick(now) } else { try PhoneLedger.closeExpired(phone.ctx, now: now, calendar: AddedSyncFuzzTests.cal) }
+            let end = now - rnd.upTo(rnd.flip(0.7) ? 4 * 3600 : 30 * 3600), from = max(start, end - 120 - rnd.upTo(2 * 3600))
+            guard end > from else { return }
+            let span = DateInterval(start: from, end: end), p = AddedSyncFuzzTests.projects[Int(rnd.upTo(3))]
+            let taken = onMac ? mac.recorded(now, sure: false) : phone.recorded(now, sure: false)
+            let made = try (onMac ? mac as Device : phone).add(span, project: p, taken: taken, now: now)
+            accepted += made
+            for m in made { note("\(onMac ? "mac" : "phone") adds [\(Int(m.start.timeIntervalSince(start) / 60)),\(Int(m.end.timeIntervalSince(start) / 60))]") }
+        }
+        func go() throws {
+            for _ in 0..<Int(20 + rnd.upTo(40)) {
+                now += [1, 20, 400, 3600, 6 * 3600][Int(rnd.upTo(5))] * (0.05 + rnd.unit())
+                switch rnd.upTo(10) {
+                case ..<3: try act()
+                case ..<4.5: try add()
+                case ..<7: try macSync()
+                case ..<9.5: try phoneSync()
+                default: if rnd.flip(0.5) { macStep = 0 } else { phoneStep = 0 } // the network goes
+                }
+            }
+            // Everybody awake, online and done.
+            note("-- end")
+            now += 60
+            if mac.asleep { mac.asleep = false; try mac.apply(mac.tracker.setAsleep(false, at: now), now: now) }
+            try settleAll()
+            now += 60
+            if mac.tracker.isTracking { try mac.stop(now) }
+            try settleAll()
+            if PhoneLedger.open(phone.ctx) != nil { try phone.act(.stop, now) }
+            try settleAll()
+        }
+        func settleAll() throws {
+            macStep = 0; phoneStep = 0
+            for _ in 0..<4 { for _ in 0..<2 { now += 1; try macSync() }; for _ in 0..<15 { now += 1; try phoneSync() }; phoneStep = 0 }
+        }
+        /// The merge's own fault, not added time's: a Mac stint's tail begins where the phone switched, the phone's stint then yields to
+        /// it on the tie and goes to nothing, recorded time and all. What was under that stint is told apart here, and counted.
+        func underTieFault(_ d: DateInterval) throws -> Bool {
+            let tails = try mac.all().filter { $0.device == Ledger.mac && $0.id.uuid.6 >> 4 == 5 } // derived ids are version 5
+            return phone.own.contains { p in
+                p.endedAt.map { $0.timeIntervalSince(p.startedAt) <= Stint.tie } ?? false && d.start >= p.startedAt - Stint.tie && d.end < p.startedAt + 86400
+                    && tails.contains { abs($0.startedAt.timeIntervalSince(p.startedAt)) <= Stint.tie }
+            }
+        }
+        /// Accepted time that neither added rows nor stints hold in the end, pieces under a minute left out.
+        func lost() throws -> [DateInterval] {
+            let held = try mac.all().filter { $0.device != Ledger.phone }.map { ($0.startedAt, $0.endedAt ?? now) }
+                + phone.own.map { ($0.startedAt, $0.endedAt ?? now) }
+            return accepted.flatMap { freeTime(in: $0, occupied: held.map { DateInterval(start: $0, end: max($0, $1)) }) }
+                .filter { $0.duration > 60.01 }
+        }
+    }
+
+    @Test func noAddedSecondIsLostUnlessAStintHoldsIt() throws {
+        var bad = 0, added = 0, tie = 0
+        for i in 0..<Self.cases {
+            let w = try World(Self.seed &* 1_000_003 &+ UInt64(i))
+            try w.go()
+            added += w.accepted.count
+            let all = try w.lost(), lost = try all.filter { try !w.underTieFault($0) }
+            tie += all.count - lost.count
+            if !lost.isEmpty {
+                bad += 1
+                if bad <= 3 {
+                    Issue.record("case \(i): lost \(lost.map { "[\($0.start.timeIntervalSince(w.start) / 60), \($0.end.timeIntervalSince(w.start) / 60)]" })\n\(w.log.prefix(90).joined(separator: "\n"))")
+                }
+            }
+            let m = Ledger.addedRows(w.mac.ctx).map { [$0.id.uuidString, "\(Int(($0.startedAt.timeIntervalSince(w.start) * 1000).rounded()))", "\(Int(($0.endedAt!.timeIntervalSince(w.start) * 1000).rounded()))"] }
+            let p = Ledger.addedRows(w.phone.ctx).map { [$0.id.uuidString, "\(Int(($0.startedAt.timeIntervalSince(w.start) * 1000).rounded()))", "\(Int(($0.endedAt!.timeIntervalSince(w.start) * 1000).rounded()))"] }
+            #expect(Set(m.map { $0[0] }) == Set(p.map { $0[0] }), "case \(i): the devices differ")
+            // It settles down: another full exchange changes no added row.
+            let stamps = { Dictionary(uniqueKeysWithValues: Ledger.records(w.mac.ctx, device: Ledger.added, since: .distantPast).map { ($0.id, $0.updatedAt) }) }
+            let before = stamps()
+            try w.settleAll()
+            #expect(stamps() == before, "case \(i): still changing")
+            AddedTests.keep.removeLast(2)
+        }
+        print("fuzz: \(Self.cases) cases, \(added) pieces added, \(bad) cases lost time, \(tie) pieces lost with a stint of the phone's to the merge's tie fault, seed \(Self.seed)")
+        #expect(bad == 0, "\(bad) of \(Self.cases) cases lost time, \(added) pieces added, seed \(Self.seed)")
+    }
+}

@@ -9,6 +9,78 @@ public struct Taken: Equatable, Sendable {
     public init(projectID: UUID, span: DateInterval) { self.projectID = projectID; self.span = span }
 }
 
+// MARK: what is recorded (spec 2026-11-30 add time §4)
+
+/// A device pushes before it settles, so a stint it is about to cut reaches the other one whole, and what is trimmed off added
+/// time by such a stint never comes back. So the other device's stints count as their owner will leave them.
+/// `sure` (to trim): only what can't turn out otherwise. A piece the owner keeps after a cut reaches here as a row of its own,
+/// and takes its time then. Not `sure` (to say what is free): those pieces too, so nothing is added that they will take.
+public extension Ledger {
+    /// Closed by nobody (`auto`), only the first piece is left.
+    private static func settled(_ s: Stint, origin: Date, ours: [Stint], now: Date, auto: Bool, othersWinTies: Bool) -> [DateInterval] {
+        let pieces = s.yielding(to: ours, origin: origin, now: now, auto: auto, tailMin: nil, othersWinTies: othersWinTies)
+        let spans = pieces?.map { ($0.start, $0.end) } ?? [(s.startedAt, s.endedAt ?? now)]
+        return spans.map { DateInterval(start: $0, end: max($0, $1)) }
+    }
+
+    private static func atMidnight(_ end: Date, _ cal: PeriodCalendar) -> Bool { end == cal.dayInterval(containing: end).start }
+
+    /// When an open phone stint really ended: at something newer, or at midnight. nil while it is still running.
+    static func phoneEnd(_ r: SessionRecord, own: [SessionRecord], phones: [SessionRecord], now: Date, calendar cal: PeriodCalendar) -> Date? {
+        let newer = own.first { $0.startedAt.timeIntervalSince(r.startedAt) >= -Stint.tie }?.startedAt
+        let next = phones.first { $0.startedAt > r.startedAt }?.startedAt
+        return [newer, next, r.end(asOf: now, cal)].compactMap { $0 }.min().map { max($0, r.startedAt) }
+    }
+
+    /// Everything recorded, on the Mac. The phone never keeps a piece that has to be judged by use, so not `sure` is exactly what
+    /// it will keep. The window reaches past the earliest day time can be added to (6 days before today).
+    static func recordedOnMac(_ ctx: ModelContext, sure: Bool, now: Date, calendar cal: PeriodCalendar) -> [Taken] {
+        let since = now.addingTimeInterval(-settleWindow)
+        let own = records(ctx, device: mac, since: since), phones = records(ctx, device: phone, since: since)
+        let ours = own.map { $0.stint(asOf: now, cal) } // Stop markers too
+        func left(_ r: SessionRecord) -> [DateInterval] {
+            // One that runs is never stale: the phone has no heartbeat, so it goes on to now.
+            let end = max(r.startedAt, r.endedAt ?? phoneEnd(r, own: own, phones: phones, now: now, calendar: cal) ?? now)
+            // No end, or one given here: it may have been stopped long before, out of reach. What it last said is sure, no more.
+            let given = r.updatedAt < end && (atMidnight(end, cal) || (own + phones).contains { abs($0.startedAt.timeIntervalSince(end)) <= Stint.tie })
+            if sure, r.endedAt == nil || given { return [DateInterval(start: r.startedAt, end: min(end, max(r.startedAt, r.events.last?.at ?? r.startedAt)))] }
+            guard r.endedAt != nil else { return [DateInterval(start: r.startedAt, end: end)] }
+            return settled(r.stint(asOf: now, cal), origin: origin(of: r, in: phones, cal), ours: ours, now: now,
+                           auto: sure || atMidnight(end, cal), othersWinTies: true)
+        }
+        return (own.map { Taken(projectID: $0.projectID, span: DateInterval(start: $0.startedAt, end: max($0.startedAt, $0.endedAt ?? now))) }
+                + phones.flatMap { r in left(r).map { Taken(projectID: r.projectID, span: $0) } }).filter { $0.span.duration > 0 }
+    }
+
+    /// Everything recorded, on the phone. Whether the Mac was used enough to keep a piece after a stint of the phone's can't be told
+    /// from here, so one that midnight closed, or that still runs, counts up to that stint, as it does while it runs.
+    /// - mine: ids in the store that the feed may list too.
+    static func recordedOnPhone(_ ctx: ModelContext, feed: SessionFeed, mine: Set<UUID>, sure: Bool, now: Date, calendar cal: PeriodCalendar) -> [Taken] {
+        let own = records(ctx, device: phone, since: .distantPast), ours = own.map { $0.stint(asOf: now, cal) }
+        let rows = feed.rows.filter { !mine.contains($0.sessionID) }
+        func origin(_ start: Date, _ project: UUID) -> Date { // as Ledger.origin, from the feed
+            var start = start
+            while start == cal.dayInterval(containing: start).start,
+                  let before = rows.first(where: { $0.projectID == project && $0.endedAt == start && $0.startedAt < start }) { start = before.startedAt }
+            return start
+        }
+        var out = own.map { Taken(projectID: $0.projectID, span: DateInterval(start: $0.startedAt, end: max($0.startedAt, $0.end(asOf: now, cal) ?? now))) }
+        for r in rows {
+            guard let end = r.endedAt else { continue }
+            out += settled(Stint(id: r.sessionID, startedAt: r.startedAt, endedAt: end), origin: origin(r.startedAt, r.projectID), ours: ours, now: now,
+                           auto: sure || atMidnight(end, cal), othersWinTies: false).map { Taken(projectID: r.projectID, span: $0) }
+        }
+        if let r = feed.running, !mine.contains(r.id),
+           let left = settled(Stint(id: r.id, startedAt: r.startedAt, endedAt: nil), origin: origin(r.startedAt, r.projectID), ours: ours, now: now,
+                              auto: true, othersWinTies: false).first {
+            // It may have gone quiet long before that, or have been stopped since it was last heard of.
+            let end = sure || r.isStale(at: left.end) ? min(left.end, r.lastSeen) : left.end
+            out.append(Taken(projectID: r.projectID, span: DateInterval(start: r.startedAt, end: max(r.startedAt, end))))
+        }
+        return out.filter { $0.span.duration > 0 }
+    }
+}
+
 // MARK: added time (spec 2026-11-30 add time §3, §4)
 
 public extension Ledger {
@@ -55,7 +127,8 @@ public extension Ledger {
 
     /// Stamps `updatedAt` on a whole ms (what the wire keeps), after the row's last stamp and not before `now`. Even ms for the
     /// Mac and odd for the phone, so two devices editing at the same instant never tie and last-write-wins always has a winner.
-    private static func set(_ r: SessionRecord, _ s: DateInterval, device: String, now: Date) {
+    /// A trim gives no `now`: just after the row's own stamp, it loses to whatever a person does to the row, before or after.
+    private static func set(_ r: SessionRecord, _ s: DateInterval, device: String, now: Date = .distantPast) {
         r.startedAt = s.start; r.endedAt = s.end
         r.setTotals(sessionTotals(start: s.start, end: s.end, events: []))
         func ms(_ d: Date) -> Int64 { Int64((d.timeIntervalSince1970 * 1000).rounded()) }
@@ -91,12 +164,12 @@ public extension Ledger {
             guard !hits.isEmpty else { kept.append(was); continue }
             let free = freeTime(in: was, occupied: hits)
             changed = true
-            set(r, free.first ?? DateInterval(start: was.start, duration: 0), device: device, now: now)
+            set(r, free.first ?? DateInterval(start: was.start, duration: 0), device: device)
             if let first = free.first { kept.append(first) }
             for p in free.dropFirst() {
                 let id = SyncIDs.derived(r.id, "added", Int((p.start.timeIntervalSince1970 * 1000).rounded()))
                 guard try ctx.fetchCount(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })) == 0 else { continue }
-                insert(ctx, r.projectID, p, createdAt: r.createdAt, device: device, now: now).id = id
+                insert(ctx, r.projectID, p, createdAt: r.createdAt, device: device, now: r.updatedAt).id = id
                 kept.append(p)
             }
         }

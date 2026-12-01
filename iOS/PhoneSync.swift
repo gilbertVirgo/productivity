@@ -258,10 +258,8 @@ final class PhoneSync {
             do {
                 await finishPending()
                 try await engine.push(userID: userID)
-                // Before the pull: totals don't say whose a row is, so an added row must already be in the store when they're read.
                 // Reaches back past the week: what the Mac did on Sunday still has to be settled on Monday.
-                let rows = try await engine.sessionTotals(since: min(cal.weekInterval(containing: .now).start, Date.now.addingTimeInterval(-Ledger.settleWindow)))
-                try await engine.pull()
+                let rows = try await engine.totalsThenPull(since: min(cal.weekInterval(containing: .now).start, Date.now.addingTimeInterval(-Ledger.settleWindow)))
                 var run = try await engine.runningSession(skipping: ownIDs)
                 let dayStart = cal.dayInterval(containing: .now).start
                 let events = try await engine.events(of: rows.filter { $0.endedAt != nil && $0.startedAt >= dayStart }.map(\.sessionID))
@@ -286,7 +284,7 @@ final class PhoneSync {
     func take(_ rows: [SessionTotalsRow], running run: RunningSession?, events: [SessionEventRow], now: Date) throws -> Bool {
         feed.rows = rows; feed.events = events; feed.running = run
         let settled = try PhoneLedger.settle(ctx, mac: settleOthers, now: now, calendar: cal)
-        let trimmed = whole { try Ledger.trimAdded($0, recorded: recorded(now: now).map(\.span), device: Ledger.phone, now: now) } ?? false
+        let trimmed = whole { try Ledger.trimAdded($0, recorded: recorded(now: now, sure: true).map(\.span), device: Ledger.phone, now: now) } ?? false
         apply(week: rows, running: run, events: events, now: now)
         return settled || trimmed
     }
@@ -571,15 +569,8 @@ final class PhoneSync {
 
 extension PhoneSync {
     /// Everything recorded, by either device.
-    private func recorded(now: Date) -> [Taken] {
-        let ids = localIDs
-        func taken(_ p: UUID, _ a: Date, _ b: Date) -> Taken { Taken(projectID: p, span: DateInterval(start: a, end: max(a, b))) }
-        var out = Ledger.records(ctx, device: Ledger.phone, since: .distantPast).map { taken($0.projectID, $0.startedAt, $0.end(asOf: now, cal) ?? now) }
-        out += feed.rows.filter { !ids.contains($0.sessionID) }.compactMap { r in r.endedAt.map { taken(r.projectID, r.startedAt, $0) } }
-        if let r = feed.running, !ids.contains(r.id) {
-            out.append(taken(r.projectID, r.startedAt, superseded(now: now)?.end ?? (r.isStale(at: now) ? r.lastSeen : now)))
-        }
-        return out.filter { $0.span.duration > 0 }
+    private func recorded(now: Date, sure: Bool = false) -> [Taken] {
+        Ledger.recordedOnPhone(ctx, feed: feed, mine: localIDs, sure: sure, now: now, calendar: cal)
     }
 
     /// Everything that is already somebody's: recorded, or added before.

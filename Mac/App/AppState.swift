@@ -198,7 +198,7 @@ final class AppState {
         refreshPhone(now: now)
         if let yielded, phone == nil { switchTo(yielded, at: now) } // it was in use here all along
         // After the merge, and only when it went through: trimmed time doesn't come back.
-        if merged, whole({ try Ledger.trimAdded($0, recorded: recorded(now: now).map(\.span), device: Ledger.mac, now: now) }) == true {
+        if merged, whole({ try Ledger.trimAdded($0, recorded: recorded(now: now, sure: true).map(\.span), device: Ledger.mac, now: now) }) == true {
             refreshLead(); onSessionClosed?()
         }
         offerToContinue(attended: attended, now: now)
@@ -210,7 +210,7 @@ final class AppState {
         let own = Ledger.records(ctx, device: Ledger.mac, since: since), phones = Ledger.records(ctx, device: Ledger.phone, since: since)
         var open: SessionRecord?
         for r in phones where r.endedAt == nil {
-            guard let e = phoneEnd(r, own: own, phones: phones, now: now) else { open = r; continue }
+            guard let e = Ledger.phoneEnd(r, own: own, phones: phones, now: now, calendar: calendar) else { open = r; continue }
             r.endedAt = e; r.endKind = StretchEnd.stopped.rawValue
             r.setTotals(sessionTotals(start: r.startedAt, end: e, events: r.events)) // not dirty: the phone owns it
             toClose[r.id] = e
@@ -218,13 +218,6 @@ final class AppState {
         ctx.saveLogged()
         phone = open.map(RunningSession.init)
         if phone == nil { keptOnPhone = false; asksToContinue = false }
-    }
-
-    /// When an open phone stint really ended: at something newer, or at midnight. nil while it is still running.
-    private func phoneEnd(_ r: SessionRecord, own: [SessionRecord], phones: [SessionRecord], now: Date) -> Date? {
-        let newer = own.first { $0.startedAt.timeIntervalSince(r.startedAt) >= -Stint.tie }?.startedAt
-        let next = phones.first { $0.startedAt > r.startedAt }?.startedAt
-        return [newer, next, r.end(asOf: now, calendar)].compactMap { $0 }.min().map { max($0, r.startedAt) }
     }
 
     private func offerToContinue(attended: Bool, now: Date) {
@@ -316,16 +309,8 @@ final class AppState {
         lead = run.map { Ledger.leadSec(ctx, projectID: $0.0, startedAt: $0.1) } ?? 0
     }
 
-    /// Everything recorded, by either device. The window reaches past the earliest day time can be added to (6 days before today).
-    private func recorded(now: Date) -> [Taken] {
-        let since = now.addingTimeInterval(-Ledger.settleWindow)
-        let own = Ledger.records(ctx, device: Ledger.mac, since: since), phones = Ledger.records(ctx, device: Ledger.phone, since: since)
-        func taken(_ r: SessionRecord, _ end: Date?) -> Taken {
-            Taken(projectID: r.projectID, span: DateInterval(start: r.startedAt, end: max(r.startedAt, r.endedAt ?? end ?? now)))
-        }
-        // A running phone stint is never stale: the phone has no heartbeat, so it goes on to now.
-        return (own.map { taken($0, nil) } + phones.map { taken($0, phoneEnd($0, own: own, phones: phones, now: now)) }).filter { $0.span.duration > 0 }
-    }
+    /// Everything recorded, by either device.
+    private func recorded(now: Date, sure: Bool = false) -> [Taken] { Ledger.recordedOnMac(ctx, sure: sure, now: now, calendar: calendar) }
 
     /// Everything that is already somebody's: recorded, or added before.
     func taken(now: Date) -> [Taken] {

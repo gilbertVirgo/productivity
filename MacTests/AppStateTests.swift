@@ -341,6 +341,59 @@ import StintData
         #expect(Ledger.addedRows(c).map(\.focusedSec) == [1800])
     }
 
+    /// The phone's row as its next push leaves it here: a pull mirrors it over whatever this Mac had made of it.
+    @MainActor func pull(_ c: ModelContext, _ r: SessionRecord, to end: Date?, _ events: [SessionEvent]? = nil) throws {
+        var w = Mapping.row(r, userID: UUID())
+        w.endedAt = end; w.endKind = end.map { _ in StretchEnd.stopped.rawValue }; w.updatedAt = max(end ?? .distantPast, r.updatedAt + 1)
+        Mapping.mirror(w, events: events ?? r.events, into: r)
+        try c.save()
+    }
+    /// The phone pushes before it settles, so a row it is about to cut arrives whole. Added time that only such a row touches
+    /// stays (C1a): ended by the phone at midnight or by hand, after a Stop on this Mac or a stint of its own.
+    @MainActor @Test(arguments: [false, true], [39600.0, 14400]) func aPhoneRowAboutToBeCutTakesNothing(takenOver: Bool, end: Double) throws {
+        let (app, c, a, b, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        let t = noon + 3600, hour = 3600.0 // 13:00 and on; 39600 later is midnight
+        let p = try phoneStint(c, a, t - 2 * hour)
+        app.settle(attended: false, now: t - hour)
+        if takenOver {
+            app.switchTo(b, at: t - hour)
+            app.run { $0.stop(at: t) }
+        } else {
+            let m = try Ledger.openStretch(c, projectID: a.id, startedAt: t) // what stopPhone() writes
+            m.endedAt = t; m.endKind = StretchEnd.stopped.rawValue; try c.save()
+        }
+        let cut = takenOver ? t - hour : t
+        app.settle(attended: false, now: t + 60)
+        #expect(p.endedAt == cut && app.phone == nil)
+        // A manual end after a stint of this Mac's leaves the phone what came after: only a Stop, or midnight, takes that.
+        guard !(takenOver && end == 14400) else { return }
+        let free = app.taken(now: t + 3 * hour).map(\.span)
+        let x = try #require(try Ledger.addTime(c, projectID: b.id, in: DateInterval(start: t + hour, end: t + 2.5 * hour), taken: free, device: Ledger.mac, now: t + 3 * hour).first)
+        #expect(x.focusedSec == 5400)
+        try pull(c, p, to: t + end) // pushed before the phone settled
+        app.settle(attended: false, now: noon + 43200 + 8 * hour)
+        #expect(x.focusedSec == 5400 && x.endedAt == t + 2.5 * hour, "taken by the row the phone is about to cut")
+        // What is free is told the same way: this Mac knows exactly what the phone will keep.
+        let spans = app.taken(now: noon + 43200 + 8 * hour).filter { $0.projectID == a.id }.map(\.span)
+        #expect(spans == [DateInterval(start: t - 2 * hour, end: cut)])
+        try pull(c, p, to: cut)
+        app.settle(attended: false, now: noon + 43200 + 8 * hour + 30)
+        #expect(x.focusedSec == 5400 && Ledger.addedRows(c).map(\.id) == [x.id])
+    }
+
+    /// A phone stint that runs may have been stopped out of reach, long before: it trims no further than it is known to reach.
+    @MainActor @Test func aPhoneStintTrimsOnlyAsFarAsItIsKnownToReach() throws {
+        let (app, c, a, b, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        let p = try phoneStint(c, a, noon)
+        try added(c, b.id, noon + 1800, noon + 3600)
+        app.settle(attended: false, now: noon + 7200)
+        #expect(Ledger.addedRows(c).map(\.focusedSec) == [1800])
+        #expect(app.taken(now: noon + 7200).filter { $0.projectID == a.id }.map(\.span) == [DateInterval(start: noon, end: noon + 7200)])
+        try pull(c, p, to: noon + 2700) // and then it is known
+        app.settle(attended: false, now: noon + 7230)
+        #expect(Ledger.addedRows(c).map(\.focusedSec) == [900])
+    }
+
     @MainActor @Test func leadFollowsATrim() throws {
         let (app, c, a, b, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
         try added(c, a.id, noon, noon + 1200)

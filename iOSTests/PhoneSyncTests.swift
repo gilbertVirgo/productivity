@@ -322,6 +322,46 @@ import Supabase
         #expect(try s.take([row(r)], running: later, events: [], now: noon + 60) == false)
     }
 
+    /// The Mac pushes before it settles, so a row it is about to cut arrives whole. Added time that only such a row touches stays
+    /// (C1b): closed by midnight when it wakes, or by hand before its first sync.
+    @Test(arguments: [true, false]) func aMacRowAboutToBeCutTakesNothing(byMidnight: Bool) throws {
+        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        let h = 3600.0, t = noon // the Mac tracks from 9, lid closed at 10; the phone 10 to 11
+        let run = mac(p.id, t - 3 * h, seen: t - 2 * h)
+        try own(c, p.id, t - 2 * h, t - h)
+        _ = try s.take([], running: run, events: [], now: t + 2 * h)
+        let x = try #require(try Ledger.addTime(c, projectID: p.id, in: DateInterval(start: t + h, end: t + 2 * h), taken: s.taken(now: t + 2 * h).map(\.span), device: Ledger.phone, now: t + 2 * h).first)
+        #expect(x.focusedSec == 3600)
+        // Opened again: `splitAtMidnight` (or a Stop right away) closes it and pushes it as it was.
+        func macRow(to end: Date) -> SessionTotalsRow {
+            SessionTotalsRow(sessionID: run.id, projectID: p.id, startedAt: run.startedAt, endedAt: end, focusedSec: 3600, breakSec: 0)
+        }
+        let now = byMidnight ? t + 21 * h : t + 7 * h
+        _ = try s.take([macRow(to: byMidnight ? t + 12 * h : t + 6.5 * h)], running: nil, events: [], now: now)
+        #expect(x.focusedSec == 3600 && x.endedAt == t + 2 * h, "taken by the row the Mac is about to cut")
+        _ = try s.take([macRow(to: t - 2 * h)], running: nil, events: [], now: now + 2)
+        #expect(x.focusedSec == 3600 && Ledger.addedRows(c).map(\.id) == [x.id])
+        #expect(s.taken(now: now + 2).filter { $0.span.start == run.startedAt }.map(\.span.end) == [t - 2 * h])
+    }
+
+    /// Nor does what midnight split off it, which the Mac cuts by what came before: still running, or closed by the next midnight.
+    @Test func aMacRowSplitAtMidnightAndAboutToBeCutTakesNothing() throws {
+        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        let h = 3600.0, t = noon, day = t + 12 * h
+        let run = mac(p.id, t - 3 * h, seen: t - 2 * h)
+        try own(c, p.id, t - 2 * h, t - h)
+        _ = try s.take([], running: run, events: [], now: day + 9 * h)
+        let x = try #require(try Ledger.addTime(c, projectID: p.id, in: DateInterval(start: day + 7 * h, end: day + 8 * h), taken: s.taken(now: day + 9 * h).map(\.span), device: Ledger.phone, now: day + 9 * h).first)
+        #expect(x.focusedSec == 3600)
+        let first = SessionTotalsRow(sessionID: run.id, projectID: p.id, startedAt: run.startedAt, endedAt: day, focusedSec: 3600, breakSec: 0)
+        _ = try s.take([first], running: mac(p.id, day, seen: day + 10 * h, [SessionEvent(.sleep, at: day)]), events: [], now: day + 10 * h)
+        #expect(x.focusedSec == 3600, "taken by a stint that will turn out to be empty")
+        var cut = first; cut.endedAt = t - 2 * h
+        let second = macRow(p.id, day, day)
+        _ = try s.take([cut, second], running: nil, events: [], now: day + 10 * h + 2)
+        #expect(x.focusedSec == 3600 && Ledger.addedRows(c).map(\.id) == [x.id])
+    }
+
     @Test func leadFollowsWhatIsShownAndAddsUpToTheSpan() async throws {
         let c = try ctx(), p = try project(c), q = Project(name: "Halden"); c.insert(q); try c.save()
         let s = PhoneSync(context: c, defaults: defaults(), info: [:])

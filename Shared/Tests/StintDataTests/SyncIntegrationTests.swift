@@ -393,4 +393,43 @@ struct SyncIntegrationTests {
         #expect(Ledger.addedRows(phone).isEmpty)
         try await client.auth.signOut()
     }
+
+    /// Hours back from now, an hour long.
+    private func add(_ hours: Double, _ c: ModelContext, _ p: Project) throws -> SessionRecord {
+        try #require(try Ledger.addTime(c, projectID: p.id, in: DateInterval(start: .now.addingTimeInterval(-hours * 3600), duration: 3600),
+                                        taken: [], device: Ledger.mac, now: .now).first)
+    }
+
+    /// Time added on the Mac while the phone is between its two reads rests on a Mac stint the first read had not listed yet.
+    @Test func addedTimeIsNeverShownWithoutWhatItRestsOn() async throws {
+        let (client, uid) = try await signedInClient()
+        let mac = try ctx(), phone = try ctx()
+        let em = SyncEngine(client: client, context: mac, defaults: defaults())
+        let ep = SyncEngine(client: client, context: phone, defaults: defaults(), pushesProfile: false, device: Ledger.phone)
+        let p = Project(name: "Northwind"); mac.insert(p); try mac.save()
+        let week = Date.now.addingTimeInterval(-Ledger.settleWindow)
+        var made: SessionRecord?, marker: SessionRecord?, reads = 0
+        let rows = try await ep.totalsThenPull(since: week) {
+            reads += 1
+            guard made == nil else { return }
+            let s = SessionRecord(projectID: p.id, firstTaskID: nil, plannedMin: 0, startedAt: .now.addingTimeInterval(-10800), allowData: Data("[]".utf8))
+            s.endedAt = s.startedAt; s.endKind = StretchEnd.stopped.rawValue; s.updatedAt = .now; mac.insert(s); marker = s
+            made = try add(2, mac, p)
+            try await em.push(userID: uid)
+        }
+        let listed = Set(rows.map(\.sessionID))
+        #expect(Ledger.addedRows(phone).map(\.id) == [made!.id])
+        #expect(listed.contains(marker!.id) && listed.contains(made!.id))
+        #expect(reads == 2)
+        _ = try await ep.totalsThenPull(since: week) { reads += 1 }
+        #expect(reads == 3) // nothing new, so no second look
+        try Ledger.removeAdded(mac, made!, device: Ledger.mac, now: .now); try await em.push(userID: uid)
+        try Ledger.removeAdded(phone, #require(Ledger.addedRows(phone).first), device: Ledger.phone, now: .now)
+        _ = try await ep.totalsThenPull(since: week) { reads += 1 }
+        #expect(reads == 4) // removed is not missing
+        _ = try Ledger.addTime(phone, projectID: p.id, in: DateInterval(start: .now.addingTimeInterval(-18000), duration: 600), taken: [], device: Ledger.phone, now: .now)
+        _ = try await ep.totalsThenPull(since: week) { reads += 1 }
+        #expect(reads == 5) // nor is what the server hasn't been told yet
+        try await client.auth.signOut()
+    }
 }

@@ -32,6 +32,69 @@ import Core
         #expect(try Ledger.addTime(c, projectID: b, in: iv(0, 20), taken: [], device: Ledger.mac, now: at(91)).isEmpty)
     }
 
+    func row(_ c: ModelContext, _ device: String, _ from: Double, _ to: Double?, seen: Double? = nil, _ events: [SessionEvent] = []) throws {
+        let r = SessionRecord(projectID: device == Ledger.mac ? b : a, firstTaskID: nil, plannedMin: 0, startedAt: at(from), allowData: Data("[]".utf8))
+        r.device = device; r.endedAt = to.map(at); r.eventsData = try JSONEncoder().encode(events)
+        r.updatedAt = at(seen ?? to ?? from)
+        c.insert(r); try c.save()
+    }
+    func minutes(_ taken: [Taken], _ project: UUID) -> [[Double]] {
+        taken.filter { $0.projectID == project }.map { [$0.span.start, $0.span.end].map { $0.timeIntervalSince(t0) / 60 } }
+    }
+
+    /// The phone's stints as the Mac counts them (900 is midnight): to trim, and to say what is free.
+    @Test func whatThePhoneRecordedOnTheMac() throws {
+        func check(_ sure: [[Double]], _ free: [[Double]], now: Double = 800, _ line: Int = #line, _ make: (ModelContext) throws -> Void) throws {
+            let c = try ctx(); try make(c)
+            #expect(minutes(Ledger.recordedOnMac(c, sure: true, now: at(now), calendar: cal), a) == sure, "line \(line), sure")
+            #expect(minutes(Ledger.recordedOnMac(c, sure: false, now: at(now), calendar: cal), a) == free, "line \(line), free")
+        }
+        // Runs: it may have been stopped since it was last heard of.
+        try check([[0, 30]], [[0, 800]]) { try row($0, "ios", 0, nil, [SessionEvent(.breakStart, at: at(30))]) }
+        // Ended here, at what took over or at midnight, not by the phone.
+        try check([[60, 70]], [[0, 60], [60, 70]]) { try row($0, "ios", 0, 60, seen: 0); try row($0, "ios", 60, 70, seen: 70) }
+        try check([], [[0, 900]], now: 1000) { try row($0, "ios", 0, 900, seen: 0) }
+        // Ended by the phone, while this Mac's own stint still runs: the phone waits, and cuts it when that ends.
+        try check([[0, 30]], [[0, 60]]) { try row($0, "ios", 0, 60); try row($0, "mac", 30, nil) }
+        // Around a stint of this Mac's: the rest comes as a row of its own.
+        try check([[0, 30]], [[0, 30], [40, 60]]) { try row($0, "ios", 0, 60); try row($0, "mac", 30, 40) }
+        // After a Stop pressed here, or a start in the same second: the rest goes.
+        try check([[0, 30]], [[0, 30]]) { try row($0, "ios", 0, 60); try row($0, "mac", 30, 30) }
+        try check([], [[10, 60]]) { try row($0, "ios", 0, 60); try row($0, "mac", 0, 10) }
+        // Ended at midnight, by the phone: nothing after this Mac's stint is kept.
+        try check([[0, 30]], [[0, 30]], now: 1000) { try row($0, "ios", 0, 900, seen: 901); try row($0, "mac", 30, 40) }
+        // Split off at midnight: this Mac's stint is newer than where it was begun, so it goes as well.
+        try check([[0, 30]], [[0, 30]], now: 2400) {
+            try row($0, "ios", 0, 900, seen: 901); try row($0, "ios", 900, 2340, seen: 2341); try row($0, "mac", 30, 40)
+        }
+    }
+
+    /// The Mac's stints as the phone counts them.
+    @Test func whatTheMacRecordedOnThePhone() throws {
+        func check(_ sure: [[Double]], _ free: [[Double]], mac: [(Double, Double?)], seen: Double = 0, now: Double = 800, _ line: Int = #line, own: (Double, Double?)...) throws {
+            let c = try ctx(); var feed = SessionFeed()
+            for (x, y) in own { try row(c, "ios", x, y) }
+            for (x, y) in mac {
+                if let y { feed.rows.append(SessionTotalsRow(sessionID: UUID(), projectID: b, startedAt: at(x), endedAt: at(y), focusedSec: 0, breakSec: 0)) }
+                else { feed.running = RunningSession(id: UUID(), projectID: b, firstTaskID: nil, startedAt: at(x), lastSeen: at(seen), events: []) }
+            }
+            #expect(minutes(Ledger.recordedOnPhone(c, feed: feed, mine: [], sure: true, now: at(now), calendar: cal), b) == sure, "line \(line), sure")
+            #expect(minutes(Ledger.recordedOnPhone(c, feed: feed, mine: [], sure: false, now: at(now), calendar: cal), b) == free, "line \(line), free")
+        }
+        try check([[0, 799]], [[0, 800]], mac: [(0, nil)], seen: 799) // runs: it may have been stopped since it was last heard of
+        try check([[0, 600]], [[0, 600]], mac: [(0, nil)], seen: 600) // gone quiet
+        try check([[0, 29]], [[0, 30]], mac: [(0, nil)], seen: 29, own: (30, nil)) // taken over here
+        // Ended by hand, while a stint of the phone's still runs over it: the Mac cuts it when that ends.
+        try check([[0, 30]], [[0, 60]], mac: [(0, 60)], own: (30, nil))
+        // Around a stint of the phone's: the rest comes as a row of its own.
+        try check([[0, 30]], [[0, 30], [40, 60]], mac: [(0, 60)], own: (30, 40))
+        // Closed by midnight: whether the Mac was used enough to keep the rest can't be told from here.
+        try check([[0, 30]], [[0, 30]], mac: [(0, 900)], now: 1000, own: (30, 40))
+        // Split off at midnight: the phone's stint is newer than where it was begun.
+        try check([[0, 30]], [[0, 30]], mac: [(0, 900), (900, 2340)], now: 2400, own: (30, 40))
+        try check([[0, 30]], [[0, 30]], mac: [(0, 900), (900, nil)], seen: 1190, now: 1191, own: (30, 40))
+    }
+
     @Test func removing() throws {
         let c = try ctx()
         let r = try Ledger.addTime(c, projectID: a, in: iv(0, 60), taken: [], device: Ledger.mac, now: at(90))[0]
@@ -96,6 +159,17 @@ import Core
         try c.save()
         #expect(try !PhoneLedger.settle(c, mac: [], now: at(90), calendar: cal))
         #expect(PhoneLedger.open(c)?.startedAt == at(0))
+        // Stints over them: were they either device's, these would cut them or (as the other's) cut the running one.
+        let macs = [iv(-20, -15), iv(-40, -35)].map { Stint(id: UUID(), startedAt: $0.start, endedAt: $0.end) }
+        let added = Ledger.records(c, device: Ledger.added, since: .distantPast), were = added.map(\.endedAt)
+        #expect(try !PhoneLedger.settle(c, mac: macs, now: at(90), calendar: cal))
+        for d in [Ledger.mac, Ledger.phone] {
+            let others = Ledger.records(c, device: d == Ledger.mac ? Ledger.phone : Ledger.mac, since: .distantPast).map { $0.stint(asOf: at(90), cal) }
+            #expect(try !Ledger.settleClosed(c, device: d, others: others + macs + [Stint(id: UUID(), startedAt: at(15), endedAt: at(16))], now: at(90), calendar: cal) { _ in true })
+        }
+        #expect(PhoneLedger.open(c)?.startedAt == at(0) && added.map(\.endedAt) == were)
+        #expect(Ledger.recordedOnMac(c, sure: false, now: at(90), calendar: cal).map(\.span) == [iv(0, 90)])
+        #expect(Ledger.recordedOnPhone(c, feed: SessionFeed(), mine: [], sure: false, now: at(90), calendar: cal).map(\.span) == [iv(0, 90)])
     }
 
     @Test func adjoiningRecoversAFractionalStart() throws {
@@ -139,17 +213,15 @@ import Core
 
     func wire(_ d: Date) -> Date { (try! SyncCoding.decoder.decode([Date].self, from: SyncCoding.encoder.encode([d])))[0] }
 
-    /// Copies every added row of `from` into `to` the way a pull would: rounded times, newer `updatedAt` wins.
+    /// Copies every added row of `from` into `to` the way a push and a pull do: through Mapping and the wire's JSON, newer `updatedAt` wins.
     func exchange(_ from: ModelContext, _ to: ModelContext) throws {
-        for r in Ledger.records(from, device: Ledger.added, since: .distantPast) {
-            let id = r.id
+        for m in Ledger.records(from, device: Ledger.added, since: .distantPast) {
+            let r = try SyncCoding.decoder.decode(SessionRow.self, from: SyncCoding.encoder.encode(Mapping.row(m, userID: a))), id = r.id
             let mine = try to.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })).first
-            let c = mine ?? SessionRecord(projectID: r.projectID, firstTaskID: nil, plannedMin: 0, startedAt: wire(r.startedAt), allowData: Data("[]".utf8))
-            if mine == nil { c.id = id; to.insert(c) } else if wire(r.updatedAt) <= c.updatedAt { continue }
-            c.device = r.device; c.projectID = r.projectID; c.endKind = r.endKind
-            c.createdAt = wire(r.createdAt); c.updatedAt = wire(r.updatedAt)
-            c.startedAt = wire(r.startedAt); c.endedAt = r.endedAt.map(wire)
-            c.focusedSec = r.focusedSec
+            if let mine, mine.updatedAt >= r.updatedAt { continue } // as SyncEngine.pull
+            let c = mine ?? SessionRecord(projectID: r.projectID, firstTaskID: nil, plannedMin: 0, startedAt: r.startedAt, allowData: Data("[]".utf8))
+            if mine == nil { to.insert(c) }
+            Mapping.mirror(r, events: [], into: c)
         }
         try to.save()
     }
@@ -246,6 +318,60 @@ import Core
             try Ledger.removeAdded(c, r, device: Ledger.phone, now: now); let p = r.updatedAt
             try Ledger.removeAdded(c, r, device: Ledger.mac, now: now)
             #expect(r.updatedAt != p)
+        }
+    }
+
+    /// A person's edit beats a trim, however much later the trim is made: one made from a copy that hasn't heard of the removal
+    /// doesn't bring the row back. A piece it splits off does appear: it is a row nobody has removed (see the next test).
+    @Test(arguments: [(60.0, 240.0), (60, 90)], [true, false]) func aRemovalBeatsALaterTrim(stint: (Double, Double), trimmedByMac: Bool) throws {
+        let one = try ctx(), two = try ctx(), dev = trimmedByMac ? [Ledger.mac, Ledger.phone] : [Ledger.phone, Ledger.mac]
+        let r = try Ledger.addTime(one, projectID: a, in: iv(0, 180), taken: [], device: dev[0], now: at(190))[0]
+        try exchange(one, two)
+        let copy = try #require(Ledger.addedRows(two).first)
+        try Ledger.removeAdded(two, copy, device: dev[1], now: at(300))
+        #expect(try Ledger.trimAdded(one, recorded: [iv(stint.0, stint.1)], device: dev[0], now: at(305))) // later, not having heard
+        let piece = Ledger.addedRows(one).first { $0.id != r.id }
+        #expect((piece != nil) == (stint.1 < 180))
+        try exchange(one, two); try exchange(two, one)
+        for (c, d) in [(one, dev[0]), (two, dev[1])] {
+            #expect(try !Ledger.trimAdded(c, recorded: [iv(stint.0, stint.1)], device: d, now: at(306)))
+            #expect(spans(c) == (piece == nil ? [] : [[90, 180]]))
+        }
+        same(one, two)
+        // Removing the piece as well is final, whatever either device trims afterwards.
+        if let p = Ledger.addedRows(two).first { try Ledger.removeAdded(two, p, device: dev[1], now: at(310)) }
+        try Ledger.trimAdded(one, recorded: [iv(stint.0, stint.1), iv(100, 110)], device: dev[0], now: at(315))
+        try exchange(one, two); try exchange(two, one)
+        #expect(Ledger.addedRows(one).allSatisfy { $0.startedAt > at(109) } && Ledger.addedRows(two).count == Ledger.addedRows(one).count)
+        same(one, two)
+    }
+
+    /// Trimmed into two first, and removed on a device that still had it whole: what it knew is gone, the piece it didn't know stays.
+    @Test(arguments: [true, false]) func aRemovalAfterATrimLeavesTheDerivedPiece(trimmedByMac: Bool) throws {
+        let one = try ctx(), two = try ctx(), dev = trimmedByMac ? [Ledger.mac, Ledger.phone] : [Ledger.phone, Ledger.mac]
+        let r = try Ledger.addTime(one, projectID: a, in: iv(0, 180), taken: [], device: dev[0], now: at(190))[0]
+        try exchange(one, two)
+        #expect(try Ledger.trimAdded(one, recorded: [iv(60, 90)], device: dev[0], now: at(300)))
+        try Ledger.removeAdded(two, try #require(Ledger.addedRows(two).first), device: dev[1], now: at(305))
+        try exchange(one, two); try exchange(two, one)
+        for (c, d) in [(one, dev[0]), (two, dev[1])] {
+            #expect(try !Ledger.trimAdded(c, recorded: [iv(60, 90)], device: d, now: at(306)))
+            #expect(spans(c) == [[90, 180]] && !Ledger.addedRows(c).contains { $0.id == r.id })
+        }
+        same(one, two)
+    }
+
+    /// An automatic trim, and what it splits off, is stamped just after the row's own stamp: by parity 1 or 2 ms, never `now`.
+    @Test(arguments: [Ledger.mac, Ledger.phone]) func aTrimIsStampedJustAfterTheRow(device: String) throws {
+        let c = try ctx()
+        func ms(_ d: Date) -> Int64 { Int64((d.timeIntervalSince1970 * 1000).rounded()) }
+        for maker in [Ledger.mac, Ledger.phone] {
+            let r = try Ledger.addTime(c, projectID: a, in: iv(maker == Ledger.mac ? 0 : 200, maker == Ledger.mac ? 180 : 380), taken: [], device: maker, now: at(400))[0]
+            let was = ms(r.updatedAt)
+            #expect(try Ledger.trimAdded(c, recorded: [DateInterval(start: r.startedAt + 3600, duration: 1800)], device: device, now: at(1000)))
+            let piece = try #require(Ledger.addedRows(c).first { abs($0.startedAt.timeIntervalSince(r.startedAt + 5400)) < 1 })
+            #expect(ms(r.updatedAt) - was == (device == maker ? 2 : 1) && piece.updatedAt == r.updatedAt)
+            #expect(ms(r.updatedAt) % 2 == (device == Ledger.mac ? 0 : 1))
         }
     }
 

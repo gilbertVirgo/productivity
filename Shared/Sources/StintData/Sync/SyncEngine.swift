@@ -284,6 +284,21 @@ public final class SyncEngine {
             .gte("started_at", value: Self.iso(since)).order("started_at", ascending: true).execute().value
     }
 
+    /// What the server lists, then everything new. Totals go first: they don't say whose a row is, so an added row must be in
+    /// the store before they are shown.
+    public func totalsThenPull(since: Date, between: () async throws -> Void = {}) async throws -> [SessionTotalsRow] {
+        func read() async throws -> [SessionTotalsRow] {
+            let rows = try await sessionTotals(since: since)
+            try await between()
+            try await pull()
+            return rows
+        }
+        let rows = try await read(), listed = Set(rows.map(\.sessionID))
+        // Added between the two reads: what it rests on may be missing from the totals too, and a trim would take it. Look again.
+        let late = Ledger.addedRows(context).contains { $0.startedAt >= since && !$0.isDirty && !listed.contains($0.id) }
+        return late ? try await read() : rows
+    }
+
     /// Every event of the given sessions (the day line's stretches).
     public func events(of sessions: [UUID]) async throws -> [SessionEventRow] {
         // ponytail: one page (1000 rows) per 50 sessions; a day has tens of events. Page it if a line ever comes up short.
