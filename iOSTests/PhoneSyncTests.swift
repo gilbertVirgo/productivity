@@ -4,6 +4,7 @@ import AuthenticationServices
 import SwiftData
 import Core
 import StintData
+import Supabase
 @testable import Stint
 
 @MainActor @Suite struct PhoneSyncTests {
@@ -321,15 +322,15 @@ import StintData
         #expect(try s.take([row(r)], running: later, events: [], now: noon + 60) == false)
     }
 
-    @Test func leadFollowsWhatIsShownAndKeepsFractions() async throws {
+    @Test func leadFollowsWhatIsShownAndAddsUpToTheSpan() async throws {
         let c = try ctx(), p = try project(c), q = Project(name: "Halden"); c.insert(q); try c.save()
         let s = PhoneSync(context: c, defaults: defaults(), info: [:])
         try added(c, p.id, noon - 5400, noon - 3600.4)
         let run = mac(p.id, noon - 3600.4, seen: noon)
         s.apply(week: [], running: run, now: noon)
-        #expect(abs(s.lead - 1799.6) < 0.001)
+        #expect(s.lead == 1799) // whole seconds from noon - 5400 to noon - 3601, where Core starts the stint
         #expect(run.totals(at: noon).focusedSec == 3601) // Core's whole-second rule floors the start
-        #expect(LiveActivities.focusedSec(run, lead: s.lead, now: noon) == 3601 + 1800) // 1799.6 rounds, never floors
+        #expect(LiveActivities.focusedSec(run, lead: s.lead, now: noon) == 3600 + 1800) // the true span
         #expect(LiveActivities.focusedSec(run, lead: 0, now: noon) == 3601)
         s.running = mac(q.id, noon, seen: noon); #expect(s.lead == 0) // as a switch shows it, before any rebuild
         s.running = run; #expect(s.lead > 0)
@@ -376,5 +377,83 @@ import StintData
         #expect(!s.removeAdded(r)); #expect(try there())
         _ = try s.take([macRow(pid, noon - 5400, noon - 3600)], running: nil, events: [], now: noon); #expect(try there())
         #expect(Ledger.addedRows(c).map(\.endedAt) == [noon - 1800] && Ledger.addedRows(c).map(\.isDirty) == [true])
+    }
+}
+
+private final class MemoryStorage: AuthLocalStorage, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String: Data] = [:]
+    func store(key: String, value: Data) throws { lock.withLock { items[key] = value } }
+    func retrieve(key: String) throws -> Data? { lock.withLock { items[key] } }
+    func remove(key: String) throws { lock.withLock { items[key] = nil } }
+}
+
+/// Spec 2026-11-30 add time §7, "phone with totals and pull interleaved", on the local stack. `refresh` can't be paused between
+/// its reads, so this makes the same engine calls in its order, with the Mac's edit in between, and hands them to the same `take`.
+@MainActor @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["STINT_SUPABASE_URL"] != nil))
+struct PhoneSyncIntegrationTests {
+    static var containers: [ModelContainer] = []
+    func ctx() throws -> ModelContext {
+        let c = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        Self.containers.append(c)
+        return c.mainContext
+    }
+    func defaults() -> UserDefaults { UserDefaults(suiteName: "phone-int-\(UUID())")! }
+
+    @Test func timeAddedOnTheMacBetweenTotalsAndPullCountsOnceAndCutsNothing() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let client = SupabaseClient(
+            supabaseURL: URL(string: env["STINT_SUPABASE_URL"]!)!, supabaseKey: env["STINT_SUPABASE_ANON_KEY"]!,
+            options: .init(db: .init(encoder: SyncCoding.encoder, decoder: SyncCoding.decoder),
+                           auth: .init(storage: MemoryStorage(), emitLocalSessionAsInitialSession: true)))
+        let uid = try await client.auth.signUp(email: "phone-\(UUID())@test.local", password: UUID().uuidString).user.id
+        let mac = try ctx(), phone = try ctx()
+        let em = SyncEngine(client: client, context: mac, defaults: defaults())
+        let ep = SyncEngine(client: client, context: phone, defaults: defaults(), pushesProfile: false, device: Ledger.phone)
+        let p = Project(name: "Northwind"); mac.insert(p); try mac.save()
+        try await em.push(userID: uid)
+        try await ep.pull()
+        let t = Date.now
+        let stint = SessionRecord(projectID: p.id, firstTaskID: nil, plannedMin: 0, startedAt: t - 3600, allowData: Data("[]".utf8))
+        stint.device = Ledger.phone; stint.endedAt = t - 1800; stint.endKind = StretchEnd.stopped.rawValue
+        stint.setTotals(sessionTotals(start: t - 3600, end: t - 1800, events: []))
+        phone.insert(stint); try phone.save()
+        let s = PhoneSync(context: phone, defaults: defaults(), info: [:])
+        func pass(between: () async throws -> Void = {}) async throws -> (rows: [SessionTotalsRow], changed: Bool) {
+            try await ep.push(userID: uid)
+            let rows = try await ep.sessionTotals(since: t - Ledger.settleWindow)
+            try await between()
+            try await ep.pull()
+            let run = try await ep.runningSession(skipping: [stint.id])
+            return (rows, try s.take(rows, running: run, events: [], now: .now))
+        }
+
+        // The Mac hasn't heard of the phone's stint, and adds time over it after the phone has read its totals.
+        var made: SessionRecord?
+        let first = try await pass {
+            made = try #require(try Ledger.addTime(mac, projectID: p.id, in: DateInterval(start: t - 5400, end: t - 2400), taken: [], device: Ledger.mac, now: .now).first)
+            try await em.push(userID: uid)
+        }
+        let id = try #require(made?.id)
+        #expect(!first.rows.contains { $0.sessionID == id } && first.changed) // pulled, then trimmed off the stint
+        // The wire keeps whole milliseconds: what came back through it differs from `t` by less than one.
+        func near(_ a: Date?, _ b: Date) -> Bool { a.map { abs($0.timeIntervalSince(b)) < 0.001 } ?? false }
+        func near(_ a: [DateInterval], _ b: [DateInterval]) -> Bool { a.count == b.count && zip(a, b).allSatisfy { near($0.start, $1.start) && near($0.end, $1.end) } }
+        func check() {
+            #expect(near(stint.startedAt, t - 3600) && near(stint.endedAt, t - 1800) && stint.focusedSec == 1800)
+            #expect(Ledger.records(phone, device: Ledger.phone, since: .distantPast).count == 1)
+            #expect(near(s.taken(now: .now).map(\.span), [DateInterval(start: t - 3600, end: t - 1800), DateInterval(start: t - 5400, end: t - 3600)]))
+            #expect(s.settleOthers.isEmpty)
+        }
+        check()
+
+        // The next pass reads totals that list the row: still counted once, still nobody's stint.
+        let second = try await pass()
+        #expect(second.rows.contains { $0.sessionID == id } && second.rows.contains { $0.sessionID == stint.id } && !second.changed)
+        check()
+        if Calendar.current.isDate(t - 5400, inSameDayAs: t) { #expect(s.snapshot?.todayFocusedSec == 3600) }
+        try await em.pull()
+        #expect(Ledger.addedRows(mac).count == 1 && near(Ledger.addedRows(mac).first?.endedAt, t - 3600)) // and the Mac has the trim
+        try await client.auth.signOut()
     }
 }

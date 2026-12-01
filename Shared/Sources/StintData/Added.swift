@@ -84,12 +84,24 @@ public extension Ledger {
         return changed
     }
 
-    /// Seconds from the start of the earliest added row of a chain leading straight into a stint of the same project to that stint's
-    /// start, so `startedAt - adjoining` is where the added time really begins. 0 when nothing adjoins.
-    static func adjoining(_ ctx: ModelContext, projectID: UUID, startedAt: Date) -> TimeInterval {
+    /// Where the chain of added rows leading straight into a stint of the same project begins: the earliest such row's start,
+    /// or `startedAt` when nothing adjoins.
+    static func chainStart(_ ctx: ModelContext, projectID: UUID, startedAt: Date) -> Date {
         let rows = addedRows(ctx).filter { $0.projectID == projectID }
         var start = startedAt
         while let r = rows.first(where: { abs($0.endedAt!.timeIntervalSince(start)) <= Stint.tie && $0.startedAt < start }) { start = r.startedAt }
-        return startedAt.timeIntervalSince(start)
+        return start
+    }
+
+    /// Seconds from `chainStart` to the stint's start, fractions kept: for showing where the time really begins ("since").
+    /// Never add it to a total; use `leadSec`.
+    static func adjoining(_ ctx: ModelContext, projectID: UUID, startedAt: Date) -> TimeInterval {
+        startedAt.timeIntervalSince(chainStart(ctx, projectID: projectID, startedAt: startedAt))
+    }
+
+    /// Whole seconds of added time to add to a running stint's totals (dial, Live Activity, any running figure). Core's
+    /// whole-second rule floors both ends, so the stint's totals plus this are exactly the span from the chain's start.
+    static func leadSec(_ ctx: ModelContext, projectID: UUID, startedAt: Date) -> Int {
+        sessionTotals(start: chainStart(ctx, projectID: projectID, startedAt: startedAt), end: startedAt, events: []).focusedSec
     }
 }

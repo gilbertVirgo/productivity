@@ -71,7 +71,7 @@ final class LiveActivities {
 
     /// Makes the activities match the session feed: one for the running session, none otherwise.
     /// `force` also ends young activities (sign-out).
-    func reconcile(running: RunningSession?, project: Project?, taskTitle: String? = nil, dayRev: Int? = nil, lead: TimeInterval = 0, now: Date, force: Bool = false) async {
+    func reconcile(running: RunningSession?, project: Project?, taskTitle: String? = nil, dayRev: Int? = nil, lead: Int = 0, now: Date, force: Bool = false) async {
         let all = Activity<StintActivityAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
         for a in all { firstSeen[a.id] = firstSeen[a.id] ?? now }
         // The Mac's `.end` push can end an activity behind our back: forget a kept one that's gone.
@@ -108,9 +108,9 @@ final class LiveActivities {
         }
     }
 
-    /// Added time leading straight into a stint is shown as part of it.
-    nonisolated static func focusedSec(_ r: RunningSession, lead: TimeInterval, now: Date) -> Int {
-        r.totals(at: now).focusedSec + Int(lead.rounded())
+    /// Added time leading straight into a stint is shown as part of it. `lead` comes from `Ledger.leadSec`.
+    nonisolated static func focusedSec(_ r: RunningSession, lead: Int, now: Date) -> Int {
+        r.totals(at: now).focusedSec + lead
     }
 
     // Activity isn't Sendable: look it up again off the main actor instead of sending it.

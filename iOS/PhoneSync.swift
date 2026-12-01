@@ -20,7 +20,7 @@ final class PhoneSync {
     var lastError: String?
     var running: RunningSession? { didSet { setLead() } } // on every set, equal or not: `rebuild` relies on it after an edit
     /// Seconds of added time leading straight into the running stint: it and they show as one.
-    private(set) var lead: TimeInterval = 0
+    private(set) var lead = 0
     var snapshot: WidgetSnapshot?
     @ObservationIgnored private var feed = SessionFeed()
     private var plan: DayPlan?
@@ -364,7 +364,7 @@ final class PhoneSync {
             sessions: sessions, pointsToday: ledger + live, now: now, calendar: cal)
     }
 
-    private func setLead() { lead = running.map { Ledger.adjoining(ctx, projectID: $0.projectID, startedAt: $0.startedAt) } ?? 0 }
+    private func setLead() { lead = running.map { Ledger.leadSec(ctx, projectID: $0.projectID, startedAt: $0.startedAt) } ?? 0 }
 
     /// Hands the snapshot to the widgets (spec §6.9: refresh on foreground and on realtime updates).
     private func publish() {

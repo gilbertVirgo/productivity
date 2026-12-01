@@ -106,6 +106,23 @@ import Core
         #expect(abs(running.addingTimeInterval(-Ledger.adjoining(c, projectID: a, startedAt: running)).timeIntervalSince(s)) < 0.01)
     }
 
+    /// Stint plus lead is the true span from where the added time begins, by Core's whole-second rule, whatever the fractions.
+    @Test(arguments: [0.4, 0.6, 0.999, 0.0, 0.001]) func leadAndStintAddUpToTheWholeSpan(frac: Double) throws {
+        func whole(_ d: Date) -> Int { Int(floor(d.timeIntervalSince1970)) }
+        for other in [0.4, 0.6, 0.999, 0.0, 0.001] {
+            let c = try ctx()
+            let from = at(10) + frac, mid = at(20) + other, start = at(30) + other.squareRoot() // two rows, then the stint
+            _ = try Ledger.addTime(c, projectID: a, in: DateInterval(start: from, end: mid), taken: [], device: Ledger.mac, now: at(90))
+            _ = try Ledger.addTime(c, projectID: a, in: DateInterval(start: mid, end: start), taken: [], device: Ledger.mac, now: at(91))
+            #expect(Ledger.chainStart(c, projectID: a, startedAt: start) == from)
+            for now in [start + 100, start + 100.5, at(40) + frac] {
+                let stint = sessionTotals(start: start, end: now, events: []).focusedSec
+                #expect(stint + Ledger.leadSec(c, projectID: a, startedAt: start) == whole(now) - whole(from), "\(frac) \(other) \(now)")
+            }
+            #expect(Ledger.leadSec(c, projectID: b, startedAt: start) == 0)
+        }
+    }
+
     @Test func wireRoundingBetweenAddedRowsIsNotATrim() throws {
         let c = try ctx()
         for (x, y) in [(0.0, 30.0), (30.0, 60.0)] {
