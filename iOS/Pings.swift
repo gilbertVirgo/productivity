@@ -17,7 +17,7 @@ enum Ping: String, CaseIterable {
         self == .morning ? "Ramble for a minute. Stint sorts it into tasks." : "Your run-down of the day is ready. Wrap up and share it."
     }
     var openTitle: String { self == .morning ? "Plan my day" : "Wind down" }
-    var defaultMinute: Int { self == .morning ? 9 * 60 : 16 * 60 + 45 }
+    var defaultMinute: Int { self == .morning ? 9 * 60 : 17 * 60 }
     var minuteKey: String { "pings.\(rawValue)Minute" }
     var snoozeID: String { "ping.snooze.\(rawValue)" }
     var ids: [String] { Self.weekdays.map { "ping.\(rawValue).\($0)" } }

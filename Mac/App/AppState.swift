@@ -116,7 +116,7 @@ final class AppState {
     var breakSec: Int { tracker.engine?.events.last { $0.type == .breakStart }.map { Int(now.timeIntervalSince($0.at)) } ?? 0 }
 
     /// The day as a line, from both devices' sessions.
-    /// ponytail: the working day (9:00 to 16:45) and the day's plan are set on the phone and don't sync; sync them if they need to match.
+    /// ponytail: the working day (9:00 to 17:00) and the day's plan are set on the phone and don't sync; sync them if they need to match.
     func dayLine(_ tasks: [TaskItem]) -> DayLine {
         let now = clock, start = calendar.dayInterval(containing: now).start
         let closed = (try? ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.endedAt != nil && $0.startedAt >= start }))) ?? []
@@ -129,7 +129,7 @@ final class AppState {
         let b = Board.make(tasks: tasks, trackedProjectID: trackedID, now: now, calendar: calendar)
         let n = DayPlanning.counts(DayPlan(day: ""), tasks: tasks, board: b)
         return .make(stretches: stretches.map { .init(start: $0.start, end: $0.end, colorHex: "") }, ticks: [], done: n.done, total: n.total,
-                     fromMinute: 9 * 60, toMinute: 16 * 60 + 45, now: now, calendar: calendar)
+                     fromMinute: 9 * 60, toMinute: 17 * 60, now: now, calendar: calendar)
     }
 
     // MARK: actions

@@ -13,7 +13,7 @@ In the morning you ramble about what you want to get done, and Stint turns it in
 | Topic | Decision |
 |---|---|
 | Platform | iPhone only. No Mac app changes. |
-| Pings | Monday to Friday, local time: 9:00 to plan, 16:45 to wind down. Local notifications, no server. |
+| Pings | Monday to Friday, local time: 9:00 to plan, 17:00 to wind down. Local notifications, no server. |
 | Ping actions | Morning: "Plan my day" and "In 30 minutes". Wind-down: "Wind down" and "In 30 minutes". Tapping the notification body does the same as the first action. |
 | Ping wording | Fixed. No task or client names on the lock screen. |
 | Already planned or finished | The ping still fires. Opening it shows the existing plan or run-down and creates nothing. |
@@ -72,7 +72,7 @@ A SwiftUI view rendered with `ImageRenderer` at 3x and shared with `ShareLink` a
 
 - Ten repeating `UNCalendarNotificationTrigger`s, one per weekday per ping, with stable identifiers. They are rescheduled on each launch while signed in and removed on sign-out.
 - Permission is asked for the first time a signed-in user reaches the board, after a short explanation with "Turn on" and "Not now". "Not now" is remembered.
-- Settings gets a "Daily pings" section: a switch and the two times (defaults 9:00 and 16:45). If iOS has notifications blocked, it says so and links to iOS Settings.
+- Settings gets a "Daily pings" section: a switch and the two times (defaults 9:00 and 17:00). If iOS has notifications blocked, it says so and links to iOS Settings.
 - "In 30 minutes" schedules one extra notification. Sign-out and switching pings off remove it.
 - Actions that open a screen use the foreground option. A tap while signed out leads to sign-in, and opens its screen after that. A tap after the ping's own day opens the board.
 - If Desk or another sheet is open, it closes before the planning or wind-down screen opens. A half-finished ramble, Dictate or new project is never replaced: the ping's screen opens once that is closed.
@@ -95,7 +95,7 @@ Mac screens, a web link for friends, automatic sending, share history, streaks, 
 - `deno test`: `task_id` kept only when it was sent, repeats dropped, requests without `board` unchanged.
 - `xcodebuild test` for StintPhone: trigger weekdays, times and identifiers; rescheduling leaves no duplicates; action routing; stale taps; sign-out clears pings and the plan. StintMac must still build and pass.
 - Simulator by hand: both pings and snooze, ramble to goals picture, wind-down to run-down picture, the share sheet, light and dark, large text.
-- On the iPhone 11, by the user: real mic ramble and a real 9:00 and 16:45 ping.
+- On the iPhone 11, by the user: real mic ramble and a real 9:00 and 17:00 ping.
 
 ## 11. Ship
 

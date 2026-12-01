@@ -91,7 +91,7 @@ struct DayLineView: View {
     }
 }
 
-/// "3h 25m left", "Starts 9:00", "Past 16:45".
+/// "3h 25m left", "Starts 9:00", "Past 17:00".
 func timeLeft(_ line: DayLine, at now: Date) -> String {
     guard let left = line.leftSec(at: now) else { return "Starts \(clockText(line.planFrom))" }
     return left >= 60 ? "\(spentText(left)) left" : "Past \(clockText(line.planTo))"
