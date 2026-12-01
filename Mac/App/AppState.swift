@@ -34,7 +34,9 @@ final class AppState {
     var suggestion: SwitchSuggester.Suggestion? { didSet { updateSuggestPanel() } }
     var undo: SwitchUndo? { didSet { updateSuggestPanel() } }
     /// The stint the iPhone is recording (spec 2026-11-30 track from phone §5). Never set while this Mac tracks.
-    private(set) var phone: RunningSession? { didSet { tickForPhone() } }
+    private(set) var phone: RunningSession? { didSet { tickForPhone(); refreshLead() } }
+    /// Whole seconds of added time leading straight into the running stint, on either device: it and they show as one.
+    private(set) var lead = 0
     /// "Continue on this Mac, or keep on iPhone?" is on screen.
     private(set) var asksToContinue = false { didSet { updateSuggestPanel() } }
     /// "Keep on iPhone" was chosen; holds until the phone stops.
@@ -175,7 +177,7 @@ final class AppState {
         let since = now.addingTimeInterval(-Ledger.settleWindow), cal = calendar
         let phones = Ledger.records(ctx, device: Ledger.phone, since: since)
         let others = phones.map { $0.stint(asOf: now, cal) }
-        var yielded: Project?
+        var yielded: Project?, merged = false
         do {
             if let r = record, let e = tracker.engine, let p = project,
                let pieces = Stint(id: r.id, startedAt: e.startedAt, endedAt: nil, events: e.events)
@@ -190,10 +192,15 @@ final class AppState {
                 findProject(r.projectID)?.offMac == false
             }
             if changed { onSessionClosed?() }
+            merged = true
         } catch { Self.log.error("settle: \(error)") }
 
         refreshPhone(now: now)
         if let yielded, phone == nil { switchTo(yielded, at: now) } // it was in use here all along
+        // After the merge, and only when it went through: trimmed time doesn't come back.
+        if merged, whole({ try Ledger.trimAdded($0, recorded: recorded(now: now).map(\.span), device: Ledger.mac, now: now) }) == true {
+            refreshLead(); onSessionClosed?()
+        }
         offerToContinue(attended: attended, now: now)
     }
 
@@ -203,10 +210,7 @@ final class AppState {
         let own = Ledger.records(ctx, device: Ledger.mac, since: since), phones = Ledger.records(ctx, device: Ledger.phone, since: since)
         var open: SessionRecord?
         for r in phones where r.endedAt == nil {
-            let newer = own.first { $0.startedAt.timeIntervalSince(r.startedAt) >= -Stint.tie }?.startedAt
-            let next = phones.first { $0.startedAt > r.startedAt }?.startedAt
-            guard let end = [newer, next, r.end(asOf: now, calendar)].compactMap({ $0 }).min() else { open = r; continue }
-            let e = max(end, r.startedAt)
+            guard let e = phoneEnd(r, own: own, phones: phones, now: now) else { open = r; continue }
             r.endedAt = e; r.endKind = StretchEnd.stopped.rawValue
             r.setTotals(sessionTotals(start: r.startedAt, end: e, events: r.events)) // not dirty: the phone owns it
             toClose[r.id] = e
@@ -214,6 +218,13 @@ final class AppState {
         ctx.saveLogged()
         phone = open.map(RunningSession.init)
         if phone == nil { keptOnPhone = false; asksToContinue = false }
+    }
+
+    /// When an open phone stint really ended: at something newer, or at midnight. nil while it is still running.
+    private func phoneEnd(_ r: SessionRecord, own: [SessionRecord], phones: [SessionRecord], now: Date) -> Date? {
+        let newer = own.first { $0.startedAt.timeIntervalSince(r.startedAt) >= -Stint.tie }?.startedAt
+        let next = phones.first { $0.startedAt > r.startedAt }?.startedAt
+        return [newer, next, r.end(asOf: now, calendar)].compactMap { $0 }.min().map { max($0, r.startedAt) }
     }
 
     private func offerToContinue(attended: Bool, now: Date) {
@@ -248,7 +259,7 @@ final class AppState {
 
     private func placeholder(_ r: RunningSession) -> LiveSessionState {
         let p = findProject(r.projectID)
-        return .ended(projectName: p?.name ?? "Stint", colorHex: p?.colorHex ?? "#8E8E93", icon: p?.icon, focusedSec: r.totals(at: now).focusedSec)
+        return .ended(projectName: p?.name ?? "Stint", colorHex: p?.colorHex ?? "#8E8E93", icon: p?.icon, focusedSec: r.totals(at: now).focusedSec + lead)
     }
 
     /// Nothing else moves the clock while this Mac isn't tracking.
@@ -298,6 +309,63 @@ final class AppState {
         NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.activate()
     }
 
+    // MARK: added time (spec 2026-11-30 add time)
+
+    private func refreshLead() {
+        let run = tracker.engine.flatMap { e in tracker.currentID.map { ($0, e.startedAt) } } ?? phone.map { ($0.projectID, $0.startedAt) }
+        lead = run.map { Ledger.leadSec(ctx, projectID: $0.0, startedAt: $0.1) } ?? 0
+    }
+
+    /// Everything recorded, by either device. The window reaches past the earliest day time can be added to (6 days before today).
+    private func recorded(now: Date) -> [Taken] {
+        let since = now.addingTimeInterval(-Ledger.settleWindow)
+        let own = Ledger.records(ctx, device: Ledger.mac, since: since), phones = Ledger.records(ctx, device: Ledger.phone, since: since)
+        func taken(_ r: SessionRecord, _ end: Date?) -> Taken {
+            Taken(projectID: r.projectID, span: DateInterval(start: r.startedAt, end: max(r.startedAt, r.endedAt ?? end ?? now)))
+        }
+        // A running phone stint is never stale: the phone has no heartbeat, so it goes on to now.
+        return (own.map { taken($0, nil) } + phones.map { taken($0, phoneEnd($0, own: own, phones: phones, now: now)) }).filter { $0.span.duration > 0 }
+    }
+
+    /// Everything that is already somebody's: recorded, or added before.
+    func taken(now: Date) -> [Taken] {
+        recorded(now: now) + Ledger.addedRows(ctx).map { Taken(projectID: $0.projectID, span: DateInterval(start: $0.startedAt, end: $0.endedAt!)) }
+    }
+
+    /// False if it couldn't be saved; then nothing has changed.
+    func addTime(_ projectID: UUID, _ span: DateInterval) -> Bool {
+        let now = Date.now
+        return edit { _ = try Ledger.addTime($0, projectID: projectID, in: span, taken: recorded(now: now).map(\.span), device: Ledger.mac, now: now) }
+    }
+    func removeAdded(_ r: SessionRecord) -> Bool {
+        let id = r.id
+        return edit { c in
+            guard let r = try c.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })).first else { return }
+            try Ledger.removeAdded(c, r, device: Ledger.mac, now: .now)
+        }
+    }
+
+    private func edit(_ f: (ModelContext) throws -> Void) -> Bool {
+        checkpoint()
+        guard whole(f) != nil else { return false }
+        refreshLead(); pushLive(); onSessionClosed?()
+        return true
+    }
+
+    /// An edit that is saved whole or not at all. It is made in a context of its own, thrown away if it fails: on macOS `rollback()`
+    /// keeps the values of a failed save, and the next save would write them. Whatever is unsaved here (a checkpoint, a project
+    /// being typed into, a pull halfway) is saved first, so the edit sees it; if even that fails, the edit isn't begun.
+    func whole<T>(_ f: (ModelContext) throws -> T) -> T? {
+        do { try ctx.save() } catch { Self.log.error("before added: \(error)"); return nil }
+        let own = ModelContext(ctx.container)
+        own.autosaveEnabled = false
+        do {
+            let done = try f(own)
+            _ = Ledger.records(ctx, device: Ledger.added, since: .distantPast) // brings the rows held here up to date
+            return done
+        } catch { Self.log.error("added: \(error)"); return nil }
+    }
+
     // MARK: plumbing
 
     private func run(checkpoint: Bool = true, _ f: (inout Tracker) -> [Tracker.Output]) {
@@ -335,6 +403,7 @@ final class AppState {
             nudge = Nudge(bundleID: f.bundleID, host: f.host, startedAt: n.startedAt)
         }
         restoreNudgeIfNeeded()
+        if !outputs.isEmpty { refreshLead() }
         if save || !outputs.isEmpty { checkpoint() }
         pushLive()
         // Once per apply, after the new stretch (if any) is open: a switch syncs both rows in one push.
@@ -346,7 +415,7 @@ final class AppState {
     private func liveState(at now: Date) -> LiveSessionState? {
         guard let e = tracker.engine, let p = project else { return nil }
         // ponytail: fetches all tasks each tick; fine for a personal board, cache if it shows up in profiles.
-        return .make(projectName: p.name, colorHex: p.colorHex, icon: p.icon, focusedSec: e.totals(at: now).focusedSec,
+        return .make(projectName: p.name, colorHex: p.colorHex, icon: p.icon, focusedSec: e.totals(at: now).focusedSec + lead,
                      onBreak: e.onBreak, offTask: e.isOffTask, paused: e.idle || e.asleep, now: now, taskTitle: board(now: now).current?.title)
     }
 

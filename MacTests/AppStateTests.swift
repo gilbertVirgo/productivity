@@ -201,4 +201,281 @@ import StintData
         #expect(SyncCoordinator.speaksForActivity(p(.end), phone: false, record: nil))
         #expect(!SyncCoordinator.speaksForActivity(p(.end), phone: true, record: nil))
     }
+
+    // MARK: added time (spec 2026-11-30 add time)
+
+    /// On a whole second, so spans and floored totals agree.
+    var sec: Date { Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded(.down)) }
+    @MainActor @discardableResult func added(_ c: ModelContext, _ p: UUID, _ from: Date, _ to: Date, at: Date? = nil) throws -> SessionRecord {
+        let r = SessionRecord(projectID: p, firstTaskID: nil, plannedMin: 0, startedAt: from, allowData: Data("[]".utf8))
+        r.device = Ledger.added; r.endedAt = to; r.endKind = "stopped"; r.createdAt = at ?? from
+        r.setTotals(sessionTotals(start: from, end: to, events: []))
+        c.insert(r); try c.save()
+        return r
+    }
+    @MainActor func allAdded(_ c: ModelContext) -> [SessionRecord] { Ledger.records(c, device: Ledger.added, since: .distantPast) }
+
+    @MainActor @Test func startedEarlierAddsToTheDialNotTheStint() throws {
+        let (app, c, a, b, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        let start = sec - 600
+        guard Calendar.current.isDateInToday(start) else { return }
+        app.switchTo(a, at: start)
+        var closed = 0; app.onSessionClosed = { closed += 1 }
+        #expect(app.addTime(a.id, DateInterval(start: start - 1200, end: start)))
+        #expect(closed == 1) // pushed now
+        #expect(app.lead == 1200 && app.tracker.engine?.startedAt == start)
+        app.settle(attended: true)
+        #expect(app.isTracking && app.lead == 1200) // the merge leaves both alone
+        #expect(app.taken(now: app.now).count == 2)
+        #expect(Ledger.addedRows(c).allSatisfy { Int64(($0.updatedAt.timeIntervalSince1970 * 1000).rounded()) % 2 == 0 }) // stamped by the Mac
+        app.switchTo(b)
+        #expect(app.lead == 0)
+        let r = Ledger.addedRows(c)[0]
+        #expect(app.removeAdded(r))
+        #expect(Ledger.addedRows(c).isEmpty && Int64((r.updatedAt.timeIntervalSince1970 * 1000).rounded()) % 2 == 0)
+        app.stop()
+    }
+
+    @MainActor @Test func theStintAndItsLeadAreTheWholeSpan() throws {
+        let (app, c, a, _, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        var pushes: [LivePush] = []; app.onLive = { pushes.append($0) }
+        let start = sec - 600.1, chain = start - 1799.8 // .9 and .1: rounding the lead would be a second too many
+        app.switchTo(a, at: start)
+        #expect(app.addTime(a.id, DateInterval(start: chain, end: start)))
+        let now = sec, stint = try #require(app.tracker.engine?.totals(at: now).focusedSec)
+        func s(_ d: Date) -> Int { Int(d.timeIntervalSince1970.rounded(.down)) }
+        #expect(Ledger.addedRows(c).count == 1 && stint + app.lead == s(now) - s(chain))
+        #expect(pushes.map(\.event) == [.start, .update]) // the Live Activity counts from the chain's start, at once
+        let from = try #require(pushes.last?.contentState.countFrom)
+        #expect(abs(from - chain.timeIntervalSince1970) <= 2)
+        app.stop()
+        #expect(app.lead == 0)
+    }
+
+    @MainActor @Test func leadFollowsThePhonesStint() throws {
+        let (app, c, a, _, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        var pushes: [LivePush] = []; app.onLive = { pushes.append($0) }
+        let start = sec - 600
+        guard Calendar.current.isDateInToday(start) else { return }
+        try added(c, a.id, start - 1200, start)
+        let r = try phoneStint(c, a, start)
+        app.settle(attended: false)
+        #expect(app.phone?.id == r.id && app.lead == 1200)
+        app.forgetPhone()
+        #expect(app.lead == 0)
+        app.settle(attended: false)
+        #expect(app.lead == 1200)
+        app.stopPhone()
+        #expect(app.phone == nil && app.lead == 0)
+        let end = try #require(pushes.last { $0.event == .end }?.contentState)
+        #expect(abs(end.focusedSec - 1800) <= 1)
+    }
+
+    /// The phone has no heartbeat, so an old stamp doesn't mean it stopped: it is taken to now, or to what ended it.
+    @MainActor @Test func aRunningPhoneStintIsTakenToNow() throws {
+        let (app, c, a, b, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        let r = try phoneStint(c, a, noon)
+        r.updatedAt = noon; try c.save()
+        app.settle(attended: false, now: noon + 7200)
+        #expect(app.phone?.id == r.id && app.phone?.lastSeen == noon && app.phone?.isStale(at: noon + 7200) == false)
+        #expect(app.taken(now: noon + 7200) == [Taken(projectID: a.id, span: DateInterval(start: noon, end: noon + 7200))])
+        // Left running: it ended at midnight, even before that is written down.
+        let next = PeriodCalendar(timeZone: .current).dayInterval(containing: noon).end
+        #expect(app.taken(now: next + 3600).map(\.span) == [DateInterval(start: noon, end: next)])
+        // Taken over here: it ends where this Mac's begins, even before that is written down (a pull halfway).
+        let m = try Ledger.openStretch(c, projectID: b.id, startedAt: noon + 600)
+        m.endedAt = noon + 1200
+        #expect(app.taken(now: noon + 7200).map(\.span).sorted { $0.start < $1.start } ==
+                [DateInterval(start: noon, end: noon + 600), DateInterval(start: noon + 600, end: noon + 1200)])
+        #expect(r.endedAt == nil)
+    }
+
+    @MainActor @Test func addingOverARunningPhoneStintKeepsOnlyWhatIsBefore() throws {
+        let (app, c, a, b, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        let start = sec - 600
+        guard Calendar.current.isDateInToday(start) else { return }
+        let r = try phoneStint(c, a, start)
+        r.updatedAt = start; try c.save()
+        app.settle(attended: false)
+        #expect(app.phone?.id == r.id)
+        #expect(app.addTime(b.id, DateInterval(start: start - 1200, end: start + 590)))
+        #expect(Ledger.addedRows(c).map(\.startedAt) == [start - 1200] && Ledger.addedRows(c).map(\.endedAt) == [start])
+    }
+
+    @MainActor @Test(arguments: [Ledger.mac, Ledger.phone]) func theEarliestDayFillsOnlyItsGaps(device: String) throws {
+        let (app, c, a, b, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        let day = Calendar.current.date(byAdding: .day, value: -6, to: Calendar.current.startOfDay(for: .now))!
+        // One that ran into the day, one early in it.
+        for (f, t) in [(-3600.0, 60.0), (1800, 3600)] { try phoneStint(c, a, day + f, day + t).device = device }
+        try c.save()
+        #expect(app.addTime(b.id, DateInterval(start: day, end: day + 7200)))
+        let rows = Ledger.addedRows(c).sorted { $0.startedAt < $1.startedAt }
+        #expect(rows.map(\.startedAt) == [day + 60, day + 3600] && rows.map(\.endedAt) == [day + 1800, day + 7200])
+        app.settle(attended: false)
+        #expect(Ledger.addedRows(c).map(\.focusedSec).sorted() == [1740, 3600])
+    }
+
+    @MainActor @Test func settleGivesBackWhatThePhoneRecordedAfterAll() throws {
+        let (app, c, a, b, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        let r = try added(c, a.id, noon, noon + 3600)
+        try phoneStint(c, b, noon + 1200, noon + 1800)
+        var closed = 0; app.onSessionClosed = { closed += 1 }
+        app.settle(attended: false, now: noon + 7200)
+        let rows = Ledger.addedRows(c).sorted { $0.startedAt < $1.startedAt }
+        #expect(rows.map(\.startedAt) == [noon, noon + 1800] && rows.map(\.endedAt) == [noon + 1200, noon + 3600])
+        #expect(r.isDirty && closed == 1)
+        #expect(rows.allSatisfy { Int64(($0.updatedAt.timeIntervalSince1970 * 1000).rounded()) % 2 == 0 }) // stamped by the Mac
+        app.settle(attended: false, now: noon + 7230)
+        #expect(closed == 1) // nothing more to give, so nothing more to push
+    }
+
+    /// What is trimmed against is the timeline after the merge: this Mac's stint, cut by the phone's, gives its time up first.
+    @MainActor @Test func settleTrimsAfterTheMerge() throws {
+        let (app, c, a, b, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        app.switchTo(a, at: noon) // left running until the phone took over
+        try phoneStint(c, b, noon + 600, noon + 1200)
+        try added(c, b.id, noon + 1800, noon + 3600)
+        app.settle(attended: false, now: noon + 1201)
+        #expect(!app.isTracking && own(c).map(\.endedAt) == [noon + 600])
+        app.settle(attended: false, now: noon + 7200)
+        #expect(Ledger.addedRows(c).map(\.focusedSec) == [1800])
+    }
+
+    @MainActor @Test func leadFollowsATrim() throws {
+        let (app, c, a, b, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        try added(c, a.id, noon, noon + 1200)
+        app.switchTo(a, at: noon + 1200)
+        #expect(app.lead == 1200)
+        try phoneStint(c, b, noon + 300, noon + 600)
+        app.settle(attended: false, now: noon + 1800)
+        #expect(app.isTracking && app.lead == 600)
+        app.stop()
+    }
+
+    /// Spec §7: whatever was added, the other device's running stint is the same as without it.
+    @MainActor @Test(arguments: [(600.0, 1200.0), (-1200, 0), (-1200, -600), (4000, 5000), (3600, 5000), (-600, 600), // inside, before, after, across
+                                 (0, 0), (600, 600), (-600, -600), (4000, 4000), // removed
+                                 (-46800, -43200), (-43200, -43200), (39600, 43200)]) // ending at midnight
+    func addedTimeChangesNothingAboutThePhonesStint(from: Double, to: Double) throws {
+        let (app, c, a, b, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        app.switchTo(b, at: noon - 3600) // this Mac's, which the phone's takes over
+        let r = try phoneStint(c, a, noon, nil, [SessionEvent(.breakStart, at: noon + 900), SessionEvent(.breakEnd, at: noon + 1000)])
+        let was = RunningSession(r), end = r.endedAt, kind = r.endKind, synced = r.syncedAt, data = r.eventsData
+        for p in [a, b] { try added(c, p.id, noon + from, noon + to, at: noon + 10) }
+        for n in [3600.0, 3630, 7200] {
+            app.settle(attended: false, now: noon + n)
+            #expect(RunningSession(r) == was && r.endedAt == end && r.endKind == kind && r.syncedAt == synced && r.eventsData == data)
+            #expect(app.phone == was && app.phone?.totals(at: noon + n).focusedSec == Int(n) - 100)
+            #expect(app.toClose.isEmpty && !app.isTracking && !app.asksToContinue)
+            #expect(own(c).map(\.startedAt) == [noon - 3600] && own(c).map(\.endedAt) == [noon])
+        }
+    }
+
+    // MARK: added time that can't be saved
+
+    /// A store that opens and reads, and refuses every save.
+    @MainActor func unsavable(_ seed: (ModelContext) throws -> Void) throws -> (AppState, ModelContext, [ModelContainer]) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("stint-\(UUID()).store")
+        let w = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(url: url))
+        try seed(w.mainContext); try w.mainContext.save()
+        let c = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(url: url, allowsSave: false))
+        c.mainContext.autosaveEnabled = false
+        return (AppState(context: c.mainContext), c.mainContext, [w, c])
+    }
+
+    @MainActor @Test func aFailedAddOrRemoveLeavesNothingBehind() throws {
+        let pid = UUID()
+        let (app, c, keep) = try unsavable { try self.added($0, pid, self.noon - 7200, self.noon - 3600) }; defer { withExtendedLifetime(keep) {} }
+        let r = try #require(Ledger.addedRows(c).first), stamp = r.updatedAt
+        var closed = 0; app.onSessionClosed = { closed += 1 }
+        #expect(!app.addTime(pid, DateInterval(start: noon - 1800, end: noon)))
+        #expect(allAdded(c).count == 1 && !c.hasChanges)
+        #expect(!app.removeAdded(r))
+        #expect(!c.hasChanges && r.endedAt == noon - 3600 && r.updatedAt == stamp && closed == 0)
+        // Something else unsaved (a project being typed into, a pull halfway) isn't this edit's to undo.
+        c.insert(Project(name: "Halden"))
+        #expect(!app.addTime(pid, DateInterval(start: noon - 1800, end: noon)))
+        #expect(!app.removeAdded(r))
+        #expect(c.insertedModelsArray.compactMap { ($0 as? Project)?.name } == ["Halden"] && c.insertedModelsArray.count == 1)
+        #expect(c.changedModelsArray.isEmpty && c.deletedModelsArray.isEmpty)
+        withKnownIssue("macOS 26.6: after a failed save() alone, fetch lists a pending insert twice") {
+            let names = try c.fetch(FetchDescriptor<Project>()).map(\.name)
+            #expect(names == ["Halden"])
+        }
+        #expect(allAdded(c).map(\.endedAt) == [noon - 3600])
+        var begun = false
+        #expect(app.whole { _ in begun = true } == nil && !begun) // what is here couldn't be saved, so nothing is begun on top of it
+    }
+
+    /// An edit is made in another context: a row held here must not be left at its old times, to be written back later.
+    @MainActor @Test func rowsHeldHereFollowTheEdit() throws {
+        let (app, c, a, _, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        let r = try added(c, a.id, noon - 7200, noon - 3600)
+        #expect(app.removeAdded(r))
+        #expect(r.endedAt == r.startedAt && r.focusedSec == 0 && r.isDirty)
+    }
+
+    @MainActor @Test func aFailedTrimIsUndoneAndSettleGoesOn() throws {
+        let pid = UUID()
+        let (app, c, keep) = try unsavable { c in
+            let p = Project(name: "A"); p.id = pid; c.insert(p)
+            try self.added(c, pid, self.noon - 7200, self.noon - 1800)
+            try self.phoneStint(c, p, self.noon - 5400, self.noon - 3600)
+            try self.phoneStint(c, p, self.noon - 600)
+        }; defer { withExtendedLifetime(keep) {} }
+        let r = try #require(Ledger.addedRows(c).first), stamp = r.updatedAt
+        var closed = 0; app.onSessionClosed = { closed += 1 }
+        app.settle(attended: true, now: noon) // the trim would split the row: an edit and an insert
+        #expect(!c.hasChanges && r.endedAt == noon - 1800 && r.updatedAt == stamp && allAdded(c).count == 1)
+        #expect(closed == 0 && app.phone != nil && app.asksToContinue) // no push loop on a full disk, and the rest of settle happened
+        // Settle's own work, still unsaved, isn't undone with the trim.
+        let day = PeriodCalendar(timeZone: .current).dayInterval(containing: noon).end
+        app.settle(attended: true, now: day + 60)
+        let open = try #require(Ledger.records(c, device: Ledger.phone, since: .distantPast).last)
+        #expect(open.endedAt == day && open.focusedSec > 0 && app.toClose[open.id] == day && app.phone == nil)
+        #expect(r.endedAt == noon - 1800 && r.updatedAt == stamp && allAdded(c).count == 1)
+    }
+
+    /// The merge itself couldn't be finished: half of it is no ground to take added time away on.
+    @MainActor @Test func aFailedMergeTrimsNothingAndLosesNothing() throws {
+        let pid = UUID()
+        let (app, c, keep) = try unsavable { c in
+            let p = Project(name: "A"); p.id = pid; c.insert(p)
+            try self.phoneStint(c, p, self.noon - 7200, self.noon).device = Ledger.mac
+            try self.phoneStint(c, p, self.noon - 5400, self.noon - 3600)
+            try self.added(c, pid, self.noon - 5000, self.noon - 4000)
+        }; defer { withExtendedLifetime(keep) {} }
+        app.settle(attended: false, now: noon)
+        #expect(own(c).map(\.endedAt).contains(noon - 5400)) // what it did get to is still there
+        #expect(allAdded(c).map(\.endedAt) == [noon - 4000])
+    }
+
+    /// What a failed edit undoes is the edit: not the stint's checkpoint, still unsaved, nor a name being typed.
+    @MainActor @Test func undoingAnEditKeepsTheCheckpoint() throws {
+        struct Full: Error {}
+        let (app, c, a, _, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        c.autosaveEnabled = false
+        app.switchTo(a, at: sec - 600)
+        let r = try #require(app.record), ev = try JSONEncoder().encode([SessionEvent(.idleStart, at: sec - 60)])
+        r.eventsData = ev; a.name = "Halden"
+        let done: Void? = app.whole { d in
+            let id = r.id, mine = try #require(try d.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })).first)
+            #expect(mine.eventsData == ev) // saved before the edit begins
+            mine.endedAt = .now; d.insert(Project(name: "New")); throw Full()
+        }
+        #expect(done == nil && r.eventsData == ev && r.endedAt == nil && a.name == "Halden" && app.record === r)
+        #expect(try c.fetchCount(FetchDescriptor<Project>()) == 2)
+        #expect(!c.hasChanges)
+        app.stop()
+    }
+
+    @MainActor @Test func anEditWritesTheCheckpointFirst() throws {
+        let (app, _, a, _, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        app.switchTo(a, at: sec - 600)
+        let r = try #require(app.record)
+        r.updatedAt = .distantPast
+        #expect(app.addTime(a.id, DateInterval(start: sec - 9000, end: sec - 8000)))
+        #expect(abs(r.updatedAt.timeIntervalSinceNow) < 5)
+        app.stop()
+    }
 }
