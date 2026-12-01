@@ -39,7 +39,7 @@ Steps: 13, 15, 17, 21, 26, and the dial. Scales with Dynamic Type; the dial scal
 State changes 120 ms ease-out. Nothing loops except the voice level. Reduce Motion: no transitions.
 
 ## Structure
-Day and Week on both devices; Settings holds Projects, Friends and Account (Friends: Mac).
+Day and Week on both devices; Settings holds Projects, Friends and Account (Friends: Mac). Day ends with Add time; the dial's start time opens Started earlier.
 
 ## Cut from the interface (stored data untouched)
 Points, treats and the break penalty; daily hour goals; task-count goals; the separate Dictate screen; the small Today widget.

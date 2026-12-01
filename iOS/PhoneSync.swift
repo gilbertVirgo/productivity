@@ -21,6 +21,8 @@ final class PhoneSync {
     var running: RunningSession? { didSet { setLead() } } // on every set, equal or not: `rebuild` relies on it after an edit
     /// Seconds of added time leading straight into the running stint: it and they show as one.
     private(set) var lead = 0
+    /// Where it and they begin.
+    private(set) var shownStart: Date?
     var snapshot: WidgetSnapshot?
     @ObservationIgnored private var feed = SessionFeed()
     private var plan: DayPlan?
@@ -362,7 +364,10 @@ final class PhoneSync {
             sessions: sessions, pointsToday: ledger + live, now: now, calendar: cal)
     }
 
-    private func setLead() { lead = running.map { Ledger.leadSec(ctx, projectID: $0.projectID, startedAt: $0.startedAt) } ?? 0 }
+    private func setLead() {
+        lead = running.map { Ledger.leadSec(ctx, projectID: $0.projectID, startedAt: $0.startedAt) } ?? 0
+        shownStart = running.map { Ledger.chainStart(ctx, projectID: $0.projectID, startedAt: $0.startedAt) }
+    }
 
     /// Hands the snapshot to the widgets (spec §6.9: refresh on foreground and on realtime updates).
     private func publish() {
@@ -577,6 +582,14 @@ extension PhoneSync {
     func taken(now: Date) -> [Taken] {
         recorded(now: now) + Ledger.addedRows(ctx).map { Taken(projectID: $0.projectID, span: DateInterval(start: $0.startedAt, end: $0.endedAt!)) }
     }
+
+    /// What the dial's "since" opens. nil with nothing running, on a break, while the Mac is asked to act, and once it is quiet.
+    func earlier(at now: Date) -> Earlier? {
+        guard let r = running, let start = shownStart, !r.onBreak, !r.isStale(at: now), !waiting, optimistic == nil, pending == nil else { return nil }
+        return Earlier(id: r.id, projectID: r.projectID, start: start)
+    }
+
+    var addedRows: [SessionRecord] { Ledger.addedRows(ctx) }
 
     /// False if it couldn't be saved; then nothing has changed.
     func addTime(_ projectID: UUID, _ span: DateInterval) -> Bool {

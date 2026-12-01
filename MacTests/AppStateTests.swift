@@ -589,4 +589,96 @@ import StintData
         #expect(abs(from - (start - 500).timeIntervalSince1970) <= 2)
         app.stop()
     }
+
+    // MARK: what the screens show (spec 2026-11-30 add time §2)
+
+    @MainActor @Test func sinceOpensTheStintThatRuns() throws {
+        let (app, c, a, b, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        let start = sec - 600.4
+        guard Calendar.current.isDateInToday(start - 1200) else { return }
+        #expect(app.earlier == nil && app.running == nil)
+        app.switchTo(a, at: start)
+        let e = try #require(app.earlier), form = TimeForm.earlier(e.id)
+        #expect(e == Earlier(id: try #require(app.record).id, projectID: a.id, start: start) && form.stands(e))
+        app.takeBreak()
+        #expect(app.earlier == nil && app.running?.onBreak == true && !form.stands(app.earlier) && TimeForm.add.stands(app.earlier))
+        app.resume()
+        #expect(app.earlier == e)
+        app.run { $0.setIdle(true, at: .now) } // idle or off task: the same stint
+        #expect(app.earlier == e && app.running?.paused == true)
+        app.run { $0.setIdle(false, at: .now) }
+        // Exactly where the added time begins. `lead` is whole seconds, so counting it back from the start is not.
+        #expect(app.addTime(a.id, DateInterval(start: start - 1200.3, end: start)))
+        #expect(app.earlier == Earlier(id: e.id, projectID: a.id, start: Ledger.chainStart(c, projectID: a.id, startedAt: start)))
+        #expect(app.earlier?.start == app.shownStart && app.shownStart != start - Double(app.lead) && form.stands(app.earlier))
+        #expect(EarlierCheck.make(start: try #require(app.shownStart), at: nil, taken: app.taken(now: .now)).before == nil)
+        app.switchTo(b) // another stint
+        #expect(app.earlier?.projectID == b.id && !form.stands(app.earlier))
+        app.switchTo(a) // of the same project too
+        #expect(app.earlier?.projectID == a.id && !form.stands(app.earlier) && app.shownStart == app.running?.startedAt)
+        app.stop()
+        #expect(app.earlier == nil && app.running == nil && app.shownStart == nil && !form.stands(app.earlier))
+    }
+
+    @MainActor @Test func sinceOpensThePhonesStint() throws {
+        let (app, c, a, _, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        let start = sec - 600
+        guard Calendar.current.isDateInToday(start - 1200) else { return }
+        try added(c, a.id, start - 1200, start)
+        let r = try phoneStint(c, a, start)
+        app.settle(attended: false)
+        #expect(app.earlier == Earlier(id: r.id, projectID: a.id, start: start - 1200))
+        r.eventsData = try JSONEncoder().encode([SessionEvent(.breakStart, at: start + 60)]); try c.save()
+        app.settle(attended: false)
+        #expect(app.phone?.onBreak == true && app.earlier == nil)
+        r.eventsData = try JSONEncoder().encode([SessionEvent(.breakStart, at: start + 60), SessionEvent(.breakEnd, at: start + 90)]); try c.save()
+        app.settle(attended: false)
+        let form = TimeForm.earlier(r.id)
+        #expect(form.stands(app.earlier))
+        app.continueHere() // taken over: the same project, another stint
+        #expect(app.earlier?.projectID == a.id && !form.stands(app.earlier))
+        app.stop()
+    }
+
+    /// A second going by draws the dial, and nothing else.
+    @MainActor @Test func aTickDrawsOnlyTheDial() throws {
+        let (app, _, a, _, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        let start = sec - 600
+        guard Calendar.current.isDateInToday(start) else { return }
+        app.switchTo(a, at: start)
+        func drawn(_ read: () -> Void, _ f: () -> Void) -> Bool {
+            final class Flag: @unchecked Sendable { var on = false }
+            let flag = Flag()
+            withObservationTracking(read) { flag.on = true }
+            f()
+            return flag.on
+        }
+        func screen() { _ = (app.running, app.earlier, app.lead, app.shownStart, app.isFocusing, app.changes, app.dayLine([], now: .now)) }
+        #expect(!drawn(screen) { app.tick(at: .now + 1) } && drawn({ _ = app.now }) { app.tick(at: .now + 2) })
+        #expect(drawn(screen) { app.takeBreak() })
+        #expect(!drawn(screen) { app.tick(at: .now + 3) })
+        #expect(drawn(screen) { app.stop() })
+    }
+
+    /// With nothing running nothing ticks, so added time has to say so itself.
+    @MainActor @Test func addedTimeIsDrawnWithTrackingOff() throws {
+        let (app, c, a, _, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        let day = Calendar.current.startOfDay(for: .now)
+        guard Date.now > day + 60 * 10 else { return }
+        final class Count: @unchecked Sendable { var n = 0 }
+        let n = Count()
+        func watch() {
+            for read in [{ _ = app.dayLine([], now: .now) }, { _ = app.todayStats() }, { _ = app.focusedToday(a.id) }] { withObservationTracking(read) { n.n += 1 } }
+        }
+        watch()
+        #expect(app.addTime(a.id, DateInterval(start: day + 60, end: day + 360)) && n.n == 3)
+        #expect(app.dayLine([], now: .now).focusedSec == 300 && app.todayStats().focusedSec == 300 && app.addedRows.count == 1)
+        watch()
+        #expect(app.removeAdded(app.addedRows[0]) && n.n == 6 && app.addedRows.isEmpty && app.todayStats().focusedSec == 0)
+        // One that a pull brings.
+        try added(c, a.id, day + 60, day + 360)
+        watch()
+        app.settle(attended: false)
+        #expect(n.n == 9 && app.dayLine([], now: .now).focusedSec == 300)
+    }
 }

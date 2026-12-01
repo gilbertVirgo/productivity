@@ -263,6 +263,17 @@ import StintData
             guard menus.indices.contains(i), let item = menus[i].item(withTitle: title), let a = item.action else { Issue.record("no \(title)"); return }
             menus[i].select(item); NSApp.sendAction(a, to: item.target, from: item); settle()
         }
+        func chosen(_ i: Int) -> String? { menus.indices.contains(i) ? menus[i].titleOfSelectedItem : nil }
+        func enabled(_ s: String) -> Bool? {
+            pressable.first { words($0).contains(s) }.map { (($0.value(forKey: "accessibilityEnabled") as? Bool) ?? true) }
+        }
+        /// Puts the keyboard in a time field, or nowhere in particular.
+        func focus(_ i: Int?) { window.makeFirstResponder(i.map { times[$0] }); settle() }
+        func key(_ s: String, _ code: UInt16, draws: Bool = true) {
+            window.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: window.windowNumber, context: nil, characters: s, charactersIgnoringModifiers: s, isARepeat: false, keyCode: code)!)
+            if draws { settle() }
+        }
         func press(_ s: String) -> Bool {
             let sel = NSSelectorFromString("accessibilityPerformPress")
             guard let e = pressable.first(where: { words($0).contains(s) }), let m = e.method(for: sel), e.responds(to: sel) else { return false }
@@ -530,6 +541,29 @@ import StintData
         #expect(Screen(earlierForm(c, at: noon - 1800)).press("Add 30m") && c.said.isEmpty)
     }
 
+    /// Nothing else here uses what the forms say when nobody listens in: VoiceOver itself is told.
+    @Test func voiceOverIsTold() {
+        final class Heard { var all: [String] = [] }
+        let heard = Heard()
+        var o: AXObserver?
+        _ = AXObserverCreateWithInfoCallback(getpid(), { _, _, _, info, me in
+            guard let a = (info as NSDictionary)["AXAnnouncementKey"], let s = a as? String ?? (a as? NSAttributedString)?.string else { return }
+            Unmanaged<Heard>.fromOpaque(me!).takeUnretainedValue().all.append(s)
+        }, &o)
+        guard let o, AXObserverAddNotification(o, AXUIElementCreateApplication(getpid()), "AXAnnouncementRequested" as CFString, Unmanaged.passUnretained(heard).toOpaque()) == .success
+        else { Issue.record("can't listen in"); return }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode)
+        defer { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode) }
+        let taken = all([noons(-120, -75)])
+        let s = Screen(AddTimeForm(projects: [Project(name: "Acme")], trackedID: nil, taken: { taken }, added: { [] }, name: { _ in "Acme" }, add: { _, _ in false },
+                                   remove: { _ in false }, close: {}, now: { noon }))
+        #expect(s.press("Add 1h 15m")); s.settle()
+        #expect(heard.all == [sorry])
+        let e = Screen(StartedEarlierForm(projectID: acme, start: noon, taken: { [] }, name: { _ in "Acme" }, add: { _, _ in false }, close: {}, at: noon - 1800))
+        #expect(e.press("Add 30m")); e.settle()
+        #expect(heard.all == [sorry, sorry])
+    }
+
     // MARK: the pickers
 
     /// macOS 26 gives a field with a stepper less width than its text needs, and cuts off the last figure.
@@ -783,5 +817,156 @@ import StintData
         let s = Screen(earlierForm(b, at: noon - 1800))
         b.taken += all([noons(-60, 0)])
         #expect(s.press("Add 30m") && b.saved.isEmpty && s.says.contains("Nothing to add: Acme ended at \(clockText(noon)).") && s.buttons == ["Cancel"])
+    }
+
+    // MARK: leaving
+
+    @Test func cancelSavesNothing() {
+        let b = Box(); b.now = noon; b.taken = all([noons(-120, -75)])
+        let s = Screen(addForm(b))
+        #expect(s.press("Cancel") && b.closed == 1 && b.saved.isEmpty && b.said.isEmpty)
+        let e = Box(); e.taken = all([noons(-90, -60)])
+        let t = Screen(earlierForm(e, at: noon - 1800))
+        #expect(t.press("Cancel") && e.closed == 1 && e.saved.isEmpty && e.said.isEmpty)
+        e.taken = all([noons(-90, 0)])
+        #expect(Screen(earlierForm(e, at: nil)).press("Cancel") && e.closed == 2 && e.saved.isEmpty)
+    }
+
+    /// Escape, with the keyboard nowhere in particular and in each time field.
+    @Test func escapeLeaves() {
+        let b = Box(); b.now = noon; b.taken = all([noons(-120, -75)])
+        let s = Screen(addForm(b))
+        for (n, at) in [nil, 0, 1].enumerated() { s.focus(at); s.key("\u{1b}", 53); #expect(b.closed == n + 1 && b.saved.isEmpty) }
+        let e = Box(); e.taken = all([noons(-90, -60)])
+        let t = Screen(earlierForm(e, at: noon - 1800))
+        for (n, at) in [nil, 0].enumerated() { t.focus(at); t.key("\u{1b}", 53); #expect(e.closed == n + 1 && e.saved.isEmpty) }
+    }
+
+    /// Return is Add, and saves only what is on screen: a time still being typed is taken first, and shown.
+    @Test func returnAddsWhatIsShown() throws {
+        for at in [nil, 0, 1] as [Int?] {
+            let b = Box(); b.now = noon; b.taken = all([noons(-120, -75)])
+            let s = Screen(addForm(b))
+            s.focus(at); s.key("\r", 36)
+            #expect(b.saved == [noons(-75, 0)] && b.closed == 1)
+        }
+        for draws in [true, false] { // the keys on one another's heels too
+            let b = Box(); b.now = noon; b.taken = all([noons(-120, -75)])
+            let s = Screen(addForm(b))
+            s.focus(0)
+            for (k, code) in [("0", 29), ("\r", 36)] { s.key(k, UInt16(code), draws: draws) } // "0" may be the start of "09"
+            s.settle()
+            #expect(b.saved.isEmpty || s.times[0].dateValue == b.saved[0].start, "saved what wasn't shown")
+            #expect(s.times[0].dateValue == noon - 11.25 * 3600 && b.saved.isEmpty && s.buttons.contains("Add 10h 30m"))
+            s.key("\r", 36)
+            #expect(b.saved == [DateInterval(start: noon - 11.25 * 3600, end: noon)] && b.closed == 1)
+        }
+        let none = Box(); none.now = noon // no Add, nothing to press
+        let s = Screen(addForm(none)); s.key("\r", 36)
+        #expect(none.saved.isEmpty && none.closed == 0)
+        let e = Box(); e.taken = all([noons(-90, -60)])
+        let t = Screen(earlierForm(e, at: nil)); t.focus(0); t.key("\r", 36)
+        #expect(e.saved.isEmpty && e.closed == 0)
+        let u = Screen(earlierForm(e, at: noon - 1800)); u.focus(0); u.key("\r", 36)
+        #expect(e.saved == [noons(-30, 0)] && e.closed == 1)
+    }
+
+    /// The project goes while the sheet slides away: the menu doesn't change to "Choose".
+    @Test func afterASaveTheMenuStays() throws {
+        let a = Project(name: "Acme"), h = Project(name: "Halden"), b = Box(), keep = try store()
+        b.now = noon; b.taken = all([noons(-120, -75)])
+        let s = Screen(twoProjects(b, a, h, Into()))
+        #expect(s.press("Add 1h 15m") && b.closed == 1 && s.chosen(0) == "Halden")
+        h.archivedAt = noon
+        keep.mainContext.insert(Project(name: "Other")); try keep.mainContext.save(); s.settle()
+        #expect(s.chosen(0) == "Halden" && !s.menu(0).contains("Choose"))
+    }
+
+    // MARK: on the Mac's screens
+
+    /// A Mac with two projects, and its store.
+    func appState() throws -> (app: AppState, acme: Project, halden: Project, keep: ModelContainer) {
+        let keep = try store(), a = Project(name: "Acme"), h = Project(name: "Halden")
+        keep.mainContext.insert(a); keep.mainContext.insert(h); try keep.mainContext.save()
+        return (AppState(context: keep.mainContext), a, h, keep)
+    }
+    func panel(_ app: AppState, _ keep: ModelContainer) -> Screen { Screen(MenuBarView().environment(app).modelContainer(keep)) }
+    func window(_ app: AppState, _ keep: ModelContainer) -> Screen { Screen(MainWindow().environment(app).modelContainer(keep)) }
+
+    @Test(arguments: [true, false]) func addTimeOpensFromTheDayList(inPanel: Bool) throws {
+        let (app, _, _, keep) = try appState()
+        let s = inPanel ? panel(app, keep) : window(app, keep)
+        #expect(s.buttons.filter { $0 == "Add time" }.count == 1 && !s.says.contains("Cancel"))
+        #expect(s.press("Add time") && Set(["Project", "Day", "From", "To", "Cancel"]).isSubset(of: s.says))
+        #expect(!s.buttons.contains("Add time") && !s.says.contains("Add a task below. Click a task to work on it."))
+        #expect(s.says.filter { $0 == "Project" }.count == 2 && s.says.filter { $0 == "Add time" }.count == 1) // nothing else says the same
+        #expect(!s.says.contains("Choose a project")) // the projects were there from the start
+        #expect(s.press("Cancel") && s.buttons.contains("Add time") && !s.says.contains("Cancel"))
+        #expect(s.press("Add time")); s.key("\u{1b}", 53)
+        #expect(s.buttons.contains("Add time") && !s.says.contains("Cancel"))
+    }
+
+    /// Without projects there is nothing to add to, so the form can't be opened before there are any.
+    @Test func noProjectsNoForm() throws {
+        let keep = try store(), app = AppState(context: keep.mainContext), s = panel(app, keep)
+        #expect(s.enabled("Add time") == false)
+        _ = s.press("Add time")
+        #expect(!s.says.contains("Cancel"))
+        keep.mainContext.insert(Project(name: "Acme")); try keep.mainContext.save(); s.settle()
+        #expect(s.enabled("Add time") == true && s.press("Add time") && s.says.contains("Cancel") && !s.says.contains("Choose a project"))
+    }
+
+    /// With nothing running, the total and the line have it at once.
+    @Test func addedTimeShowsWithTrackingOff() throws {
+        let (app, a, _, keep) = try appState(), day = Calendar.current.startOfDay(for: .now)
+        guard Date.now > day + 600 else { return }
+        let s = panel(app, keep)
+        #expect(s.says.contains { $0.hasPrefix("Today: 0m focused") })
+        #expect(app.addTime(a.id, DateInterval(start: day + 60, end: day + 360))); s.settle()
+        #expect(s.says.contains("5m") && s.says.contains { $0.hasPrefix("Today: 5m focused") })
+        #expect(s.press("Add time"))
+        let line = try #require(s.buttons.first { $0.hasPrefix("Remove Acme") })
+        #expect(s.press(line) && s.says.contains { $0.hasPrefix("Today: 0m focused") } && app.addedRows.isEmpty)
+    }
+
+    @Test(arguments: [true, false]) func sinceOpensStartedEarlier(inPanel: Bool) throws {
+        let (app, a, h, keep) = try appState(), start = Date(timeIntervalSince1970: (Date.now.timeIntervalSince1970 - 600).rounded(.down))
+        guard Calendar.current.isDateInToday(start - 1800) else { return }
+        app.switchTo(a, at: start)
+        app.run { $0.observe(bundleID: AppState.ownBundleID, host: nil, at: .now) } // on task, whatever is in front here
+        let s = inPanel ? panel(app, keep) : window(app, keep), since = "since \(clockText(start))"
+        #expect(s.press(since) && s.says.contains("Started earlier"))
+        app.takeBreak(); s.settle()
+        #expect(!s.says.contains("Started earlier") && !s.buttons.contains { $0.hasPrefix("since") })
+        app.resume(); s.settle()
+        #expect(!s.says.contains("Started earlier") && s.press(since)) // it doesn't come back by itself
+        s.key("\u{1b}", 53)
+        #expect(!s.says.contains("Started earlier") && s.press(since) && s.press("Cancel") && s.press(since))
+        app.switchTo(h); app.run { $0.observe(bundleID: AppState.ownBundleID, host: nil, at: .now) }; s.settle()
+        #expect(!s.says.contains("Started earlier"))
+        #expect(s.press("since \(clockText(try #require(app.shownStart)))") && s.says.contains("Started earlier"))
+        app.stop(); s.settle()
+        #expect(!s.says.contains("Started earlier") && !s.buttons.contains { $0.hasPrefix("since") })
+    }
+
+    /// The dial and "since" count the added time as the stint's. The day counts it once.
+    @Test func theDialLeadsWithWhatWasAdded() throws {
+        let (app, a, _, keep) = try appState(), start = Date(timeIntervalSince1970: (Date.now.timeIntervalSince1970 - 600).rounded(.down))
+        guard Calendar.current.isDateInToday(start - 7200) else { return }
+        app.switchTo(a, at: start)
+        app.run { $0.observe(bundleID: AppState.ownBundleID, host: nil, at: .now) }
+        let s = panel(app, keep)
+        #expect(s.says.contains { $0.hasPrefix("10:") } && app.addTime(a.id, DateInterval(start: start - 1200, end: start))); s.settle()
+        #expect(s.says.contains { $0.hasPrefix("30:") } && s.buttons.contains("since \(clockText(start - 1200))"))
+        #expect(s.says.contains { $0.hasPrefix("Today: 30m focused") } && app.focusedToday(a.id) / 60 == 30)
+        app.stop(); s.settle()
+        // The same for a stint the phone records.
+        let r = SessionRecord(projectID: a.id, firstTaskID: nil, plannedMin: 0, startedAt: .now - 60, allowData: Data("[]".utf8))
+        r.device = Ledger.phone; keep.mainContext.insert(r); try keep.mainContext.save()
+        app.settle(attended: false); s.settle()
+        guard app.phone != nil else { Issue.record("no phone stint"); return }
+        #expect(s.says.contains { $0.hasPrefix("1:0") } && s.press("since \(clockText(r.startedAt))") && s.says.contains("Started earlier"))
+        app.forgetPhone(); s.settle()
+        #expect(!s.says.contains("Started earlier"))
     }
 }

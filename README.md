@@ -2,6 +2,8 @@
 
 A Mac focus app that tracks sessions and checks which site you're on.
 
+Forgot to start? Click the dial's start time, or Add time at the end of Day.
+
 ## Prerequisites
 
 Xcode 27 and XcodeGen (`brew install xcodegen`).

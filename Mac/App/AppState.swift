@@ -35,8 +35,14 @@ final class AppState {
     var undo: SwitchUndo? { didSet { updateSuggestPanel() } }
     /// The stint the iPhone is recording (spec 2026-11-30 track from phone §5). Never set while this Mac tracks.
     private(set) var phone: RunningSession? { didSet { tickForPhone(); refreshLead() } }
+    /// The stint that runs, on either device. Set only when it changes, unlike `tracker` and `now`: what reads it isn't drawn every second.
+    private(set) var running: RunningSession?
     /// Whole seconds of added time leading straight into the running stint, on either device: it and they show as one.
     private(set) var lead = 0
+    /// Where it and they begin.
+    private(set) var shownStart: Date?
+    /// Counted up when rows may have changed: they aren't observed, and with tracking off nothing ticks.
+    private(set) var changes = 0
     /// "Continue on this Mac, or keep on iPhone?" is on screen.
     private(set) var asksToContinue = false { didSet { updateSuggestPanel() } }
     /// "Keep on iPhone" was chosen; holds until the phone stops.
@@ -69,7 +75,7 @@ final class AppState {
     var isTracking: Bool { tracker.isTracking }
     /// What counts as current on screen, whichever device records it.
     var trackedID: UUID? { tracker.currentID ?? phone?.projectID }
-    private var clock: Date { isTracking || phone != nil ? now : Date() }
+    private var clock: Date { _ = changes; return isTracking || phone != nil ? now : Date() }
     var previousProject: Project? { tracker.previousID.flatMap(findProject) }
     var activeProjects: [Project] {
         (try? ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.archivedAt == nil }, sortBy: [SortDescriptor(\.name)]))) ?? []
@@ -111,7 +117,7 @@ final class AppState {
     }
 
     /// Focus time is accruing right now.
-    var isFocusing: Bool { phone.map { !$0.onBreak } ?? isTracking && !tracker.onBreak && !tracker.isOffTask && !isPaused }
+    var isFocusing: Bool { running.map { !$0.onBreak && !$0.offTask && !$0.paused } ?? false }
     /// Idle or asleep.
     var isPaused: Bool { tracker.engine.map { $0.idle || $0.asleep } ?? false }
     /// Length of the break going on now.
@@ -119,16 +125,16 @@ final class AppState {
 
     /// The day as a line, from both devices' sessions.
     /// ponytail: the working day (9:00 to 17:00) and the day's plan are set on the phone and don't sync; sync them if they need to match.
-    func dayLine(_ tasks: [TaskItem]) -> DayLine {
-        let now = clock, start = calendar.dayInterval(containing: now).start
+    func dayLine(_ tasks: [TaskItem], now: Date? = nil) -> DayLine {
+        _ = changes
+        let now = now ?? clock, start = calendar.dayInterval(containing: now).start
         let closed = (try? ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.endedAt != nil && $0.startedAt >= start }))) ?? []
         var stretches = closed.flatMap { r in
             focusedStretches(start: r.startedAt, end: r.endedAt ?? r.startedAt,
                              events: (try? JSONDecoder().decode([SessionEvent].self, from: r.eventsData)) ?? [])
         }
-        if let e = tracker.engine { stretches += focusedStretches(start: e.startedAt, end: now, events: e.events) }
-        if let p = phone { stretches += focusedStretches(start: p.startedAt, end: now, events: p.events) }
-        let b = Board.make(tasks: tasks, trackedProjectID: trackedID, now: now, calendar: calendar)
+        if let r = running { stretches += focusedStretches(start: r.startedAt, end: now, events: r.events) }
+        let b = Board.make(tasks: tasks, trackedProjectID: running?.projectID, now: now, calendar: calendar)
         let n = DayPlanning.counts(DayPlan(day: ""), tasks: tasks, board: b)
         return .make(stretches: stretches.map { .init(start: $0.start, end: $0.end, colorHex: "") }, ticks: [], done: n.done, total: n.total,
                      fromMinute: 9 * 60, toMinute: 17 * 60, now: now, calendar: calendar)
@@ -201,6 +207,7 @@ final class AppState {
         if merged, whole({ try Ledger.trimAdded($0, recorded: recorded(now: now, sure: true).map(\.span), device: Ledger.mac, now: now) }) == true {
             refreshLead(); onSessionClosed?()
         }
+        changes += 1 // and what the pull brought
         offerToContinue(attended: attended, now: now)
     }
 
@@ -304,10 +311,25 @@ final class AppState {
 
     // MARK: added time (spec 2026-11-30 add time)
 
-    private func refreshLead() {
-        let run = tracker.engine.flatMap { e in tracker.currentID.map { ($0, e.startedAt) } } ?? phone.map { ($0.projectID, $0.startedAt) }
-        lead = run.map { Ledger.leadSec(ctx, projectID: $0.0, startedAt: $0.1) } ?? 0
+    private var current: RunningSession? {
+        guard let e = tracker.engine, let p = tracker.currentID else { return phone }
+        return RunningSession(id: record?.id ?? p, projectID: p, firstTaskID: nil, startedAt: e.startedAt, lastSeen: .distantFuture, events: e.events)
     }
+
+    private func refreshLead() {
+        let run = current
+        if run != running { running = run }
+        lead = run.map { Ledger.leadSec(ctx, projectID: $0.projectID, startedAt: $0.startedAt) } ?? 0
+        shownStart = run.map { Ledger.chainStart(ctx, projectID: $0.projectID, startedAt: $0.startedAt) }
+    }
+
+    /// What the dial's "since" opens. nil with nothing running, and on a break.
+    var earlier: Earlier? {
+        guard let r = running, let start = shownStart, !r.onBreak else { return nil }
+        return Earlier(id: r.id, projectID: r.projectID, start: start)
+    }
+
+    var addedRows: [SessionRecord] { Ledger.addedRows(ctx) }
 
     /// Everything recorded, by either device.
     private func recorded(now: Date, sure: Bool = false) -> [Taken] { Ledger.recordedOnMac(ctx, sure: sure, now: now, calendar: calendar) }
@@ -327,7 +349,7 @@ final class AppState {
     private func edit(_ f: (ModelContext) throws -> Void) -> Bool {
         checkpoint()
         guard whole(f) != nil else { return false }
-        refreshLead(); pushLive(); onSessionClosed?()
+        refreshLead(); changes += 1; pushLive(); onSessionClosed?()
         return true
     }
 
@@ -373,11 +395,11 @@ final class AppState {
             nudge = Nudge(bundleID: f.bundleID, host: f.host, startedAt: n.startedAt)
         }
         restoreNudgeIfNeeded()
-        if !outputs.isEmpty { refreshLead() }
+        if !outputs.isEmpty || current != running { refreshLead() }
         if save || !outputs.isEmpty { checkpoint() }
         pushLive()
         // Once per apply, after the new stretch (if any) is open: a switch syncs both rows in one push.
-        if closed { onSessionClosed?() }
+        if closed { changes += 1; onSessionClosed?() }
         // A midnight split can stop an off-Mac stretch without going through stop().
         if !isTracking && timer != nil { stopMonitoring() }
     }

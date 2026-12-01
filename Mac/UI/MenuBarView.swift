@@ -33,26 +33,35 @@ struct MenuBarView: View {
     @Query private var tasks: [TaskItem]
     @Query(filter: #Predicate<Project> { $0.archivedAt == nil }, sort: \Project.name) private var projects: [Project]
     @State private var listHeight: CGFloat = 120
+    @State private var form: TimeForm?
+    @State private var drawn = Date.now
 
     var body: some View {
-        let board = Board.make(tasks: tasks, trackedProjectID: app.trackedID, now: app.now, calendar: PeriodCalendar(timeZone: .current))
+        // Nothing read here changes every second: the dial does that alone.
+        let board = Board.make(tasks: tasks, trackedProjectID: app.running?.projectID, now: max(drawn, .now), calendar: PeriodCalendar(timeZone: .current))
         VStack(spacing: 0) {
-            MacDial(current: board.current, projects: projects, size: 132)
+            MacDial(current: board.current, projects: projects, size: 132) { form = app.earlier.map { .earlier($0.id) } }
             if app.automationDenied {
                 Text("Website checks are off. Allow Stint to control Safari and Chrome in System Settings, Privacy & Security, Automation.")
                     .font(.stint(13)).foregroundStyle(Theme.error).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 12)
             }
-            DayLineView(line: app.dayLine(tasks), now: app.now, running: app.isFocusing).padding(.horizontal, 16).padding(.vertical, 12)
-            // The panel sizes to its content; a ScrollView has no ideal height, so measure the list and cap it.
+            MacDayLine(tasks: tasks, drawn: drawn).padding(.horizontal, 16).padding(.vertical, 12)
+            // The panel sizes to its content; a ScrollView has no ideal height, so measure what is in it and cap that.
             ScrollView {
-                MacTaskList(board: board, projects: projects).padding(.horizontal, 16)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
+                Group {
+                    // In place of the list: a sheet would close the panel.
+                    if let form { MacTimeForm(form: form, projects: projects) { self.form = nil } }
+                    else { MacTaskList(board: board, projects: projects) { form = .add }.padding(.horizontal, 16) }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
             }
-            .frame(height: min(300, max(36, listHeight)))
-            Rule()
-            MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.trackedID)
-                .padding(.horizontal, 16).frame(height: 44)
+            .frame(height: min(form == nil ? 300 : 420, max(36, listHeight)))
+            if form == nil {
+                Rule()
+                MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.running?.projectID)
+                    .padding(.horizontal, 16).frame(height: 44)
+            }
             Theme.line.frame(height: 1).padding(.horizontal, 16)
             HStack(spacing: 16) {
                 Text(app.hotkeyUnavailable ? "Switch shortcut is taken by another app" : "Switch: ⌃⌥Space").font(.stint(13)).foregroundStyle(Theme.soft)
@@ -64,8 +73,47 @@ struct MenuBarView: View {
         }
         .frame(width: 400)
         .stintLook()
-        .onAppear { app.now = Date() }
+        .onAppear { app.now = Date(); drawn = app.now }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in drawn = .now }
     }
+}
+
+/// The day line. Its own timer, so a tick of the dial draws neither it nor the list.
+struct MacDayLine: View {
+    @Environment(AppState.self) private var app
+    let tasks: [TaskItem]
+    /// Drawn again when this changes.
+    let drawn: Date
+    var body: some View {
+        TimelineView(.everyMinute) { tl in
+            let now = max(tl.date, drawn, .now)
+            DayLineView(line: app.dayLine(tasks, now: now), now: now, running: app.isFocusing)
+        }
+    }
+}
+
+/// Add time or Started earlier, in place of the task list.
+struct MacTimeForm: View {
+    @Environment(AppState.self) private var app
+    let form: TimeForm
+    let projects: [Project]
+    let close: () -> Void
+    var body: some View {
+        Group {
+            switch form {
+            case .add:
+                AddTimeForm(projects: projects, trackedID: app.running?.projectID, taken: { app.taken(now: .now) }, added: { app.addedRows },
+                            name: name, add: app.addTime, remove: app.removeAdded, close: close)
+            case .earlier:
+                if let e = app.earlier, form.stands(e) {
+                    StartedEarlierForm(projectID: e.projectID, start: e.start, taken: { app.taken(now: .now) }, name: name, add: app.addTime, close: close)
+                }
+            }
+        }
+        .onChange(of: form.stands(app.earlier), initial: true) { _, stands in if !stands { close() } }
+        .onExitCommand(perform: close)
+    }
+    private func name(_ id: UUID) -> String { app.findProject(id)?.name ?? "Another project" }
 }
 
 /// What's tracked right now, on this Mac.
@@ -76,6 +124,7 @@ struct MacDial: View {
     let size: CGFloat
     /// Space for the window's own buttons.
     var top: CGFloat = 0
+    let startedEarlier: () -> Void
 
     var body: some View {
         let tone: Color = app.phone.map { $0.onBreak ? Theme.grey : Theme.signal } ?? (app.project == nil ? Theme.paper : app.tracker.onBreak || app.isPaused ? Theme.grey
@@ -86,7 +135,7 @@ struct MacDial: View {
 
     @ViewBuilder private var dial: some View {
         if let p = app.project, let e = app.tracker.engine {
-            let focused = e.totals(at: app.now).focusedSec
+            let focused = e.totals(at: app.now).focusedSec + app.lead
             if e.onBreak {
                 Dial(tone: .grey, left: "On break", right: "since \(clockText(app.now.addingTimeInterval(-Double(app.breakSec))))", figure: runningText(app.breakSec),
                      task: "\(p.name) is waiting", size: size) {
@@ -98,8 +147,8 @@ struct MacDial: View {
             } else if e.isOffTask {
                 OffTaskDial(size: size) { Button("Stop") { app.stop() }.buttonStyle(BlockStyle(fills: false)).accessibilityLabel("Stop tracking") }
             } else {
-                Dial(tone: .signal, left: p.name, right: "since \(clockText(e.startedAt))", figure: runningText(focused),
-                     task: current?.title ?? "Click a task to name this stint", size: size) {
+                Dial(tone: .signal, left: p.name, right: "since \(clockText(app.shownStart ?? e.startedAt))", figure: runningText(focused),
+                     task: current?.title ?? "Click a task to name this stint", onRight: onSince, size: size) {
                     if let current {
                         Button("Done") { Board.complete(current, now: .now); app.tasksChanged() }.buttonStyle(BlockStyle(filled: true))
                     }
@@ -108,11 +157,11 @@ struct MacDial: View {
             }
         } else if let r = app.phone {
             let name = app.findProject(r.projectID)?.name ?? "Tracking"
-            let since = r.onBreak ? r.events.last { $0.type == .breakStart }?.at ?? app.now : r.startedAt
+            let since = r.onBreak ? r.events.last { $0.type == .breakStart }?.at ?? app.now : app.shownStart ?? r.startedAt
             Dial(tone: r.onBreak ? .grey : .signal, left: r.onBreak ? "On break" : name, right: "since \(clockText(since))",
-                 figure: runningText(r.onBreak ? Int(app.now.timeIntervalSince(since)) : r.totals(at: app.now).focusedSec),
+                 figure: runningText(r.onBreak ? Int(app.now.timeIntervalSince(since)) : r.totals(at: app.now).focusedSec + app.lead),
                  task: r.onBreak ? "\(name) is waiting" : current?.title ?? "Click a task to name this stint",
-                 note: "Recording on your iPhone", size: size) {
+                 note: "Recording on your iPhone", onRight: onSince, size: size) {
                 Button("Continue here") { app.continueHere() }.buttonStyle(BlockStyle(filled: true))
                 Button("Stop") { app.stopPhone() }.buttonStyle(BlockStyle()).accessibilityLabel("Stop tracking")
             }
@@ -122,6 +171,7 @@ struct MacDial: View {
         }
     }
 
+    private var onSince: (() -> Void)? { app.earlier == nil ? nil : startedEarlier }
     private var pause: some View { Button("Break") { app.takeBreak() }.buttonStyle(BlockStyle()) }
     private var stop: some View { Button("Stop") { app.stop() }.buttonStyle(BlockStyle()).accessibilityLabel("Stop tracking") }
 }
@@ -154,6 +204,7 @@ extension OffTaskDial where More == EmptyView {
 struct MacTaskList: View {
     let board: Board
     let projects: [Project]
+    let addTime: () -> Void
     @State private var showDone = false
 
     var body: some View {
@@ -171,6 +222,7 @@ struct MacTaskList: View {
                 .buttonStyle(.plain)
                 if showDone { group("", board.doneToday) }
             }
+            AddTimeRow(open: addTime).disabled(projects.isEmpty)
         }
     }
 

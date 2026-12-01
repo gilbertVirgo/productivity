@@ -14,6 +14,8 @@ struct Dial<Actions: View>: View {
     let figure: String
     let task: String
     var note: String?
+    /// What pressing `right` does.
+    var onRight: (() -> Void)?
     var size: CGFloat = 176
     @ViewBuilder var actions: Actions
 
@@ -22,7 +24,10 @@ struct Dial<Actions: View>: View {
             HStack(alignment: .firstTextBaseline, spacing: 16) {
                 Text(left).lineLimit(1)
                 Spacer(minLength: 0)
-                Text(right).lineLimit(1).layoutPriority(1)
+                if let onRight {
+                    Button(action: onRight) { Text(right).underline().lineLimit(1) }.buttonStyle(.plain).layoutPriority(1)
+                        .contentShape(Rectangle().inset(by: -12)).accessibilityHint("Change when this stint started")
+                } else { Text(right).lineLimit(1).layoutPriority(1) }
             }
             .font(.stint(17, .semibold))
             DialFigure(text: figure, size: size)

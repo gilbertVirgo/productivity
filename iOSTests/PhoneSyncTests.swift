@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import AuthenticationServices
 import SwiftData
+import SwiftUI
 import Core
 import StintData
 import Supabase
@@ -378,6 +379,88 @@ import Supabase
         let x = run
         try Ledger.removeAdded(c, Ledger.addedRows(c)[0], device: Ledger.phone, now: noon)
         s.apply(week: [], running: x, now: noon); #expect(s.lead == 0)
+    }
+
+    // MARK: what the screens show (spec 2026-11-30 add time §2)
+
+    @Test func sinceOpensTheStintThatRuns() throws {
+        let c = try ctx(), p = try project(c), d = defaults()
+        let s = PhoneSync(context: c, defaults: d, info: [:])
+        #expect(s.earlier(at: noon) == nil && s.shownStart == nil)
+        try added(c, p.id, noon - 5400.3, noon - 3600.4)
+        let run = mac(p.id, noon - 3600.4, seen: noon), form = TimeForm.earlier(run.id)
+        s.apply(week: [], running: run, now: noon)
+        // Exactly where the added time begins. `lead` is whole seconds, so counting it back from the start is not.
+        #expect(s.earlier(at: noon) == Earlier(id: run.id, projectID: p.id, start: noon - 5400.3) && s.shownStart == noon - 5400.3)
+        #expect(form.stands(s.earlier(at: noon)) && s.shownStart != run.startedAt - Double(s.lead) && s.addedRows.count == 1)
+        #expect(EarlierCheck.make(start: noon - 5400.3, at: nil, taken: s.taken(now: noon)).before == nil)
+        // A Mac not heard of for over 2 minutes.
+        #expect(form.stands(s.earlier(at: noon + 120)) && !form.stands(s.earlier(at: noon + 121)) && TimeForm.add.stands(s.earlier(at: noon + 121)))
+        var r = run
+        r.events = [SessionEvent(.breakStart, at: noon - 60)]; s.running = r
+        #expect(s.earlier(at: noon) == nil)
+        for e in [SessionEventType.idleStart, .offtaskStart, .sleep] { // the same stint
+            r.events = [SessionEvent(e, at: noon - 60)]; s.running = r
+            #expect(form.stands(s.earlier(at: noon)))
+        }
+        // Another stint, of the same project too.
+        s.running = mac(p.id, noon - 60, seen: noon)
+        #expect(s.earlier(at: noon) != nil && !form.stands(s.earlier(at: noon)) && s.shownStart == noon - 60)
+        s.running = nil
+        #expect(s.earlier(at: noon) == nil && s.shownStart == nil)
+    }
+
+    @Test func sinceOpensNothingWhileTheMacIsAsked() throws {
+        let c = try ctx(), p = try project(c), d = defaults()
+        let s = PhoneSync(context: c, defaults: d, info: [:]), run = mac(p.id, noon - 3600, seen: noon)
+        s.apply(week: [], running: run, now: noon)
+        s.waiting = true
+        #expect(s.earlier(at: noon) == nil)
+        s.waiting = false
+        #expect(s.earlier(at: noon)?.id == run.id)
+        // iOS put us to sleep while asking: the Mac may have switched, and hasn't said.
+        s.pending = .init(id: UUID(), kind: "switch", payload: [:], at: noon, mac: run, sent: true)
+        #expect(s.earlier(at: noon) == nil)
+        s.pending = nil
+        #expect(s.earlier(at: noon)?.id == run.id)
+    }
+
+    @Test func aPhoneStintOpensWhateverItsStamp() async throws {
+        let c = try ctx(), p = try project(c)
+        let s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        await s.record(.switchTo(projectID: p.id), at: noon)
+        let e = try #require(s.earlier(at: noon + 7200))
+        #expect(e == Earlier(id: try #require(s.running).id, projectID: p.id, start: noon))
+        await s.record(.breakStart, at: noon + 600); #expect(s.earlier(at: noon + 600) == nil)
+        await s.record(.breakEnd, at: noon + 700); #expect(s.earlier(at: noon + 700) == e)
+        await s.record(.stop, at: noon + 800); #expect(s.earlier(at: noon + 800) == nil)
+    }
+
+    /// The sheet itself: its own timer closes it, with nothing redrawn from outside.
+    @Test(arguments: ["break", "asked", "quiet", "switch"]) func startedEarlierCloses(_ why: String) async throws {
+        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        var run = mac(p.id, .now - 3600, seen: .now)
+        if why == "quiet" { run.lastSeen = .now - 116 }
+        s.running = run
+        var earlier = 0, add = 0
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let windows = [TimeSheet(form: .earlier(run.id)) { earlier += 1 }, TimeSheet(form: .add) { add += 1 }].map {
+            let w = UIWindow(windowScene: scene)
+            w.rootViewController = UIHostingController(rootView: $0.environment(s).modelContainer(c.container))
+            w.isHidden = false
+            return w
+        }
+        defer { windows.forEach { $0.isHidden = true } }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(earlier == 0)
+        switch why {
+        case "break": run.events = [SessionEvent(.breakStart, at: .now - 1)]; s.running = run
+        case "asked": s.waiting = true
+        case "switch": s.running = mac(p.id, .now, seen: .now) // the same project
+        default: break // only time passes
+        }
+        for _ in 0..<100 where earlier == 0 { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(earlier == 1 && add == 0)
     }
 
     // MARK: saves that fail

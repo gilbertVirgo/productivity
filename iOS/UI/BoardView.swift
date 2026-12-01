@@ -8,6 +8,7 @@ struct BoardView: View {
     @Binding var cover: Cover?
     let nav: NavRow
     let newProject: () -> Void
+    let openForm: (TimeForm) -> Void
     @Environment(Pings.self) private var pings
     @Environment(PhoneSync.self) private var sync
     @Environment(\.verticalSizeClass) private var height
@@ -28,7 +29,8 @@ struct BoardView: View {
 
     @ViewBuilder private func content(_ board: Board) -> some View {
         let dial = NowDial(tasks: tasks, project: projects.first { $0.id == sync.running?.projectID }, current: board.current,
-                           compact: height == .compact, plan: { cover = .plan })
+                           compact: height == .compact, plan: { cover = .plan },
+                           startedEarlier: { if let e = sync.earlier(at: .now) { openForm(.earlier(e.id)) } })
             .contextMenu { if let t = board.current { menu(t) } }
         Group {
             if height == .compact {
@@ -87,6 +89,7 @@ struct BoardView: View {
                 .buttonStyle(.plain).plainRow()
                 if showDone { ForEach(board.doneToday) { task($0, "") } }
             }
+            AddTimeRow { openForm(.add) }.disabled(projects.isEmpty).plainRow()
         }
         .listStyle(.plain)
         .listRowSpacing(0)
@@ -187,6 +190,7 @@ struct NowDial: View {
     let current: TaskItem?
     let compact: Bool
     let plan: () -> Void
+    let startedEarlier: () -> Void
     @Environment(PhoneSync.self) private var sync
 
     var body: some View {
@@ -210,7 +214,7 @@ struct NowDial: View {
     }
 
     @ViewBuilder private func running(_ r: RunningSession, _ now: Date) -> some View {
-        let name = project?.name ?? "Tracking", focused = r.totals(at: r.isStale(at: now) ? r.lastSeen : now).focusedSec
+        let name = project?.name ?? "Tracking", focused = r.totals(at: r.isStale(at: now) ? r.lastSeen : now).focusedSec + sync.lead
         let big: CGFloat = compact ? 96 : focused >= 3600 ? 136 : 176
         let second: CGFloat = compact ? 96 : 132
         if r.isStale(at: now) {
@@ -231,8 +235,9 @@ struct NowDial: View {
             Dial(tone: .ink, left: "Off task", right: e?.detail?["domain"] ?? "", figure: runningText(Int(now.timeIntervalSince(e?.at ?? now))),
                  task: "This time doesn’t count for \(name)", note: sync.commandStatus, size: second) { pause; stop }
         } else {
-            Dial(tone: .signal, left: name, right: "since \(clockText(r.startedAt))", figure: runningText(focused),
-                 task: current?.title ?? "Tap a task to name this stint", note: sync.commandStatus, size: big) {
+            Dial(tone: .signal, left: name, right: "since \(clockText(sync.shownStart ?? r.startedAt))", figure: runningText(focused),
+                 task: current?.title ?? "Tap a task to name this stint", note: sync.commandStatus,
+                 onRight: sync.earlier(at: now) == nil ? nil : startedEarlier, size: big) {
                 if let current {
                     Button("Done") { Board.complete(current, now: .now); sync.boardChanged() }.buttonStyle(BlockStyle(filled: true))
                 }
@@ -316,4 +321,34 @@ struct QuickAddBar: View {
         sync.boardChanged()
         focused = true // keep the keyboard up for the next task
     }
+}
+
+/// Add time or Started earlier, as a sheet.
+struct TimeSheet: View {
+    let form: TimeForm
+    let close: () -> Void
+    @Environment(PhoneSync.self) private var sync
+    @Query(sort: \Project.name) private var projects: [Project]
+
+    var body: some View {
+        ScrollView {
+            switch form {
+            case .add:
+                AddTimeForm(projects: projects.filter { $0.archivedAt == nil }, trackedID: sync.running?.projectID, taken: { sync.taken(now: .now) },
+                            added: { sync.addedRows }, name: name, add: sync.addTime, remove: sync.removeAdded, close: close)
+            case .earlier:
+                if let e = sync.earlier(at: .now), form.stands(e) {
+                    StartedEarlierForm(projectID: e.projectID, start: e.start, taken: { sync.taken(now: .now) }, name: name, add: sync.addTime, close: close)
+                }
+            }
+        }
+        .background {
+            // Its own timer, so a tick doesn't draw the form: only time tells that a Mac has gone quiet.
+            TimelineView(.periodic(from: .now, by: 1)) { tl in
+                Color.clear.onChange(of: form.stands(sync.earlier(at: max(tl.date, .now))), initial: true) { _, stands in if !stands { close() } }
+            }
+        }
+    }
+
+    private func name(_ id: UUID) -> String { projects.first { $0.id == id }?.name ?? "Another project" }
 }

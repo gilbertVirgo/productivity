@@ -108,6 +108,40 @@ enum AddPress {
     }
 }
 
+/// A running stint whose start can be moved back: what the dial's "since" opens.
+struct Earlier: Equatable {
+    let id: UUID, projectID: UUID
+    /// Where it begins on the dial, exactly: `Ledger.chainStart`.
+    let start: Date
+}
+
+/// Which form is open. Started earlier is about one stint, not its project.
+enum TimeForm: Hashable, Identifiable {
+    case add, earlier(UUID)
+    var id: Self { self }
+
+    /// Whether it can stay open. Started earlier goes once its stint ends, is taken over, or can't be opened from the dial.
+    func stands(_ now: Earlier?) -> Bool {
+        if case .earlier(let id) = self { now?.id == id } else { true }
+    }
+}
+
+/// Opens Add time, at the end of the Day list.
+struct AddTimeRow: View {
+    let open: () -> Void
+    var body: some View {
+        Button(action: open) {
+            // Over the row, not its value: at accessibility sizes a value goes on its own line.
+            Row(opens: true, bold: false) { Text("Add time").fontWeight(.semibold) }
+                .overlay(alignment: .trailing) {
+                    Image(systemName: "chevron.right").font(.stint(15)).foregroundStyle(Theme.ink).accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 private struct FormButtons: View {
     let sec: Int?
     let error: String?
@@ -117,8 +151,8 @@ private struct FormButtons: View {
         VStack(alignment: .leading, spacing: 8) {
             if let error { Text(error).font(.stint(15)).foregroundStyle(Theme.error) }
             HStack(spacing: 8) {
-                if let sec { Button("Add \(spentText(sec))", action: add).buttonStyle(BlockStyle(filled: true)) }
-                Button("Cancel", action: close).buttonStyle(BlockStyle())
+                if let sec { Button("Add \(spentText(sec))", action: add).buttonStyle(BlockStyle(filled: true)).keyboardShortcut(.defaultAction) }
+                Button("Cancel", action: close).buttonStyle(BlockStyle()).keyboardShortcut(.cancelAction)
             }
         }
         .padding(.vertical, 12)
@@ -207,7 +241,7 @@ struct AddTimeForm: View {
     /// What was saved. Shown as it was while the sheet goes away.
     @State private var done: Shown?
 
-    private struct Shown { let check: AddTimeCheck, lines: [Line] }
+    private struct Shown { let check: AddTimeCheck, lines: [Line], project: String? }
 
     private var open: [Project] { projects.filter { $0.archivedAt == nil } }
     private var project: Project? { chosenDay == nil ? open.first { $0.id == trackedID } ?? open.first : open.first { $0.id == chosen } }
@@ -256,13 +290,13 @@ struct AddTimeForm: View {
 
     @ViewBuilder private var form: some View {
         let _ = drawn
-        let shown = done ?? check().map { Shown(check: $0, lines: lines()) }, check = shown?.check, lines = shown?.lines ?? lines(), days = days
+        let shown = done ?? check().map { Shown(check: $0, lines: lines(), project: project?.name) }, check = shown?.check, lines = shown?.lines ?? lines(), days = days
         let problem = done == nil && project == nil ? pickProject : check?.problem
         VStack(alignment: .leading, spacing: 0) {
             Heading("Add time")
             Row("Project", opens: true, bold: false) {
                 Picker("Project", selection: Binding(get: { project?.id }, set: { chosen = $0 })) {
-                    if project == nil { Text("Choose").tag(UUID?.none) }
+                    if project == nil { Text(done?.project ?? "Choose").tag(UUID?.none) }
                     ForEach(open) { Text($0.name).tag(Optional($0.id)) }
                 }.labelsHidden().onTheLine(menu: true)
             }

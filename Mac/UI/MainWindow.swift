@@ -49,18 +49,25 @@ private struct DayScreen: View {
     @Environment(AppState.self) private var app
     @Query private var tasks: [TaskItem]
     @Query(filter: #Predicate<Project> { $0.archivedAt == nil }, sort: \Project.name) private var projects: [Project]
+    @State private var form: TimeForm?
+    @State private var drawn = Date.now
 
     var body: some View {
-        let board = app.board()
+        let board = Board.make(tasks: tasks, trackedProjectID: app.running?.projectID, now: max(drawn, .now), calendar: PeriodCalendar(timeZone: .current))
         VStack(spacing: 0) {
-            MacDial(current: board.current, projects: projects, size: 176, top: 28)
-            DayLineView(line: app.dayLine(tasks), now: app.now, running: app.isFocusing).padding(16)
-            ScrollView { MacTaskList(board: board, projects: projects).padding(.horizontal, 16) }
-            Rule()
-            MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.trackedID)
-                .padding(.horizontal, 16).frame(height: 48)
+            MacDial(current: board.current, projects: projects, size: 176, top: 28) { form = app.earlier.map { .earlier($0.id) } }
+            MacDayLine(tasks: tasks, drawn: drawn).padding(16)
+            if let form {
+                ScrollView { MacTimeForm(form: form, projects: projects) { self.form = nil } }
+            } else {
+                ScrollView { MacTaskList(board: board, projects: projects) { form = .add }.padding(.horizontal, 16) }
+                Rule()
+                MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.running?.projectID)
+                    .padding(.horizontal, 16).frame(height: 48)
+            }
         }
-        .onAppear { app.now = Date() }
+        .onAppear { app.now = Date(); drawn = app.now }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in drawn = .now }
     }
 }
 
@@ -75,6 +82,7 @@ struct WeekScreen: View {
     private let cal = PeriodCalendar(timeZone: .current)
 
     var body: some View {
+        let _ = app.changes
         let week = cal.weekInterval(containing: app.now)
         let summaries = Ledger.summaries(ctx, since: week.start)
         let secs = projects.map { focused($0, summaries, week) }
