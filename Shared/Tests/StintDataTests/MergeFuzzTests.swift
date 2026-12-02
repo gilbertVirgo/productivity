@@ -7,7 +7,7 @@ import Core
 /// The merge itself, without added time: a Mac and a phone record, switch, stop, sleep and cross up to three midnights, and sync in any
 /// order. What was recorded is kept aside as it was, and held against what both devices have once everything has settled:
 /// - no focused second is lost unless a settled stint covers it, or the spec (track from phone §3) takes it;
-/// - no second is held by both devices;
+/// - no second is held by both devices, and a Mac settle leaves none held by both that a finished phone stint it knew of takes;
 /// - after the phone's stint or Stop a Mac that went on by itself is kept only for 5 minutes of use.
 /// The same devices and server as `AddedSyncFuzzTests`, with its copies of app code.
 @MainActor @Suite struct MergeFuzzTests {
@@ -26,6 +26,8 @@ import Core
         var phoneWas: [UUID: Was] = [:]
         /// Phone stints the Mac settled with while they ran, and when. Rows of either device that the other one ended.
         var ranAtSettle: [UUID: [Date]] = [:], macSettles: [Date] = [], given: [UUID: Date] = [:]
+        /// Rows a Mac settle didn't cut although it knew the phone's stint that cuts them.
+        var uncut: [String] = []
 
         init(_ seed: UInt64) throws {
             rnd = Fuzz.Random(s: seed)
@@ -68,7 +70,15 @@ import Core
                     if let e = r.end(asOf: now, cal), r.updatedAt < e { given[r.id] = max(e, given[r.id] ?? e) }
                 }
                 macSettles.append(now)
+                let finished = Ledger.records(mac.ctx, device: Ledger.phone, since: .distantPast).compactMap { r in r.end(asOf: now, cal).map { (r.startedAt, $0) } }
                 try mac.settle(now, attended: rnd.flip(0.2)); look()
+                // What it knew had ended it cuts now: waiting until that stint's end is known for sure lets an end given meanwhile cut instead.
+                for r in Ledger.records(mac.ctx, device: Ledger.mac, since: .distantPast) {
+                    guard let e = r.endedAt, e > r.startedAt else { continue }
+                    for (s, f) in finished where s.timeIntervalSince(r.startedAt) > Stint.tie && Swift.min(e, f).timeIntervalSince(Swift.max(s, r.startedAt)) > 0.01 {
+                        uncut.append("[\(min(r.startedAt)),\(min(e))] is left whole over the phone's [\(min(s)),\(min(f))] after the settle at \(min(now))")
+                    }
+                }
                 note("mac settle \(shown(mac))"); macStep = 0
                 for (id, e) in mac.toClose { server.close(id, e); given[id] = max(e, given[id] ?? e) }
                 mac.toClose = [:]
@@ -125,7 +135,7 @@ import Core
                 look()
                 if rnd.flip(0.5) { for _ in 0..<4 { try phoneSync() } }
             }
-            for _ in 0..<4 { try phoneSync() }
+            if rnd.flip(0.5) { for _ in 0..<4 { try phoneSync() } } // or what it did last isn't heard of
             if rnd.flip(0.6) { wait() } else { now += 86400 * (1 + 1.5 * rnd.unit()) }
             if mac.asleep { try sleep(false) }
             for _ in 0..<Int(rnd.upTo(3)) {
@@ -204,7 +214,7 @@ import Core
         /// What broke, and what was lost only because the other device had given a stint an end it didn't have.
         func broken() -> (wrong: [String], given: [String]) {
             let m = left(mac), p = left(phone), all = m + p
-            var wrong: [String] = [], late: [String] = []
+            var wrong = uncut, late: [String] = []
             let began = Dictionary(macStarts.map { ($0.id, $0.at) }) { a, _ in a }
             for w in macWas {
                 let offMac = w.project == Fuzz.projects[2]

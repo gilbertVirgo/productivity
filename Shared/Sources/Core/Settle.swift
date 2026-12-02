@@ -42,10 +42,15 @@ public struct Stint: Equatable, Sendable {
 
     /// What is left of this stint once the other device's stints have taken their time: the newest start wins and each
     /// minute counts once. nil when nothing changes. The first piece always begins at `startedAt` (and may be empty).
+    /// Newer is judged from where the stint was begun (`origin`), so a midnight split is no new start, and neither is a piece:
+    /// it loses a tie to a stint that was begun, though not to the Stop it was cut off at.
+    /// A stint that still runs over there takes nothing from one ended here until its end is known; what it will take is cut
+    /// then, so a piece may for a while begin in the same second as it.
     /// - auto: nobody ended it: it is still running, or midnight closed it.
-    /// - tailMin: for an `auto` stint, focused seconds a later piece needs to be kept, over all its days up to the next of the other
-    ///   device's stints; nil drops them all, because nothing shows anyone was there.
-    /// - othersWinTies: the Mac keeps a takeover from the same second, so the phone yields on a tie. A piece yields to what isn't one.
+    /// - tailMin: for an `auto` stint, the focused seconds a later piece needs, counted from the end of the last of the other
+    ///   device's stints before it to the start of the next, over all its days; nil drops them all, because nothing shows anyone
+    ///   was there. A later piece of a stint ended by hand needs only to have been used.
+    /// - othersWinTies: the Mac keeps a takeover from the same second, so the phone yields on a tie.
     public func yielding(to others: [Stint], origin: Origin, now: Date, auto: Bool, tailMin: Int?, othersWinTies: Bool) -> [Piece]? {
         let end = endedAt ?? now
         let cutOff = origin.before?.last?.cutOff ?? cutOff
@@ -93,10 +98,6 @@ public struct Stint: Equatable, Sendable {
             // What came before goes on here, used or not; what comes after only saves what was used.
             return before + used >= tailMin || (used > 0 && (byHand || before + used + after >= tailMin)) ? p : nil
         }
-        // An older app on the phone would yield to a piece from the second its own stint began, so there is none while that still runs.
-        if !othersWinTies, pieces.dropFirst().contains(where: { p in
-            others.contains { $0.endedAt == nil && abs($0.startedAt.timeIntervalSince(p.start)) <= Self.tie }
-        }) { return nil }
         // A hole before a midnight split that leaves all of it: cutting would only rename it, again and again.
         if pieces.count == 2, pieces[0].end == startedAt, pieces[1].start == startedAt, pieces[1].end == end { return nil }
         return pieces

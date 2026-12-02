@@ -208,8 +208,7 @@ import Core
             if lid == .asleep { try p.sleep(false, at(118)) }
             if switched { try p.mac.switchTo(lid == .offMac ? a : offMac, at: at(120), now: at(120)) } else { try p.mac.stop(at(120)) }
             try p.mac.tick(now); try p.mac.push(); try p.macSync(now)
-            #expect(!p.macs.contains { abs($0[0] - 70) < 1 }, "\(what): an older app on the phone would yield to it")
-            if !switched { #expect(p.mac.phone != nil, "\(what)") }
+            #expect(p.macs.filter { $0[0] < 120 } == [[0, 60], [70, 120]], "\(what): cut at once; the piece from 70 yields to P2 later")
             try p.phoneSync(now + 1)
             if stopped == 100 {
                 #expect(p.phones == [[60, 70], [70, 100]], "\(what)")
@@ -223,6 +222,49 @@ import Core
             // Each minute once, and what was used here after P2 is kept. Asleep or not: it was ended by hand.
             #expect(p.held == [[0, 60]] + (stopped == 100 ? [[100, 120]] : []) + (switched ? [[120, .infinity]] : []), "\(what)")
             #expect(p.phones == [[60, 70], [70, stopped == 100 ? 100 : switched ? 120 : 330]], "\(what)")
+        }
+    }
+
+    /// Real use on the Mac to 120, by hand; the phone went from P1 (60 to 70) to P2 and stopped it with no signal. Nothing is waited for:
+    /// the Mac's time after the phone's Stop stays, however the copy of P2 here is given an end.
+    @Test func whatTheMacUsedAfterThePhonesStopStays() throws {
+        for (lid, stop) in [(false, 100.0), (false, 80), (true, 100)] { for form in ["switch", "midnight"] {
+            let p = try Pair(t0), what = "\(form), Stop at \(stop), lid closed: \(lid)"
+            try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1)); try p.phoneSync(at(2))
+            if lid { try p.sleep(true, at(60)) }
+            try p.phone.act(.switchTo(projectID: b), at(60)); try p.phone.act(.switchTo(projectID: a), at(70))
+            try p.phoneSync(at(71)) // then no signal
+            try p.phone.act(.stop, at(stop))
+            if lid { try p.sleep(false, at(105)) }
+            try p.mac.tick(at(120)); try p.mac.stop(at(120)); try p.macSync(at(121)); try p.macSync(at(122))
+            if form == "switch" { try p.mac.switchTo(b, at: at(125), now: at(125)); try p.macSync(at(126)); try p.macSync(at(127)) }
+            else { try p.macSync(at(1500)); try p.macSync(at(1501)) }
+            for i in [0.0, 1, 2, 3] { try p.phoneSync(at(1510 + i)); try p.macSync(at(1510.5 + i)) }
+            if p.mac.tracker.isTracking { try p.mac.stop(at(1520)); try p.sync(at(1521)) }
+            let from = lid ? 105.0 : stop, used = Ledger.records(p.mac.ctx, device: Ledger.mac, since: .distantPast).filter { $0.startedAt < at(121) }.map(\.focusedSec).reduce(0, +)
+            #expect(p.phones == [[60, 70], [70, stop]], "\(what)")
+            #expect(p.held.filter { $0[0] < 121 } == [[0, 60], [stop, 120]], "\(what)")
+            #expect(used == Int((60 + 120 - from) * 60), "\(what)")
+        } }
+    }
+
+    /// Asleep from 5; the phone stops it at 10, tracks to 20, then P1 50 to 70 and P2 from 70, and adds 25 to 45: free. The Mac is opened
+    /// at 118 and stopped or switched at 120, before it syncs. The added time stays.
+    @Test func timeAddedWhileTheMacSleptStays() throws {
+        for switched in [false, true] {
+            let p = try Pair(t0)
+            try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1)); try p.phoneSync(at(2))
+            try p.sleep(true, at(5)); try p.mac.push()
+            try p.phone.act(.switchTo(projectID: b), at(10)); try p.phone.act(.stop, at(20)); try p.phoneSync(at(21))
+            try p.phone.act(.switchTo(projectID: a), at(50)); try p.phone.act(.switchTo(projectID: b), at(70)); try p.phoneSync(at(71))
+            try add(p, iv(25, 45), at(75))
+            try p.sleep(false, at(118)); try p.mac.tick(at(120))
+            if switched { try p.mac.switchTo(b, at: at(120), now: at(120)) } else { try p.mac.stop(at(120)) }
+            try p.macSync(at(121))
+            #expect(p.spans(p.mac.ctx, Ledger.added) == [[25, 45]], "switched: \(switched)")
+            for i in [0.0, 1, 2] { try p.phoneSync(at(122 + i)); try p.macSync(at(122.5 + i)) }
+            try p.phone.act(.stop, at(200)); for i in [0.0, 1, 2] { try p.phoneSync(at(201 + i)); try p.macSync(at(201.5 + i)) }
+            #expect(p.added == [[25, 45]], "switched: \(switched)")
         }
     }
 

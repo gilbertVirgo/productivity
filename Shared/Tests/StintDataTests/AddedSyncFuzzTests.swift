@@ -257,7 +257,41 @@ import Core
             accepted += made
             for m in made { note("\(onMac ? "mac" : "phone") adds [\(Int(m.start.timeIntervalSince(start) / 60)),\(Int(m.end.timeIntervalSince(start) / 60))]") }
         }
+        func sleep(_ on: Bool) throws { mac.asleep = on; try mac.apply(mac.tracker.setAsleep(on, at: now), now: now); note(on ? "mac sleeps" : "mac wakes") }
+        /// Away from a Mac that goes on: it sleeps while the phone tracks, switches, stops and adds; then it is opened, and may be
+        /// stopped or switched before it syncs.
+        func away() throws {
+            let p = { AddedSyncFuzzTests.projects[Int(self.rnd.upTo(3))] }
+            try mac.switchTo(p(), at: now, now: now); note("mac switch"); try mac.push()
+            for _ in 0..<5 { now += 1; try phoneSync() }
+            now += 1 + 600 * rnd.unit(); try sleep(true); try mac.push()
+            for _ in 0..<Int(1 + rnd.upTo(4)) {
+                now += 1 + 1800 * rnd.unit()
+                let stop = rnd.flip(0.5)
+                try phone.act(stop ? .stop : .switchTo(projectID: p()), now); note(stop ? "phone stop" : "phone switch")
+                if stop { // added in the gap, before the phone goes on, in whole seconds as the forms give it
+                    func s(_ d: Date) -> Date { Date(timeIntervalSinceReferenceDate: d.timeIntervalSinceReferenceDate.rounded()) }
+                    let from = s(now + 30 + 300 * rnd.unit()); now = from + 60 + 1800 * rnd.unit()
+                    let made = try phone.add(DateInterval(start: from, end: s(now - 30 * rnd.unit())), project: p(), taken: phone.recorded(now, sure: false), now: now)
+                    accepted += made
+                    for m in made { note("phone adds [\(Int(m.start.timeIntervalSince(start) / 60)),\(Int(m.end.timeIntervalSince(start) / 60))]") }
+                }
+                if rnd.flip(0.5) { for _ in 0..<5 { now += 1; try phoneSync() } }
+            }
+            if rnd.flip(0.5) { // still on the phone: one stint, then the next
+                for _ in 0..<2 { now += 1 + 1800 * rnd.unit(); try phone.act(.switchTo(projectID: p()), now); note("phone switch") }
+                for _ in 0..<5 { now += 1; try phoneSync() }
+            }
+            now += rnd.flip(0.7) ? 1 + 3600 * rnd.unit() : 86400 * (1 + rnd.unit())
+            try sleep(false)
+            for _ in 0..<Int(rnd.flip(0.2) ? 0 : 1 + rnd.upTo(2)) {
+                now += 1 + 300 * rnd.unit(); try mac.tick(now)
+                if rnd.flip(0.5) { try mac.stop(now); note("mac stop") } else { try mac.switchTo(p(), at: now, now: now); note("mac switch") }
+            }
+            macStep = 0; for _ in 0..<2 { now += 1; try macSync() }
+        }
         func go() throws {
+            if rnd.flip(0.5) { try away() }
             for _ in 0..<Int(20 + rnd.upTo(40)) {
                 now += [1, 20, 400, 3600, 6 * 3600][Int(rnd.upTo(5))] * (0.05 + rnd.unit())
                 switch rnd.upTo(10) {

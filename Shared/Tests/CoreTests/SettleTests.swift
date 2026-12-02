@@ -96,6 +96,10 @@ import Testing
                                                  now: at(1200), auto: true, tailMin: 300, othersWinTies: false))
         }
         #expect(mon([]) == [[0, 61], [180, 900]] && mon([stint(950, 960)]) == [[0, 61]] && mon([stint(900, 900)]) == [[0, 61]])
+        #expect(mon([stint(950, 960), stint(2000, 2010)]) == [[0, 61]]) // the next, not a later one
+        // Ended by hand: a later piece needs only to have been used.
+        #expect(run(stint(0, 120, [SessionEvent(.sleep, at: at(50))]), [stint(60, 70)]) == [[0, 60]])
+        #expect(run(stint(0, 120, [SessionEvent(.sleep, at: at(50)), SessionEvent(.wake, at: at(119))]), [stint(60, 70)]) == [[0, 60], [70, 120]])
     }
 
     /// What is cut off a stint has a derived id (version 5). It is no new start: it loses a tie to one, whichever device's it is.
@@ -114,6 +118,11 @@ import Testing
         #expect(run(piece(70, 180), [other]) == nil && run(piece(70, 180), [other], ties: true) == [[70, 70], [100, 180]])
         // Midnight split the piece: the next day is no new start either.
         let tue = Stint(id: UUID(), startedAt: at(900), endedAt: at(1200), events: [SessionEvent(.sleep, at: at(900))])
+        // Two days later: what counts is the day it was begun on.
+        let wed = Stint(id: UUID(), startedAt: at(2340), endedAt: at(2640), events: [SessionEvent(.sleep, at: at(2340))])
+        let days = [Stint(id: UUID(), startedAt: at(900), endedAt: at(2340), events: [SessionEvent(.sleep, at: at(900))]),
+                    Stint(id: piece(0, 0).id, startedAt: at(70), endedAt: at(900), events: [SessionEvent(.sleep, at: at(70))])]
+        #expect(spans(wed.yielding(to: [stint(70, 100)], origin: Stint.Origin(start: at(70), before: days), now: at(2640), auto: true, tailMin: 300, othersWinTies: false)) == [[2340, 2340]])
         for (was, want) in [(piece(70, 900), [[900.0, 900]]), (stint(70, 900), nil)] {
             var was = was
             was.events = [SessionEvent(.sleep, at: at(70))]
@@ -121,13 +130,13 @@ import Testing
         }
     }
 
-    /// No piece begins where a stint that still runs over there did: an older app would yield to it. It waits, as without the other.
-    @Test func aPieceWaitsForWhatStillRuns() {
-        #expect(run(stint(0, 120), [stint(60, 70), stint(70, nil)]) == nil)
-        #expect(run(stint(0, 120), [stint(20, 30), stint(60, 70), stint(70, nil)]) == nil)
+    /// What still runs over there is no reason to wait: the piece is cut now, from where it began, and yields to it once it is over.
+    @Test func aPieceIsCutWhileAStintStillRuns() {
+        #expect(run(stint(0, 120), [stint(60, 70), stint(70, nil)]) == [[0, 60], [70, 120]])
+        #expect(run(stint(0, 120), [stint(20, 30), stint(60, 70), stint(70, nil)]) == [[0, 20], [30, 60], [70, 120]])
         #expect(run(stint(0, 120), [stint(60, 70), stint(70, 100)]) == [[0, 60], [100, 120]])
-        #expect(run(stint(0, 120), [stint(60, 70), stint(70, 70)]) == [[0, 60], [70, 120]]) // nothing runs after a Stop
-        #expect(run(stint(70, 120), [stint(70, nil), stint(80, 90)]) == [[70, 80], [90, 120]]) // the first is no piece
+        #expect(run(stint(0, 120), [stint(60, 70), stint(70, 70)]) == [[0, 60], [70, 120]])
+        #expect(run(stint(70, 120), [stint(70, nil), stint(80, 90)]) == [[70, 80], [90, 120]])
         #expect(run(stint(0, 120), [stint(60, 70), stint(75, nil)]) == [[0, 60], [70, 120]]) // no tie: as before
         #expect(run(stint(0, 120), [stint(60, 70), stint(70, nil)], ties: true) == [[0, 60], [70, 120]]) // the phone's loses the tie anyway
     }
