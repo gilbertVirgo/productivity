@@ -66,7 +66,9 @@ One pure function in Core: recorded stints plus moves gives parts, each with a p
 
 Everything that shows a project's time uses the parts: day line, Day totals, Week, menu bar, Switcher, widgets, goals and the share picture.
 
-These keep using the recorded stints, and must not see moves: the two-device merge, takeover, midnight splits, occupied time for Add time, time leading into a running stint, focus points, and the Live Activity.
+These keep using the recorded stints, and must not see moves: the two-device merge, takeover, midnight splits, occupied time for Add time, focus points, and the Live Activity.
+
+The dial's lead into a running stint counts only added time credited to the running project: added time moved away no longer leads into it, and added time moved onto it does.
 
 Rounding: each part is measured in whole seconds from the stint's own floored start, so the parts of a stint always add up to the stint.
 
@@ -90,3 +92,10 @@ The view is read by older apps as well, so its existing columns and one-row-per-
 - Older apps show the original project until updated.
 - A stint's old project keeps goal points already earned from it.
 - Moving one stint doesn't teach Stint to pick the right project next time.
+- The iPhone shows a Mac stint that a move split on its recorded project until it has read that stint's details.
+- A late stint of the moved project that lands inside a moved range is moved too.
+- A goal can fail to rise after a move: for days before its project existed, for archived projects, or by under 0.005 h (an existing limit that moves make likelier).
+- Moving the same hour between projects can pay goal points more than once.
+- A part's seconds can differ by 1 s from the stint's stored total, about one edge in 2,000; the server agrees.
+- A reinstalled Mac lists only the stints it has pulled.
+- A closed day keeps its result when a move syncs after the day closed.
