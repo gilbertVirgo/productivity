@@ -357,8 +357,10 @@ final class AppState {
     private func recorded(now: Date, sure: Bool = false) -> [Taken] { Ledger.recordedOnMac(ctx, sure: sure, now: now, calendar: calendar) }
 
     /// Everything that is already somebody's: recorded, or added before.
+    /// Words only: named for the project the time counts for now (R12). `addTime` reads `recorded(now:)`.
     func taken(now: Date) -> [Taken] {
-        recorded(now: now) + Ledger.addedRows(ctx).map { Taken(projectID: $0.projectID, span: DateInterval(start: $0.startedAt, end: $0.endedAt!)) }
+        Ledger.credited(recorded(now: now) + Ledger.addedRows(ctx).map { Taken(projectID: $0.projectID, span: DateInterval(start: $0.startedAt, end: $0.endedAt!)) },
+                        moves: Ledger.moves(ctx))
     }
 
     /// False if it couldn't be saved; then nothing has changed.
@@ -379,6 +381,34 @@ final class AppState {
     func whole<T>(_ f: (ModelContext) throws -> T) -> T? {
         do { return try Ledger.whole(ctx, f) } catch { Self.log.error("added: \(error)"); return nil }
     }
+
+    // MARK: change the project of recorded time (spec 2026-12-01)
+
+    /// The day's rows for Stints: finished stints and added time that started that day, as parts (R5, R14).
+    func stintRows(day: Date) -> [Part] {
+        _ = changes
+        let d = calendar.dayInterval(containing: day)
+        return Credit.rows(Ledger.parts(ctx, since: d.start).filter { $0.stintStart < d.end })
+    }
+
+    /// Focused time `range` of a row would move. nil when its events aren't known here.
+    func movable(_ row: Part, _ range: DateInterval) -> SessionTotals? {
+        let id = row.sessionID
+        guard let r = try? ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })).first, let end = r.endedAt else { return nil }
+        return Credit.totals(Recorded(id: r.id, projectID: r.projectID, start: r.startedAt, end: end, events: r.events, totals: r.totals), from: range.start, to: range.end)
+    }
+
+    /// nil if it couldn't be saved; then nothing has changed.
+    func moveTime(_ row: Part, _ range: DateInterval, to project: UUID) -> MoveResult? {
+        checkpoint()
+        let fresh = stintRows(day: row.stintStart)
+        guard let r = whole({ try Ledger.move($0, shown: row, range: range, to: project, fresh: fresh, device: Ledger.mac, now: .now) }) else { return nil }
+        if r == .moved { refreshLead(); changes += 1; pushLive(); onSessionClosed?() } // the lead may change (B12); syncs soon
+        return r
+    }
+
+    /// The projects an added row's time counts for (the Added list's words, R12).
+    func addedProjects(_ r: SessionRecord) -> [UUID] { Ledger.creditedProjects(r, moves: Ledger.moves(ctx)) }
 
     // MARK: plumbing
 

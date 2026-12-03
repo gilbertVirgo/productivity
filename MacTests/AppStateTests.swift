@@ -685,4 +685,62 @@ import StintData
         app.settle(attended: false)
         #expect(n.n == 9 && app.dayLine([], now: .now).focusedSec == 300)
     }
+
+    // MARK: change the project of recorded time (spec 2026-12-01)
+
+    @MainActor @discardableResult func macStint(_ c: ModelContext, _ p: Project, _ from: Date, _ to: Date, _ events: [SessionEvent] = []) throws -> SessionRecord {
+        let r = try phoneStint(c, p, from, to, events)
+        r.device = Ledger.mac; try c.save()
+        return r
+    }
+    @MainActor func moves(_ c: ModelContext) -> Int { (try? c.fetchCount(FetchDescriptor<TimeMove>())) ?? -1 }
+
+    @MainActor @Test func movingAWholeStintCreditsTheOtherProject() throws {
+        let (app, c, a, f, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        try macStint(c, a, noon - 3600, noon)
+        let row = try #require(app.stintRows(day: noon).first), before = app.changes
+        #expect(app.moveTime(row, DateInterval(start: row.start, end: row.end), to: f.id) == .moved)
+        #expect(app.focusedToday(f.id) == 3600 && app.focusedToday(a.id) == 0)
+        #expect(app.changes > before && moves(c) == 1)
+    }
+
+    @MainActor @Test func movingAPartSplitsTheRow() throws {
+        let (app, c, a, f, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        try macStint(c, a, noon - 3600, noon, [SessionEvent(.breakStart, at: noon - 2000), SessionEvent(.breakEnd, at: noon - 1800)])
+        let row = try #require(app.stintRows(day: noon).first)
+        #expect(app.moveTime(row, DateInterval(start: noon - 2400, end: noon - 1200), to: f.id) == .moved)
+        let rows = app.stintRows(day: noon)
+        #expect(rows.map(\.projectID) == [a.id, f.id, a.id] && rows.allSatisfy { $0.recordedProject == a.id })
+        #expect(app.movable(rows[1], DateInterval(start: rows[1].start, end: rows[1].end))?.focusedSec == 1000)
+        #expect(app.focusedToday(f.id) == 1000 && app.focusedToday(a.id) == 2400)
+    }
+
+    @MainActor @Test func aRowAPullChangedIsGone() throws {
+        let (app, c, a, f, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        let r = try phoneStint(c, a, noon - 3600, noon)
+        let row = try #require(app.stintRows(day: noon).first)
+        try pull(c, r, to: noon - 1800)
+        #expect(app.moveTime(row, DateInterval(start: row.start, end: row.end), to: f.id) == .gone)
+        #expect(moves(c) == 0 && app.focusedToday(a.id) == 1800)
+    }
+
+    @MainActor @Test func movedAddedTimeIsNamedForItsNewProject() throws {
+        let (app, c, a, f, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        let r = try added(c, a.id, noon - 3600, noon - 1800)
+        let row = try #require(app.stintRows(day: noon).first)
+        #expect(app.moveTime(row, DateInterval(start: row.start, end: row.end), to: f.id) == .moved)
+        #expect(app.taken(now: noon) == [Taken(projectID: f.id, span: DateInterval(start: noon - 3600, end: noon - 1800))])
+        #expect(app.addedProjects(r) == [f.id])
+    }
+
+    /// Either device moves any stint.
+    @MainActor @Test func aPhoneStintCanBeMovedHere() throws {
+        let (app, c, a, f, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
+        try phoneStint(c, a, noon - 3600, noon)
+        let rows = app.stintRows(day: noon)
+        #expect(rows.count == 1)
+        let row = try #require(rows.first)
+        #expect(app.moveTime(row, DateInterval(start: row.start, end: row.end), to: f.id) == .moved)
+        #expect(app.stintRows(day: noon).map(\.projectID) == [f.id] && app.focusedToday(f.id) == 3600)
+    }
 }

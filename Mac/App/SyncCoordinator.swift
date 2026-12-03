@@ -281,7 +281,7 @@ final class SyncCoordinator {
             for var m in try ctx.fetch(FetchDescriptor<M>()) { m.syncedAt = nil }
         }
         try clear(Project.self); try clear(AllowRule.self); try clear(TaskItem.self)
-        try clear(SessionRecord.self); try clear(PointEvent.self); try clear(Treat.self)
+        try clear(SessionRecord.self); try clear(PointEvent.self); try clear(Treat.self); try clear(TimeMove.self)
         for t in try ctx.fetch(FetchDescriptor<Tombstone>()) { ctx.delete(t) }
         try ctx.save()
     }
