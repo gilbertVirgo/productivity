@@ -280,6 +280,13 @@ struct AddTimeForm: View {
     /// What a picker showing minutes gives: whole minutes, inside its range.
     static func picked(_ d: Date, in range: ClosedRange<Date>) -> Date { min(max(minute(d), range.lowerBound), range.upperBound) }
 
+    /// What the To picker gives: whole minutes, inside the day, where 00:00 is the midnight that ends it, so its last minute can
+    /// be added (final review M1).
+    static func pickedTo(_ d: Date, in span: DateInterval) -> Date {
+        let m = minute(d)
+        return m <= span.start ? span.end : min(m, span.end)
+    }
+
     static func minute(_ d: Date) -> Date { Date(timeIntervalSinceReferenceDate: (d.timeIntervalSinceReferenceDate / 60).rounded(.down) * 60) }
 
     private func check() -> AddTimeCheck? {
@@ -352,8 +359,10 @@ struct AddTimeForm: View {
         Row(label) {
             if let shown = value.wrappedValue {
                 // On the day's own date, so a picker can't cross midnight.
-                let span = Self.span(of: day), range = span.start...(span.end - 1)
-                DatePicker(label, selection: Binding(get: { shown }, set: { value.wrappedValue = Self.picked($0, in: range); error = nil }),
+                // To's 00:00 is the midnight that ends the day, shown as the day's own 00:00.
+                let span = Self.span(of: day), to = label == "To", range = span.start...(span.end - 1)
+                DatePicker(label, selection: Binding(get: { to && shown >= span.end ? span.start : shown },
+                                                     set: { value.wrappedValue = to ? Self.pickedTo($0, in: span) : Self.picked($0, in: range); error = nil }),
                            in: range, displayedComponents: .hourAndMinute).labelsHidden().onTheLine()
             } else {
                 Button("Choose") { value.wrappedValue = (label == "To" ? from : to) ?? Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: day) }

@@ -231,6 +231,16 @@ let afternoon: Void = {
         for s in ["2026-10-25T00:30:00Z", "2026-10-25T01:30:00Z"] { #expect(AddTimeForm.picked(at(s) + 42, in: at(s) - 9999...at(s) + 9999) == at(s)) }
     }
 
+    /// To can reach the midnight that ends the day (final review M1): its 00:00 means that midnight.
+    @Test func toReachesMidnight() {
+        let span = AddTimeForm.span(of: t0 - 9 * 3600, cal: london) // Monday, 00:00 to 00:00 in London (GMT in winter)
+        func to(_ d: Date) -> Date { AddTimeForm.pickedTo(d, in: span) }
+        #expect(to(span.end - 60 + 30) == span.end - 60) // 23:59
+        #expect(to(span.start + 59) == span.end && to(span.end) == span.end && to(span.end + 9999) == span.end) // 00:00
+        #expect(to(span.start + 1800) == span.start + 1800) // 00:30 is early that day
+        #expect(AddTimeCheck.make(from: span.end - 3600, to: span.end, taken: [], now: span.end + 60) { _ in "" }.sec == 3600)
+    }
+
     /// A picker shows minutes, and so must what it gives. Otherwise this very minute can be "still to come".
     @Test func pickedTimesAreWholeMinutesInsideTheRange() {
         let r = t0...(t0 + 3600.5)
@@ -636,7 +646,7 @@ let afternoon: Void = {
         #expect(s.press("Add 11h 05m") && b.saved.last?.start == noon - 43200) // the day's start, less what is recorded
         b.now = noon + 14 * 3600 // past midnight: the day after isn't still to come
         s.pick(1, noon + 13 * 3600)
-        #expect(s.press("Add 23h 14m") && b.saved.last?.end == noon + 43199)
+        #expect(s.press("Add 23h 15m") && b.saved.last?.end == noon + 43200) // to midnight, its last minute too
 
         let e = Box(); e.taken = all([noons(-90, -60)]); e.works = false
         let t = Screen(earlierForm(e, at: noon - 1800))

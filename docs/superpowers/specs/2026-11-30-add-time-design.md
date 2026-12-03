@@ -34,7 +34,7 @@ Buttons: Add 42m, Cancel. The picker's range is the earliest time to the stint's
 |---|---|
 | Project | menu, starts on the tracked project, else the first |
 | Day | Today, Yesterday, then dates back to 6 days ago |
-| From, To | time pickers, prefilled with the latest gap on that day between two stints, or between the last stint and now |
+| From, To | time pickers, prefilled with the latest gap on that day between two stints, or between the last stint and now. To's 00:00 is the midnight that ends the day |
 | Adds | 1h 15m |
 
 If the range touches recorded time, the figure is what is left and a line says so: "Acme was recorded 11:30 to 11:45. Adds 1h 00m." Add is replaced by a reason when nothing would be added: "To must be after From", "That time is still to come", "All of this time is already recorded.", and, where the only free time left is in gaps under a minute, "No free time here lasts a minute." On iPhone, if the range reaches past the moment a Mac that is not responding was last seen running a stint, nothing is added, even where earlier parts are free: "Acme is still running on your Mac. Stop it first."
