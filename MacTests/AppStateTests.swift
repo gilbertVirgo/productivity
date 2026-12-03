@@ -118,8 +118,14 @@ import StintData
         app.tick(at: noon + 1)
         try phoneStint(c, b, noon + 600, noon + 1200)
         app.settle(attended: true, now: noon + 1260)
-        #expect(!app.isTracking && app.phone == nil && own(c).map(\.endedAt) == [noon + 600])
+        // A minute after the phone's stint: whether the Mac was in use since can't be told yet, so nothing is cut (ruling JJ).
+        #expect(app.isTracking && app.phone == nil && own(c).map(\.endedAt) == [nil])
         #expect(app.focusedToday(b.id) == 600)
+        app.settle(attended: true, now: noon + 1500)
+        // Five minutes of use: the phone's stint is cut out, the Mac's time after it stays and it goes on.
+        #expect(app.isTracking && app.phone == nil && own(c).map(\.startedAt) == [noon, noon + 1200, noon + 1500])
+        #expect(own(c).prefix(2).map(\.endedAt) == [noon + 600, noon + 1500] && app.focusedToday(b.id) == 600)
+        app.stop()
     }
 
     @MainActor @Test func useOfTheMacAfterwardsIsKeptAndGoesOn() throws {
