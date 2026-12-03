@@ -165,4 +165,13 @@ import Core
         #expect(try move(c, row, 0, 60, to: F) == .gone)
         #expect(try c.fetchCount(FetchDescriptor<TimeMove>()) == 0)
     }
+    @Test func theShownProjectMovesTheHiddenPartBack() throws { // review M1: shown whole on P (events unknown), a part is F
+        let c = try ctx(); let s = try stint(c, P, 0, 60)
+        c.insert(TimeMove(fromProject: P, toProject: F, startedAt: at(20), endedAt: at(40), createdAt: at(600))); try c.save()
+        let shown = Credit.parts(Recorded(id: s.id, projectID: P, start: at(0), end: at(60), events: nil, totals: s.totals), moves: Ledger.moves(c))
+        #expect(shown.map(\.projectID) == [P] && shown.map(\.exact) == [false])
+        let r = try Ledger.whole(c) { try Ledger.move($0, shown: shown[0], range: DateInterval(start: at(0), end: at(60)), to: P, fresh: shown, device: Ledger.mac, now: at(700)) }
+        #expect(r == .moved)
+        #expect(rows(c).map(\.projectID) == [P])
+    }
 }

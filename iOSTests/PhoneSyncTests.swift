@@ -780,6 +780,7 @@ extension PhoneSyncTests {
         let running = SessionTotalsRow(sessionID: UUID(), projectID: p, startedAt: noon - 600, endedAt: nil, focusedSec: 0, breakSec: 0)
         var feed = SessionFeed()
         feed.rows = [today, readLate, split, shown, other, running]
+        feed.keep([], of: [readLate.sessionID], at: noon - 2400 + 60) // R20: read again 10 min after the first read, then for good
         feed.keep([], of: [readLate.sessionID], at: noon - 2400 + 660)
         let moves = [Move(fromProject: p, toProject: q, start: split.startedAt, end: split.startedAt + 600, createdAt: noon)]
         let wanted = PhoneSync.eventsWanted(feed.rows, feed: feed, moves: moves, dayStart: day.start,
@@ -812,5 +813,29 @@ extension PhoneSyncTests {
         #expect(s.taken(now: noon) == [Taken(projectID: p.id, span: DateInterval(start: noon - 7200, end: noon - 5400)),
                                        Taken(projectID: f.id, span: DateInterval(start: noon - 5400, end: noon - 3600))])
         #expect(s.addedProjects(r) == [p.id, f.id])
+    }
+    /// Review I1: this phone's own stints and added time are read from the store, so an earlier day's can be split without the feed's events.
+    @Test func ownAndAddedRowsOfAnEarlierDayAreMovable() throws {
+        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        let y = noon - 86400
+        let a = try added(c, p.id, y - 7200, y - 3600), o = try own(c, p.id, y - 3000, y - 1200)
+        let listed = [a, o].map { SessionTotalsRow(sessionID: $0.id, projectID: p.id, startedAt: $0.startedAt, endedAt: $0.endedAt, focusedSec: $0.focusedSec, breakSec: 0) }
+        _ = try s.take(listed, running: nil, events: [], read: [], now: noon)
+        let rows = s.stintRows(day: y)
+        #expect(rows.count == 2 && rows.allSatisfy(\.exact))
+        for r in rows { #expect(s.movable(r, DateInterval(start: r.start, end: r.start + 600))?.focusedSec == 600) }
+    }
+
+    /// Review M3: a Mac stint that starts at 00:00:00 belongs to that day only.
+    @Test func aStintAtMidnightIsOnItsOwnDay() throws {
+        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        let cal = PeriodCalendar(timeZone: .current), today = cal.dayInterval(containing: noon), yesterday = cal.dayInterval(containing: noon - 86400)
+        let r = macRow(p.id, today.start, today.start + 3600)
+        _ = try s.take([r], running: nil, events: [], read: [], now: noon)
+        #expect(s.stintRows(day: noon - 86400).isEmpty)
+        #expect(s.stintRows(day: noon).count == 1)
+        var feed = SessionFeed(); feed.rows = [r]
+        #expect(PhoneSync.eventsWanted([r], feed: feed, moves: [], dayStart: .distantFuture, stintsDay: yesterday).isEmpty)
+        #expect(PhoneSync.eventsWanted([r], feed: feed, moves: [], dayStart: .distantFuture, stintsDay: today) == [r.sessionID])
     }
 }

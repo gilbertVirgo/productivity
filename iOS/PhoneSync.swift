@@ -271,7 +271,7 @@ final class PhoneSync {
                 // Reaches back past the week: what the Mac did on Sunday still has to be settled on Monday.
                 let rows = try await engine.totalsThenPull(since: min(cal.weekInterval(containing: .now).start, Date.now.addingTimeInterval(-Ledger.settleWindow)))
                 var run = SessionFeed.running(first, after: rows)
-                let wanted = Self.eventsWanted(rows, feed: feed, moves: Ledger.moves(ctx), dayStart: cal.dayInterval(containing: .now).start,
+                let wanted = Self.eventsWanted(rows.filter { !localIDs.contains($0.sessionID) }, feed: feed, moves: Ledger.moves(ctx), dayStart: cal.dayInterval(containing: .now).start,
                                                stintsDay: stintsDay.map { cal.dayInterval(containing: $0) })
                 let events = try await engine.events(of: wanted)
                 guard gen == generation else { return }
@@ -644,12 +644,12 @@ extension PhoneSync {
 // MARK: change the project of recorded time (spec 2026-12-01)
 
 extension PhoneSync {
-    /// Which Mac stints' events to read (R1): today's (the day line), the day Stints shows, and any a move splits. Each once,
-    /// unless it was read before it had been over for 10 minutes.
+    /// Which Mac stints' events to read (R1): today's (the day line), the day Stints shows, and any a move splits. Each until
+    /// `SessionFeed.wantsEvents` has them for good (R20). Pass the Mac's rows only: this phone's and added time have theirs in the store.
     nonisolated static func eventsWanted(_ rows: [SessionTotalsRow], feed: SessionFeed, moves: [Move], dayStart: Date, stintsDay: DateInterval?) -> [UUID] {
         rows.filter { r in
             guard let end = r.endedAt, feed.wantsEvents(r) else { return false }
-            return r.startedAt >= dayStart || stintsDay?.contains(r.startedAt) == true
+            return r.startedAt >= dayStart || stintsDay.map { r.startedAt >= $0.start && r.startedAt < $0.end } == true
                 || Credit.segments(project: r.projectID, start: r.startedAt, end: end, moves: moves).count > 1
         }.map(\.sessionID)
     }
@@ -665,16 +665,17 @@ extension PhoneSync {
     func stintRows(day: Date) -> [Part] {
         _ = snapshot
         let d = cal.dayInterval(containing: day), ids = localIDs, moves = Ledger.moves(ctx)
-        let fed = feed.rows.filter { !ids.contains($0.sessionID) && d.contains($0.startedAt) }.compactMap(feed.recorded) // running ones: nil
+        let fed = feed.rows.filter { !ids.contains($0.sessionID) && $0.startedAt >= d.start && $0.startedAt < d.end }.compactMap(feed.recorded) // running ones: nil
         return Credit.rows(fed.flatMap { Credit.parts($0, moves: moves) } + Ledger.parts(ctx, since: d.start, moves: moves).filter { $0.stintStart < d.end })
     }
 
     /// What `range` of the row's stint holds; nil when its events aren't known here (R1).
     func movable(_ row: Part, _ range: DateInterval) -> SessionTotals? {
-        let id = row.sessionID
-        let r = feed.rows.first { $0.sessionID == id }.flatMap(feed.recorded)
-            ?? (try? ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })).first).flatMap { s in
+        let id = row.sessionID // this phone's and added time from the store, as `stintRows` shows them (review I1); the Mac's from the feed
+        let r = localIDs.contains(id)
+            ? (try? ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })).first).flatMap { s in
                 s.endedAt.map { Recorded(id: s.id, projectID: s.projectID, start: s.startedAt, end: $0, events: s.events, totals: s.totals) } }
+            : feed.rows.first { $0.sessionID == id }.flatMap(feed.recorded)
         return r.flatMap { Credit.totals($0, from: range.start, to: range.end) }
     }
 

@@ -46,7 +46,8 @@ public extension Ledger {
         func near(_ a: Date, _ b: Date) -> Bool { abs(a.timeIntervalSince(b)) <= Stint.tie }
         guard fresh.contains(where: { $0.sessionID == shown.sessionID && $0.projectID == shown.projectID && near($0.start, shown.start) && near($0.end, shown.end) })
         else { return .gone }
-        guard project != shown.projectID || range.start > shown.start || range.end < shown.end else { return .nothing } // R14 4.35
+        // R14 4.35; a row shown whole without its events may hide a part on another project (review M1): the check below decides.
+        guard !shown.exact || project != shown.projectID || range.start > shown.start || range.end < shown.end else { return .nothing }
         let a = max(range.start, shown.start), b = min(range.end, shown.end)
         let known = moves(ctx)
         // `snap` ms or less: at a stint edge it snaps to nothing, and elsewhere it is too small to keep (review M1).

@@ -136,6 +136,19 @@ import Core
         #expect(!f.wantsEvents(r))
     }
 
+    /// Review I2: the row's totals changed since the read (its events reached the server later): read again, whatever the age.
+    @Test func changedTotalsAreReadAgain() {
+        let end = day + 3600, r = row(end)
+        var f = SessionFeed(); f.rows = [r]
+        f.keep([], of: [r.sessionID], at: end + 60)
+        f.keep([], of: [r.sessionID], at: end + 700)
+        #expect(!f.wantsEvents(r))
+        var later = r; later.focusedSec = 3300; later.breakSec = 300; f.rows = [later]
+        #expect(f.wantsEvents(later))
+        f.keep([ev(r.sessionID, 70, .breakStart), ev(r.sessionID, 75, .breakEnd)], of: [r.sessionID], at: end + 7200)
+        #expect(!f.wantsEvents(later) && f.recorded(later)?.events?.count == 2)
+    }
+
     @Test func aPhoneClockAheadStillReadsAgain() { // review I1: the phone's clock 11 min ahead of the Mac's, read at once
         let end = day + 3600, r = row(end)
         var f = SessionFeed(); f.rows = [r]
