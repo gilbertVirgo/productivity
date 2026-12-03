@@ -1,0 +1,151 @@
+begin;
+select plan(32);
+
+insert into auth.users (id, email) values
+  ('00000000-0000-0000-0000-0000000000d1', 'moves@test.local'),
+  ('00000000-0000-0000-0000-0000000000d2', 'goals@test.local'),
+  ('00000000-0000-0000-0000-0000000000d3', 'other@test.local');
+update public.profile set timezone = 'Europe/London'
+ where user_id in ('00000000-0000-0000-0000-0000000000d1', '00000000-0000-0000-0000-0000000000d2', '00000000-0000-0000-0000-0000000000d3');
+insert into public.project (id, user_id, name, created_at) values
+  ('40000000-0000-0000-0000-00000000000a', '00000000-0000-0000-0000-0000000000d1', 'P', '2026-10-01'),
+  ('40000000-0000-0000-0000-00000000000b', '00000000-0000-0000-0000-0000000000d1', 'F', '2026-10-01'),
+  ('40000000-0000-0000-0000-00000000000c', '00000000-0000-0000-0000-0000000000d1', 'Q', '2026-10-01');
+
+-- Shared vectors: Shared/Tests/CoreTests/MoveVectorsTests.swift sharedVectors has the same (V9 ids a3, a4 here: ids are unique). Vector k is on 2026-11-k UTC.
+create function pg_temp.at(k int, t text) returns timestamptz language sql as $$
+  select ('2026-11-' || lpad(k::text, 2, '0') || ' ' || t || '+00')::timestamptz $$;
+create function pg_temp.pid(n text) returns uuid language sql as $$
+  select case n when 'P' then '40000000-0000-0000-0000-00000000000a'::uuid when 'F' then '40000000-0000-0000-0000-00000000000b'::uuid
+                else '40000000-0000-0000-0000-00000000000c'::uuid end $$;
+create function pg_temp.stint(k int, s text default '08:40:00.000', e text default '09:52:00.000', brk boolean default true)
+returns uuid language plpgsql as $$
+declare sid uuid := gen_random_uuid();
+begin
+  insert into public.session (id, user_id, project_id, started_at, ended_at, end_kind, device)
+  values (sid, '00000000-0000-0000-0000-0000000000d1', pg_temp.pid('P'), pg_temp.at(k, s), pg_temp.at(k, e), 'stopped', 'mac');
+  if brk then
+    insert into public.session_event (user_id, session_id, at, type) values
+      ('00000000-0000-0000-0000-0000000000d1', sid, pg_temp.at(k, '09:10:00.000'), 'break_start'),
+      ('00000000-0000-0000-0000-0000000000d1', sid, pg_temp.at(k, '09:22:00.000'), 'break_end');
+  end if;
+  return sid;
+end $$;
+create function pg_temp.mv(k int, f text, t text, s text, e text, c text default '10:00:00.000', mid uuid default gen_random_uuid())
+returns void language sql as $$
+  insert into public.time_move (id, user_id, from_project, to_project, started_at, ended_at, created_at)
+  values (mid, '00000000-0000-0000-0000-0000000000d1', pg_temp.pid(f), pg_temp.pid(t), pg_temp.at(k, s), pg_temp.at(k, e), pg_temp.at(k, c)) $$;
+create function pg_temp.parts(sid uuid) returns text language sql as $$
+  select string_agg(format('%s %s-%s %s/%s', pr.name, to_char(ct.part_start at time zone 'UTC', 'HH24:MI:SS.MS'),
+                           to_char(ct.part_end at time zone 'UTC', 'HH24:MI:SS.MS'), ct.focused_sec, ct.break_sec), '; ' order by ct.part_start)
+    from public.credited_totals ct join public.project pr on pr.id = ct.project_id where ct.session_id = sid $$;
+create temp table v (name text primary key, sid uuid);
+
+insert into v values ('1', pg_temp.stint(1)); select pg_temp.mv(1, 'P', 'F', '08:40:00.000', '09:52:00.000');
+insert into v values ('2', pg_temp.stint(2)); select pg_temp.mv(2, 'P', 'F', '08:40:00.000', '09:00:00.000');
+insert into v values ('3', pg_temp.stint(3)); select pg_temp.mv(3, 'P', 'F', '09:00:00.000', '09:30:00.000');
+insert into v values ('4', pg_temp.stint(4)); select pg_temp.mv(4, 'P', 'F', '09:40:00.000', '09:52:00.000');
+insert into v values ('5', pg_temp.stint(5)); select pg_temp.mv(5, 'P', 'F', '09:15:00.000', '10:30:00.000');
+insert into v values ('6', pg_temp.stint(6)); select pg_temp.mv(6, 'P', 'F', '08:40:00.000', '09:52:00.000');
+  select pg_temp.mv(6, 'P', 'Q', '08:40:00.000', '09:52:00.000', '10:05:00.000');
+insert into v values ('7', pg_temp.stint(7)); select pg_temp.mv(7, 'P', 'F', '08:40:00.000', '09:52:00.000');
+  select pg_temp.mv(7, 'P', 'P', '09:00:00.000', '09:52:00.000', '10:05:00.000');
+insert into v values ('8', pg_temp.stint(8));
+  select pg_temp.mv(8, 'P', 'F', '08:40:00.000', '09:20:00.000', '10:00:00.000', '50000000-0000-0000-0000-0000000000a1');
+  select pg_temp.mv(8, 'P', 'Q', '09:00:00.000', '09:52:00.000', '10:00:00.000', '50000000-0000-0000-0000-0000000000a2');
+insert into v values ('9', pg_temp.stint(9));
+  select pg_temp.mv(9, 'P', 'F', '08:40:00.000', '09:20:00.000', '10:00:00.000', '50000000-0000-0000-0000-0000000000a3');
+  select pg_temp.mv(9, 'P', 'Q', '09:00:00.000', '09:52:00.000', '10:00:00.001', '50000000-0000-0000-0000-0000000000a4');
+insert into v values ('10', pg_temp.stint(10, '08:39:59.999')); select pg_temp.mv(10, 'P', 'F', '08:40:00.001', '09:52:00.000');
+insert into v values ('11a', pg_temp.stint(11, '08:00:00.000', '08:40:00.000', false)), ('11b', pg_temp.stint(11));
+  select pg_temp.mv(11, 'P', 'F', '08:39:59.999', '09:52:00.000');
+insert into v values ('12', pg_temp.stint(12)); select pg_temp.mv(12, 'Q', 'F', '08:40:00.000', '09:52:00.000');
+insert into v values ('13', pg_temp.stint(13)); select pg_temp.mv(13, 'P', 'F', '09:00:00.000', '09:00:00.000');
+insert into v values ('14', pg_temp.stint(14)); select pg_temp.mv(14, 'P', 'F', '10:00:00.000', '11:00:00.000');
+insert into v values ('15', pg_temp.stint(15));
+  select pg_temp.mv(15, 'P', 'F', '08:40:00.000', '09:52:00.000', '10:00:00.000', '50000000-0000-0000-0000-0000000000b2');
+  select pg_temp.mv(15, 'P', 'Q', '08:40:00.000', '09:52:00.000', '10:00:00.000', '50000000-0000-0000-0000-0000000000b1');
+insert into v values ('16', pg_temp.stint(16)); select pg_temp.mv(16, 'P', 'F', '09:00:00.400', '09:30:00.600');
+
+create function pg_temp.of(n text) returns text language sql as $$ select pg_temp.parts((select sid from v where name = n)) $$;
+select is(pg_temp.of('1'), 'F 08:40:00.000-09:52:00.000 3600/720', 'V1 whole');
+select is(pg_temp.of('2'), 'F 08:40:00.000-09:00:00.000 1200/0; P 09:00:00.000-09:52:00.000 2400/720', 'V2 start');
+select is(pg_temp.of('3'), 'P 08:40:00.000-09:00:00.000 1200/0; F 09:00:00.000-09:30:00.000 1080/720; P 09:30:00.000-09:52:00.000 1320/0', 'V3 middle, break inside');
+select is(pg_temp.of('4'), 'P 08:40:00.000-09:40:00.000 2880/720; F 09:40:00.000-09:52:00.000 720/0', 'V4 end');
+select is(pg_temp.of('5'), 'P 08:40:00.000-09:15:00.000 1800/300; F 09:15:00.000-09:52:00.000 1800/420', 'V5 break across the edge, move past the end');
+select is(pg_temp.of('6'), 'Q 08:40:00.000-09:52:00.000 3600/720', 'V6 chained: newest wins');
+select is(pg_temp.of('7'), 'F 08:40:00.000-09:00:00.000 1200/0; P 09:00:00.000-09:52:00.000 2400/720', 'V7 moved back');
+select is(pg_temp.of('8'), 'F 08:40:00.000-09:20:00.000 1800/600; Q 09:20:00.000-09:52:00.000 1800/120', 'V8 same ms: lower id');
+select is(pg_temp.of('9'), 'F 08:40:00.000-09:00:00.000 1200/0; Q 09:00:00.000-09:52:00.000 2400/720', 'V9 one ms newer wins');
+select is(pg_temp.of('10'), 'F 08:39:59.999-09:52:00.000 3601/720', 'V10 an edge 2 ms off is the stint''s');
+select is(pg_temp.of('11a'), 'P 08:00:00.000-08:40:00.000 2400/0', 'V11 the stint before keeps its last second');
+select is(pg_temp.of('11b'), 'F 08:40:00.000-09:52:00.000 3600/720', 'V11 the moved stint is whole');
+select is(pg_temp.of('12'), 'P 08:40:00.000-09:52:00.000 3600/720', 'V12 another project''s move');
+select is(pg_temp.of('13'), 'P 08:40:00.000-09:52:00.000 3600/720', 'V13 empty move');
+select is(pg_temp.of('14'), 'P 08:40:00.000-09:52:00.000 3600/720', 'V14 move outside');
+select is(pg_temp.of('15'), 'Q 08:40:00.000-09:52:00.000 3600/720', 'V15 lower id wins the tie');
+select is(pg_temp.of('16'), 'P 08:40:00.000-09:00:00.400 1200/0; F 09:00:00.400-09:30:00.600 1080/720; P 09:30:00.600-09:52:00.000 1320/0', 'V16 fractional edges');
+select is((select project_id from public.session_totals where session_id = (select sid from v where name = '1')),
+          '40000000-0000-0000-0000-00000000000a'::uuid, 'session_totals still says the recorded project');
+
+-- Goals (spec §8): the new project's closed goal rises, the old one's never falls. d2: S and Fs (shared), 1 h every day.
+insert into public.project (id, user_id, name, created_at, daily_hours_goal, daily_goal_days, shared, share_alias) values
+  ('41000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-0000000000d2', 'S', '2026-11-01', 1, '{1,2,3,4,5,6,7}', false, ''),
+  ('41000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-0000000000d2', 'Fs', '2026-11-01', 1, '{1,2,3,4,5,6,7}', true, 'Client');
+insert into public.session (user_id, project_id, started_at, ended_at, end_kind) values
+  ('00000000-0000-0000-0000-0000000000d2', '41000000-0000-0000-0000-000000000001', '2026-11-25 09:00+00', '2026-11-25 10:00+00', 'stopped'),
+  ('00000000-0000-0000-0000-0000000000d2', '41000000-0000-0000-0000-000000000002', '2026-11-24 09:00+00', '2026-11-24 10:00+00', 'stopped');
+create function pg_temp.res(pid text, d date) returns text language sql as $$
+  select (actual, met)::text from public.goal_result where project_id = pid::uuid and period = 'day' and period_start = d and goal_kind = 'hours' $$;
+select public.close_periods('2026-11-26 12:00+00');
+select is(pg_temp.res('41000000-0000-0000-0000-000000000001', '2026-11-25'), '(1.00,t)', 'S met on the 25th');
+select is(pg_temp.res('41000000-0000-0000-0000-000000000002', '2026-11-25'), '(0.00,f)', 'Fs missed on the 25th');
+-- The 25th's hour goes to Fs; the 24th's hour of Fs goes to S. Both after their days closed.
+insert into public.time_move (user_id, from_project, to_project, started_at, ended_at, created_at) values
+  ('00000000-0000-0000-0000-0000000000d2', '41000000-0000-0000-0000-000000000001', '41000000-0000-0000-0000-000000000002',
+   '2026-11-25 09:00+00', '2026-11-25 10:00+00', '2026-11-26 12:30+00'),
+  ('00000000-0000-0000-0000-0000000000d2', '41000000-0000-0000-0000-000000000002', '41000000-0000-0000-0000-000000000001',
+   '2026-11-24 09:00+00', '2026-11-24 10:00+00', '2026-11-26 12:30+00');
+select public.close_periods('2026-11-26 13:00+00');
+select is(pg_temp.res('41000000-0000-0000-0000-000000000002', '2026-11-25'), '(1.00,t)', 'the new project''s closed day rises');
+select is(pg_temp.res('41000000-0000-0000-0000-000000000001', '2026-11-25'), '(1.00,t)', 'the old project''s closed day never falls');
+select is((select count(*)::int from public.point_event p join public.goal_result g on g.id = p.ref_id
+            where g.project_id = '41000000-0000-0000-0000-000000000002' and g.period_start = '2026-11-25'), 1,
+          'rising to met pays the goal once (B15 accepted: moving it around can pay again)');
+
+-- Share page (R7, B9): moved time counts for the project it moved to; a closed day this week stays as its result says.
+insert into public.share_link (user_id, friend_label) values ('00000000-0000-0000-0000-0000000000d2', 'Sam');
+create function pg_temp.page() returns jsonb language sql as $$
+  select public.share_data_at((select token from public.share_link where user_id = '00000000-0000-0000-0000-0000000000d2'), '2026-11-26 13:00+00') $$;
+select is(jsonb_path_query_first(pg_temp.page(), '$.projects[0].days[*] ? (@.date == "2026-11-25")') ->> 'status', 'met',
+          'time moved onto a shared project counts on the page');
+select is(jsonb_path_query_first(pg_temp.page(), '$.projects[0].days[*] ? (@.date == "2026-11-24")') ->> 'status', 'met',
+          'a closed day moved away from stays met, as its result (B9: keep it met)');
+select is((pg_temp.page() ->> 'updated_at')::timestamptz, '2026-11-25 10:00+00'::timestamptz, 'updated_at is the last part on a shared project (R7)');
+
+-- Rows: append-only, the client's created_at, owner only (R13).
+set local role authenticated;
+set local request.jwt.claims to '{"sub":"00000000-0000-0000-0000-0000000000d1","role":"authenticated"}';
+insert into public.time_move (id, from_project, to_project, started_at, ended_at, created_at) values
+  ('50000000-0000-0000-0000-0000000000c1', '40000000-0000-0000-0000-00000000000a', '40000000-0000-0000-0000-00000000000b',
+   '2026-11-20 08:00+00', '2026-11-20 09:00+00', '2026-11-20 09:30:00.123+00');
+select is((select created_at from public.time_move where id = '50000000-0000-0000-0000-0000000000c1'),
+          '2026-11-20 09:30:00.123+00'::timestamptz, 'created_at is the client''s');
+update public.time_move set to_project = '40000000-0000-0000-0000-00000000000c';
+delete from public.time_move;
+select is((select to_project from public.time_move where id = '50000000-0000-0000-0000-0000000000c1'),
+          '40000000-0000-0000-0000-00000000000b'::uuid, 'a move is never edited or deleted by a client');
+select lives_ok($$ insert into public.time_move (id, from_project, to_project, started_at, ended_at, created_at) values
+  ('50000000-0000-0000-0000-0000000000c1', '40000000-0000-0000-0000-00000000000a', '40000000-0000-0000-0000-00000000000c',
+   '2026-11-20 08:00+00', '2026-11-20 09:00+00', now()) on conflict (id) do nothing $$, 'a move sent again is ignored');
+select is((select count(distinct user_id)::int from public.credited_totals), 1, 'credited_totals shows only your own');
+reset role;
+set local role authenticated;
+set local request.jwt.claims to '{"sub":"00000000-0000-0000-0000-0000000000d3","role":"authenticated"}';
+select is((select count(*)::int from public.time_move), 0, 'another user sees no moves');
+select throws_ok($$ insert into public.time_move (from_project, to_project, started_at, ended_at, created_at) values
+  ('40000000-0000-0000-0000-00000000000a', '40000000-0000-0000-0000-00000000000a', now(), now(), now()) $$,
+  '23503', null, 'cannot move another user''s project');
+reset role;
+select * from finish();
+rollback;
