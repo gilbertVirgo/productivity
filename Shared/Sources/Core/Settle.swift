@@ -55,10 +55,15 @@ public struct Stint: Equatable, Sendable {
         let end = endedAt ?? now
         let cutOff = origin.before?.last?.cutOff ?? cutOff
         var holes: [(from: Date, to: Date)] = [], last: Stint? // the last of them begun before this row
+        // An empty row is a Stop, unless one of theirs begins in the same instant: a switch taken back (undoSwitch) leaves the
+        // suggested row empty beside the row it goes back to (6d Minor 4).
+        func stop(_ o: Stint) -> Bool {
+            o.endedAt == o.startedAt && !others.contains { $0.endedAt != $0.startedAt && abs($0.startedAt.timeIntervalSince(o.startedAt)) <= Self.tie }
+        }
         for o in others where o.id != id {
             let after = o.startedAt.timeIntervalSince(origin.start)
             // A piece loses a tie, but not to the Stop it was cut off at.
-            let loses = cutOff == o.cutOff ? othersWinTies : cutOff && o.endedAt != o.startedAt
+            let loses = cutOff == o.cutOff ? othersWinTies : cutOff && !stop(o)
             let newer = after > Self.tie || (loses && abs(after) <= Self.tie)
             guard newer else { continue }
             if o.startedAt <= startedAt, o.startedAt >= last?.startedAt ?? o.startedAt { last = o }
@@ -71,7 +76,7 @@ public struct Stint: Equatable, Sendable {
             // Over before a later day of it began: that day goes on after it and is judged like a piece, ended by hand or not.
             if to == from, from == startedAt, origin.start < startedAt { holes.append((from, to)); continue }
             // A Stop pressed on the Mac is meant for the phone's stint, even one the phone has since ended itself.
-            if to == from, !auto, !(othersWinTies && o.endedAt == o.startedAt && from > startedAt) { continue }
+            if to == from, !auto, !(othersWinTies && stop(o) && from > startedAt) { continue }
             if !auto, to == from { holes.append((from, end)); continue }
             holes.append((from, to))
         }

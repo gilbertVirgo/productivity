@@ -190,6 +190,20 @@ import Core
         #expect(p.phones.filter { $0[1] > $0[0] } == [[61, 900], [2400, 2500]])
     }
 
+    /// A switch taken back on the Mac (undoSwitch) leaves the suggested row empty, with the old project's row begun at the same
+    /// instant. That empty row is no Stop: the phone's stint, ended by hand hours later, keeps its time after the Mac's (6d Minor 4).
+    @Test func anUndoneSwitchIsNoStop() throws {
+        let p = try Pair(t0)
+        try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1))
+        try p.phone.act(.switchTo(projectID: b), at(10)); try p.phoneSync(at(11))
+        try p.mac.switchTo(offMac, at: at(30), now: at(30)); try p.mac.switchTo(a, at: at(30), now: at(30, 5)) // taken back
+        try p.mac.stop(at(40))
+        try p.phone.act(.stop, at(180))
+        try p.sync(at(181)); try p.sync(at(182))
+        #expect(p.phones.filter { $0[1] > $0[0] } == [[10, 30], [40, 180]], "\(p.phones)") // the Mac's newer start takes 30 to 40
+        #expect(p.held == [[0, 10], [30, 40]], "\(p.macs)")
+    }
+
     /// One stint is what midnight split, and nothing else that meets it: no other project's row, no empty one, and none that was begun anew.
     @Test func onlyMidnightMakesOneStintOfRows() throws {
         let c = try Pair(t0).mac.ctx
