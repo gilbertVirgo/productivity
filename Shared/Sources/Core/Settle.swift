@@ -105,7 +105,9 @@ public struct Stint: Equatable, Sendable {
             let p = Piece(start: c.0, end: c.1, events: Self.clip(events, from: c.0, to: c.1, first: i == 0))
             guard i > 0 else { return p }
             let used = p.totals.focusedSec, before = c.0 == startedAt ? usedBefore : 0, after = c.1 == end ? usedAfter : 0
-            guard auto else { return used > 0 ? p : nil }
+            // Use since the other device's stint on the days before counts too: else the day it was ended on goes, and with it that
+            // it was ended by hand (MergeFuzz seed 57 case 131).
+            guard auto else { return before + used > 0 ? p : nil }
             guard let tailMin else { return nil }
             // What came before goes on here, used or not; what comes after only saves what was used.
             if before + used >= tailMin || (used > 0 && (byHand || before + used + after >= tailMin)) { return p }

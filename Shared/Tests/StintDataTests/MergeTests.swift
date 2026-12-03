@@ -263,6 +263,19 @@ import Core
         #expect(p.held.prefix(2) == [[0, 600], [700, 900]], "\(p.macs)")
     }
 
+    /// A stint ended by hand whose last day a cut emptied (no use after the phone's stint there) is still ended by hand: its use
+    /// on the day before is kept, without 5 minutes of it (MergeFuzz seed 57 case 131).
+    @Test func aLastDayEmptiedIsStillAnEndByHand() throws {
+        let p = try Pair(t0)
+        try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1))
+        try p.sleep(true, at(10))
+        try p.phone.act(.switchTo(projectID: b), at(100)); try p.phone.act(.stop, at(850)); try p.phoneSync(at(851))
+        try p.sleep(false, at(2000)); try p.mac.apply(p.mac.tracker.setIdle(true, at: at(2000, 18)), now: at(2000, 18))
+        try p.mac.switchTo(offMac, at: at(3800), now: at(3800)) // the next day, by hand
+        try p.sync(at(3810)); try p.sync(at(3811)); try p.sync(at(3812))
+        #expect(p.held.contains { $0[0] <= 2000 && $0[1] >= 2000.3 }, "\(p.macs)")
+    }
+
     /// When the Mac's switch really was where the phone's stint ended, waiting for the phone's own end ends once the phone has
     /// synced: the double count doesn't stay.
     @Test func anEndGivenHereThatWasRightStillCuts() throws {
