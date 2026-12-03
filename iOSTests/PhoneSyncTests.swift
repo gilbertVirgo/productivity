@@ -722,3 +722,95 @@ struct PhoneSyncIntegrationTests {
         try await client.auth.signOut()
     }
 }
+
+// MARK: change the project of recorded time (spec 2026-12-01)
+
+extension PhoneSyncTests {
+    func freelance(_ c: ModelContext) throws -> Project {
+        let f = Project(name: "Freelance"); c.insert(f); try c.save()
+        return f
+    }
+    func move(_ c: ModelContext, _ from: UUID, _ to: UUID, _ a: Date, _ b: Date) throws {
+        c.insert(TimeMove(fromProject: from, toProject: to, startedAt: a, endedAt: b, createdAt: noon)); try c.save()
+    }
+    func line(_ s: PhoneSync, _ p: Project) -> WidgetSnapshot.Line? { s.snapshot?.lines.first { $0.id == p.id } }
+
+    /// R1: a whole move needs no events, the totals row carries it.
+    @Test func aMacStintMovedWholeCountsForTheOtherProject() throws {
+        let c = try ctx(), p = try project(c), f = try freelance(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        try move(c, p.id, f.id, noon - 7200, noon - 3600)
+        _ = try s.take([macRow(p.id, noon - 7200, noon - 3600)], running: nil, events: [], read: [], now: noon)
+        #expect(line(s, f)?.weekFocusedSec == 3600 && line(s, f)?.todayFocusedSec == 3600)
+        #expect(line(s, p)?.weekFocusedSec == 0)
+    }
+
+    /// R1: a part move without the stint's events shows it whole on its recorded project, and can't be split, until they are read.
+    @Test func aMacStintSplitWaitsForItsEvents() throws {
+        let c = try ctx(), p = try project(c), f = try freelance(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        let r = SessionTotalsRow(sessionID: UUID(), projectID: p.id, startedAt: noon - 7200, endedAt: noon - 3600, focusedSec: 3300, breakSec: 300)
+        let ev = [SessionEventRow(id: UUID(), userID: UUID(), sessionID: r.sessionID, at: noon - 6000, type: "break_start"),
+                  SessionEventRow(id: UUID(), userID: UUID(), sessionID: r.sessionID, at: noon - 5700, type: "break_end")]
+        try move(c, p.id, f.id, noon - 6600, noon - 5400)
+        _ = try s.take([r], running: nil, events: [], read: [], now: noon)
+        #expect(line(s, p)?.todayFocusedSec == 3300 && line(s, f)?.todayFocusedSec == 0)
+        let whole = s.stintRows(day: noon)
+        #expect(whole.map(\.projectID) == [p.id] && whole.map(\.exact) == [false])
+        #expect(s.movable(whole[0], DateInterval(start: noon - 6600, end: noon - 5400)) == nil)
+
+        _ = try s.take([r], running: nil, events: ev, read: [r.sessionID], now: noon)
+        let rows = s.stintRows(day: noon)
+        #expect(rows.map(\.projectID) == [p.id, f.id, p.id] && rows.allSatisfy(\.exact))
+        #expect(rows.map(\.totals.focusedSec) == [600, 900, 1800])
+        #expect(line(s, p)?.todayFocusedSec == 2400 && line(s, f)?.todayFocusedSec == 900)
+        #expect(s.movable(rows[1], DateInterval(start: noon - 6600, end: noon - 5400))?.focusedSec == 900)
+    }
+
+    @Test func runningMacRowsAreNoStintRows() throws {
+        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        let open = SessionTotalsRow(sessionID: UUID(), projectID: p.id, startedAt: noon - 600, endedAt: nil, focusedSec: 0, breakSec: 0)
+        s.apply(week: [open], running: nil, now: noon)
+        #expect(s.stintRows(day: noon).isEmpty)
+    }
+
+    @Test func whichEventsAreRead() throws {
+        let cal = PeriodCalendar(timeZone: .current), p = UUID(), q = UUID(), day = cal.dayInterval(containing: noon)
+        let today = macRow(p, noon - 7200, noon - 3600), readLate = macRow(p, noon - 3000, noon - 2400)
+        let split = macRow(p, noon - 8 * 86400, noon - 8 * 86400 + 3600), shown = macRow(p, noon - 3 * 86400, noon - 3 * 86400 + 600)
+        let other = macRow(p, noon - 2 * 86400, noon - 2 * 86400 + 600)
+        let running = SessionTotalsRow(sessionID: UUID(), projectID: p, startedAt: noon - 600, endedAt: nil, focusedSec: 0, breakSec: 0)
+        var feed = SessionFeed()
+        feed.rows = [today, readLate, split, shown, other, running]
+        feed.keep([], of: [readLate.sessionID], at: noon - 2400 + 660)
+        let moves = [Move(fromProject: p, toProject: q, start: split.startedAt, end: split.startedAt + 600, createdAt: noon)]
+        let wanted = PhoneSync.eventsWanted(feed.rows, feed: feed, moves: moves, dayStart: day.start,
+                                            stintsDay: cal.dayInterval(containing: shown.startedAt))
+        #expect(wanted == [today.sessionID, split.sessionID, shown.sessionID])
+    }
+
+    @Test func unsyncedCountsAMove() throws {
+        let c = try ctx()
+        try move(c, UUID(), UUID(), noon - 600, noon)
+        #expect(PhoneSync.unsyncedCount(c) == 1)
+    }
+
+    @Test func movingAnOwnStint() throws {
+        let c = try ctx(), p = try project(c), f = try freelance(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        try own(c, p.id, noon - 7200, noon - 3600)
+        s.rebuild(now: noon)
+        let row = try #require(s.stintRows(day: noon).first)
+        #expect(s.moveTime(row, DateInterval(start: row.start, end: row.end), to: f.id) == .moved)
+        #expect(line(s, f)?.todayFocusedSec == 3600 && line(s, p)?.todayFocusedSec == 0)
+        #expect(s.stintRows(day: noon).map(\.projectID) == [f.id])
+        #expect(s.moveTime(row, DateInterval(start: row.start, end: row.end), to: f.id) == .gone) // shown as P, it is F now
+    }
+
+    /// R12: Add time's words name the project the time counts for.
+    @Test func addedTimeIsNamedForWhereItCounts() throws {
+        let c = try ctx(), p = try project(c), f = try freelance(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        let r = try added(c, p.id, noon - 7200, noon - 3600)
+        try move(c, p.id, f.id, noon - 5400, noon - 3600)
+        #expect(s.taken(now: noon) == [Taken(projectID: p.id, span: DateInterval(start: noon - 7200, end: noon - 5400)),
+                                       Taken(projectID: f.id, span: DateInterval(start: noon - 5400, end: noon - 3600))])
+        #expect(s.addedProjects(r) == [p.id, f.id])
+    }
+}
