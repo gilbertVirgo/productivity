@@ -3,21 +3,21 @@ import SwiftData
 import Core
 import StintData
 
-private let cantSave = "Couldn’t save. Try again."
+let cantSave = "Couldn’t save. Try again."
 private let pickProject = "Choose a project"
 
 /// Read out by VoiceOver.
-private func speak(_ s: String) { AccessibilityNotification.Announcement(s).post() }
+func speak(_ s: String) { AccessibilityNotification.Announcement(s).post() }
 
 extension View {
     /// Draws again when anything is saved. A row changed in another context (`Ledger.whole`) doesn't announce itself.
-    fileprivate func drawnAgain(_ n: Binding<Int>) -> some View {
+    func drawnAgain(_ n: Binding<Int>) -> some View {
         onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { _ in n.wrappedValue += 1 }
     }
 
     /// iOS time pickers have no baseline, and its menus sit in from the edge: both back on the row's line and column.
     /// On macOS 26 a field with a stepper cuts off the last figure, whatever its font: a field alone doesn't.
-    @ViewBuilder fileprivate func onTheLine(menu: Bool = false) -> some View {
+    @ViewBuilder func onTheLine(menu: Bool = false) -> some View {
         #if os(iOS)
         if menu { modifier(MenuInset()) } else { alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 } }
         #else
@@ -157,16 +157,17 @@ struct AddTimeRow: View {
     }
 }
 
-private struct FormButtons: View {
+struct FormButtons: View {
     let sec: Int?
     let error: String?
     let add: () -> Void
     let close: () -> Void
+    var verb = "Add"
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let error { Text(error).font(.stint(15)).foregroundStyle(Theme.error) }
             HStack(spacing: 8) {
-                if let sec { Button("Add \(spentText(sec))", action: add).buttonStyle(BlockStyle(filled: true)).keyboardShortcut(.defaultAction) }
+                if let sec { Button("\(verb) \(spentText(sec))", action: add).buttonStyle(BlockStyle(filled: true)).keyboardShortcut(.defaultAction) }
                 Button("Cancel", action: close).buttonStyle(BlockStyle()).keyboardShortcut(.cancelAction)
             }
         }
@@ -323,7 +324,7 @@ struct AddTimeForm: View {
                 }.labelsHidden().onTheLine(menu: true)
             }
             Row("Day") {
-                Picker("Day", selection: Binding(get: { day }, set: { chosenDay = $0 })) { ForEach(days, id: \.self) { Text(title($0)).tag($0) } }.labelsHidden().onTheLine(menu: true)
+                Picker("Day", selection: Binding(get: { day }, set: { chosenDay = $0 })) { ForEach(days, id: \.self) { Text(Self.title($0, in: days)).tag($0) } }.labelsHidden().onTheLine(menu: true)
             }
             time("From", $from)
             time("To", $to)
@@ -351,7 +352,7 @@ struct AddTimeForm: View {
         }
     }
 
-    private func title(_ d: Date) -> String {
+    static func title(_ d: Date, in days: [Date]) -> String {
         d == days[0] ? "Today" : d == days[1] ? "Yesterday" : d.formatted(.dateTime.weekday().day().month())
     }
 
@@ -375,7 +376,7 @@ struct AddTimeForm: View {
     private func jump(to d: Date) {
         guard done == nil else { return }
         chosenDay = d
-        say(title(d))
+        say(Self.title(d, in: days))
     }
 
     private func prefill() {
