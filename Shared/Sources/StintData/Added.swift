@@ -6,7 +6,10 @@ import os
 /// Time that is already somebody's, with its project, for the forms.
 public struct Taken: Equatable, Sendable {
     public var projectID: UUID, span: DateInterval
-    public init(projectID: UUID, span: DateInterval) { self.projectID = projectID; self.span = span }
+    /// A Mac stint that isn't responding and that nothing here has ended: when it was last seen. It runs on to now, and no time
+    /// after this can be added until it is stopped, because when the Mac wakes its stint covers the sleep too.
+    public var seen: Date?
+    public init(projectID: UUID, span: DateInterval, seen: Date? = nil) { self.projectID = projectID; self.span = span; self.seen = seen }
 }
 
 // MARK: what is recorded (spec 2026-11-30 add time §4)
@@ -73,9 +76,11 @@ public extension Ledger {
         if let r = feed.running, !mine.contains(r.id),
            let left = settled(Stint(id: r.id, startedAt: r.startedAt, endedAt: nil), origin: origin(r.startedAt, r.projectID), ours: ours, now: now,
                               auto: true, othersWinTies: false).first {
-            // It may have gone quiet long before that, or have been stopped since it was last heard of.
-            let end = sure || r.isStale(at: left.end) ? min(left.end, r.lastSeen) : left.end
-            out.append(Taken(projectID: r.projectID, span: DateInterval(start: r.startedAt, end: max(r.startedAt, end))))
+            // To trim: it may have gone quiet long before that, or have been stopped since it was last heard of. To add: it covers
+            // the sleep once it wakes, so it runs on until something here ends it, where the merge will end it (spec §4).
+            let end = sure ? min(left.end, r.lastSeen) : left.end
+            let seen = !sure && r.isStale(at: now) && left.end >= now ? r.lastSeen : nil
+            out.append(Taken(projectID: r.projectID, span: DateInterval(start: r.startedAt, end: max(r.startedAt, end)), seen: seen))
         }
         return out.filter { $0.span.duration > 0 }
     }

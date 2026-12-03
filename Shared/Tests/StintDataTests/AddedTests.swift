@@ -82,7 +82,10 @@ import Core
             #expect(minutes(Ledger.recordedOnPhone(c, feed: feed, mine: [], sure: false, now: at(now), calendar: cal), b) == free, "line \(line), free")
         }
         try check([[0, 799]], [[0, 800]], mac: [(0, nil)], seen: 799) // runs: it may have been stopped since it was last heard of
-        try check([[0, 600]], [[0, 600]], mac: [(0, nil)], seen: 600) // gone quiet
+        try check([[0, 600]], [[0, 800]], mac: [(0, nil)], seen: 600) // gone quiet: when it wakes, it covers the sleep too
+        // Gone quiet, then ended here, by a stint or a Stop: up to that, which is where the merge ends it.
+        try check([[0, 600]], [[0, 700]], mac: [(0, nil)], seen: 600, own: (700, nil))
+        try check([[0, 600]], [[0, 700]], mac: [(0, nil)], seen: 600, own: (700, 700))
         try check([[0, 29]], [[0, 30]], mac: [(0, nil)], seen: 29, own: (30, nil)) // taken over here
         // Ended by hand, while a stint of the phone's still runs over it: the Mac cuts it when that ends.
         try check([[0, 30]], [[0, 60]], mac: [(0, 60)], own: (30, nil))
@@ -93,6 +96,21 @@ import Core
         // Split off at midnight: the phone's stint is newer than where it was begun.
         try check([[0, 30]], [[0, 30]], mac: [(0, 900), (900, 2340)], now: 2400, own: (30, 40))
         try check([[0, 30]], [[0, 30]], mac: [(0, 900), (900, nil)], seen: 1190, now: 1191, own: (30, 40))
+    }
+
+    /// Only a quiet Mac stint that nothing here has ended says when it was last seen: no time after that can be added.
+    @Test func aQuietMacSaysWhenItWasLastSeen() throws {
+        func seen(_ seen: Double, now: Double = 800, own: (Double, Double?)? = nil, sure: Bool = false) throws -> [Double?] {
+            let c = try ctx(); var feed = SessionFeed()
+            if let own { try row(c, "ios", own.0, own.1) }
+            feed.running = RunningSession(id: UUID(), projectID: b, firstTaskID: nil, startedAt: at(0), lastSeen: at(seen), events: [])
+            return Ledger.recordedOnPhone(c, feed: feed, mine: [], sure: sure, now: at(now), calendar: cal).filter { $0.projectID == b }
+                .map { $0.seen.map { $0.timeIntervalSince(t0) / 60 } }
+        }
+        #expect(try seen(600) == [600])
+        #expect(try seen(799) == [nil]) // heard of 1 minute ago
+        #expect(try seen(600, own: (700, nil)) == [nil] && seen(600, own: (700, 700)) == [nil]) // superseded
+        #expect(try seen(600, sure: true) == [nil]) // to trim, it ends there anyway
     }
 
     @Test func removing() throws {

@@ -283,4 +283,42 @@ import Core
         try p.sync(at(131)); try p.sync(at(132))
         #expect(p.phones == [[60, 70], [70, 110]] && p.held == [[0, 60], [110, 120]])
     }
+
+    // MARK: Stop it first (add time §2, §4)
+
+    enum Wake: String, CaseIterable { case sameDay, nextDay, crashed, crashedNextDay }
+
+    /// The Mac tracks from 0 and goes quiet at 60: the lid is closed, or the app crashes. Until the phone ends its stint, by a Stop
+    /// or a stint of its own, nothing after its start is free; time before it is. Then the time after that is added, and it stays
+    /// when the Mac wakes, the same day or after midnight, or is opened again and recovers what the crash left open.
+    @Test(arguments: [How.stop, .stint], Wake.allCases) func stopItFirst(how: How, wake: Wake) throws {
+        let p = try Pair(t0), what = "\(how), \(wake)", crashed = wake == .crashed || wake == .crashedNextDay
+        try p.mac.switchTo(a, at: at(0), now: at(0))
+        if crashed { try p.mac.tick(at(60)) } else { try p.sleep(true, at(60)) }
+        try p.mac.push()
+        try p.phoneSync(at(200))
+        func refused(_ span: DateInterval, _ now: Date) throws -> Bool {
+            try p.phone.add(span, project: b, taken: p.phone.recorded(now, sure: false), now: now).isEmpty
+        }
+        let quiet = p.phone.recorded(at(200), sure: false).filter { $0.projectID == a }
+        #expect(quiet.map(\.span) == [DateInterval(start: at(0), end: at(200))] && quiet.map { p.min($0.seen) } == [60], "\(what)")
+        #expect(try refused(iv(100, 110), at(200)) && refused(iv(190, 199), at(200)), "\(what)")
+        try add(p, iv(-30, -10), at(200)) // before it began
+        try p.phone.act(how == .stop ? .stop : .switchTo(projectID: b), at(210))
+        if how == .stint { try p.phone.act(.stop, at(230)) }
+        try p.phoneSync(at(231))
+        #expect(p.phone.recorded(at(231), sure: false).allSatisfy { $0.seen == nil }, "\(what)")
+        #expect(try refused(iv(150, 160), at(232)), "\(what)") // the Mac's still: when it wakes, its stint covers the sleep
+        try add(p, iv(240, 300), at(310))
+        let open = wake == .sameDay || wake == .crashed ? 400.0 : 1000
+        if crashed { // opened again: what was running is closed where it was last saved
+            p.mac.tracker = Tracker(calendar: cal); p.mac.record = nil
+            #expect(try Ledger.recoverOrphans(p.mac.ctx, now: at(open), allowanceSec: 3600).count == 1, "\(what)")
+        } else { try p.sleep(false, at(open)) }
+        try p.sync(at(open, 5))
+        #expect(p.added == [[-30, -10], [240, 300]], "\(what)")
+        #expect(p.held.first == [0, crashed ? 60 : 210], "\(what)")
+        try p.sync(at(open, 65)); try p.sync(at(open + 60))
+        #expect(p.added == [[-30, -10], [240, 300]], "\(what)")
+    }
 }

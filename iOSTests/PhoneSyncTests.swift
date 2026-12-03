@@ -251,7 +251,30 @@ private let afternoon: Void = {
     @Test func aQuietMacOccupiesOnlyWhatWasSeen() throws {
         let s = PhoneSync(context: try ctx(), defaults: defaults(), info: [:]), now = Date.now, p = UUID()
         s.apply(week: [], running: mac(p, now - 7200, seen: now - 3600), now: now)
-        #expect(s.taken(now: now) == [Taken(projectID: p, span: DateInterval(start: now - 7200, end: now - 3600))])
+        #expect(s.taken(now: now) == [Taken(projectID: p, span: DateInterval(start: now - 7200, end: now), seen: now - 3600)])
+    }
+
+    /// Lid closed at 11:00, not stopped (spec §2, §4): the form says to stop it first, and nothing after its start is added until
+    /// the phone has stopped it. Then what comes after the Stop is free.
+    @Test func aQuietMacIsStoppedFirst() throws {
+        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:]), run = mac(p.id, noon - 7200, seen: noon - 3600)
+        s.apply(week: [], running: run, now: noon)
+        func check(_ a: TimeInterval, _ b: TimeInterval, at now: Date = noon) -> AddTimeCheck {
+            .make(from: noon + a, to: noon + b, taken: s.taken(now: now), now: now) { _ in p.name }
+        }
+        let stop = "\(p.name) is still running on your Mac. Stop it first."
+        #expect(check(-9000, -7200).sec == 1800 && check(-9000, -7200).problem == nil) // before it began
+        #expect(check(-7200, -3600).problem == "All of this time is already recorded.")
+        #expect(check(-9000, -1800).problem == stop && check(-1800, -600).problem == stop)
+        // The prefill: not after its start, and before it only between stints.
+        func gap(_ more: [DateInterval]) -> DateInterval? { latestGap(in: AddTimeForm.span(of: noon), occupied: s.taken(now: noon).map(\.span) + more, now: noon) }
+        #expect(gap([]) == nil && gap([DateInterval(start: noon - 10800, end: noon - 9000)]) == DateInterval(start: noon - 9000, end: noon - 7200))
+        #expect(s.addTime(p.id, DateInterval(start: noon - 1800, end: noon - 600)) && Ledger.addedRows(c).isEmpty)
+        // Stopped here at 12:00.
+        #expect(try PhoneLedger.act(c, .stop, over: run, now: noon, calendar: PeriodCalendar(timeZone: .current)))
+        s.rebuild(now: noon + 1800)
+        #expect(check(-1800, -600, at: noon + 1800).problem == "All of this time is already recorded.") // the Mac's, once it wakes
+        #expect(check(600, 1200, at: noon + 1800).problem == nil && check(600, 1200, at: noon + 1800).sec == 600)
     }
 
     @Test func aTakenOverMacOccupiesUpToTheTakeover() throws {

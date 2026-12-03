@@ -39,6 +39,18 @@ let afternoon: Void = {
         #expect(check(0, 61, [iv(60.5, 70)]).note?.hasSuffix(" Adds 1h 00m.") == true) // an hour and half a minute is an hour, as on the button
     }
 
+    /// A Mac stint that isn't responding, begun at 30 and last seen at 40 (spec §2): nothing is added past 40, even where earlier
+    /// parts are free. Before it began adds as usual; between its start and last seen is recorded, as usual.
+    @Test func aQuietMacSaysStopItFirst() {
+        let quiet = Taken(projectID: acme, span: iv(30, 600), seen: t0 + 40 * 60), stop = "Acme is still running on your Mac. Stop it first."
+        func check(_ a: Double, _ b: Double) -> AddTimeCheck { .make(from: t0 + a * 60, to: t0 + b * 60, taken: [quiet], now: t0 + 600 * 60) { _ in "Acme" } }
+        #expect(check(0, 30).problem == nil && check(0, 30).sec == 1800)
+        #expect(check(30, 40).problem == "All of this time is already recorded.")
+        for (a, b) in [(0.0, 41.0), (0, 60), (35, 45), (100, 120)] { #expect(check(a, b).problem == stop && check(a, b).free.isEmpty, "\(a) \(b)") }
+        #expect(check(0, 60).note == nil)
+        #expect(AddTimeCheck.make(from: t0, to: t0 + 3600, taken: [quiet], now: t0 + 1800) { _ in "Acme" }.problem == "That time is still to come")
+    }
+
     /// No piece lasts a minute, but not all of the time is recorded.
     @Test func gapsUnderAMinuteAreNotCalledRecorded() {
         let short = "No free time here lasts a minute."

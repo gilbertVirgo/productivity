@@ -52,6 +52,8 @@ struct AddTimeCheck: Equatable {
     static func make(from: Date, to: Date, taken: [Taken], now: Date, name: (UUID) -> String) -> AddTimeCheck {
         guard to > from else { return .init(problem: "To must be after From") }
         guard to <= now else { return .init(problem: "That time is still to come") }
+        // On the phone: a Mac that isn't responding still runs, and covers its sleep when it wakes (spec §2). Nothing in part.
+        if let q = taken.first(where: { $0.seen.map { to > $0 } ?? false }) { return .init(problem: "\(name(q.projectID)) is still running on your Mac. Stop it first.") }
         let free = freeTime(in: DateInterval(start: from, end: to), occupied: taken.map(\.span))
         guard !free.isEmpty else {
             return .init(problem: hasGap(from, to, taken) ? "No free time here lasts a minute." : "All of this time is already recorded.")
