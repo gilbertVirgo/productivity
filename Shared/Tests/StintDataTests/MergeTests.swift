@@ -118,8 +118,7 @@ import Core
             try p.sleep(false, at(open))
             try p.sync(now)
             #expect(p.mac.tracker.isTracking == stays, "\(what)")
-            let on = p.min(now)
-            let after = !stays ? [] : open == 600 ? [[from, on], [on, .infinity]] : [[900, .infinity]]
+            let after = !stays ? [] : open == 600 ? [[from, .infinity]] : [[900, .infinity]] // goes on as the stint it was (item 5)
             #expect(p.held == [[0, 61]] + after, "\(what)")
             if !stays { #expect(p.added == (how == .open ? [] : [[400, 460]]) + (open == 600 ? [] : [[1000, 1060]]), "\(what)") }
             #expect(how != .open || p.phones == [[61, 900]])
@@ -202,6 +201,39 @@ import Core
         try p.sync(at(181)); try p.sync(at(182))
         #expect(p.phones.filter { $0[1] > $0[0] } == [[10, 30], [40, 180]], "\(p.phones)") // the Mac's newer start takes 30 to 40
         #expect(p.held == [[0, 10], [30, 40]], "\(p.macs)")
+    }
+
+    // MARK: a stint that yields and goes on (item 5)
+
+    /// The Mac yields to the phone's P1 (10 to 20) and goes on, in use. That is no new start: P2, begun on the phone at 30 before the
+    /// Mac heard of it, is newer than the Mac's stint and keeps all its time (newest start wins), on both devices.
+    @Test func goingOnAfterAYieldIsNoNewStart() throws {
+        let p = try Pair(t0)
+        try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1))
+        try p.phone.act(.switchTo(projectID: b), at(10)); try p.phone.act(.stop, at(20)); try p.phoneSync(at(21))
+        try p.phone.act(.switchTo(projectID: b), at(30))
+        try p.macSync(at(40)) // hears of P1 only
+        #expect(p.mac.tracker.isTracking && p.held.first == [0, 10])
+        try p.phone.act(.stop, at(100)); try p.mac.stop(at(100))
+        try p.sync(at(101)); try p.sync(at(102))
+        #expect(p.phones.filter { $0[1] > $0[0] } == [[10, 20], [30, 100]], "\(p.phones)")
+        #expect(p.held == [[0, 10], [20, 30]], "\(p.macs)")
+    }
+
+    /// Going on after a yield, the Mac is still judged by its use after the phone's next stint: under 5 minutes, it stops, and keeps
+    /// nothing after that stint (MergeFuzz seed 61 case 55).
+    @Test func goingOnAfterAYieldStillNeedsFiveMinutes() throws {
+        let p = try Pair(t0)
+        try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1))
+        try p.phone.act(.switchTo(projectID: b), at(10)); try p.phone.act(.stop, at(20)); try p.phoneSync(at(21))
+        try p.sleep(true, at(50))
+        try p.phone.act(.switchTo(projectID: b), at(60)); try p.phone.act(.stop, at(70)) // P2, not heard of yet
+        try p.sleep(false, at(72))
+        try p.macSync(at(74.4)) // hears of P1 only, and goes on
+        try p.phoneSync(at(75))
+        try p.macSync(at(76)) // 4 minutes of use after P2
+        #expect(!p.mac.tracker.isTracking)
+        #expect(p.held == [[0, 10], [20, 60]], "\(p.macs)")
     }
 
     /// One stint is what midnight split, and nothing else that meets it: no other project's row, no empty one, and none that was begun anew.

@@ -67,6 +67,17 @@ public struct Tracker: Sendable {
         return out
     }
 
+    /// Starts tracking `p` again as the stretch it was: from `start`, where a stint of the other device ended it, with what it
+    /// recorded since (`events`, closed at `now`). Going on is no new start. What was open at `now` opens again, as at midnight.
+    public mutating func resume(_ p: TrackedProject, from start: Date, events: [SessionEvent], onBreak: Bool, at now: Date) -> [Output] {
+        var out = splitAtMidnight(before: now)
+        guard project == nil, start <= now, calendar.dayInterval(containing: start).end > now else { return out }
+        open(p, at: now, from: start, events: events)
+        if onBreak { _ = engine?.setBreak(true, at: now) }
+        out.append(.started(projectID: p.id, at: start))
+        return out
+    }
+
     public mutating func stop(at now: Date) -> [Output] {
         splitAtMidnight(before: now) + stopNow(at: now)
     }
@@ -151,9 +162,9 @@ public struct Tracker: Sendable {
         return out
     }
 
-    private mutating func open(_ p: TrackedProject, at start: Date) {
+    private mutating func open(_ p: TrackedProject, at start: Date, from begun: Date? = nil, events: [SessionEvent] = []) {
         project = p
-        var e = SessionEngine(startedAt: start, allowlist: p.allowlist)
+        var e = SessionEngine(startedAt: begun ?? start, allowlist: p.allowlist, events: events)
         if !p.offMac {
             if idle { _ = e.setIdle(true, at: start) }
             if asleep { _ = e.setAsleep(true, at: start) }

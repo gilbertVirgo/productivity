@@ -83,8 +83,11 @@ public extension Ledger {
     }
 
     /// The record keeps the first piece; the others become records of their own, with ids that come out the same every time.
-    static func cut(_ ctx: ModelContext, _ r: SessionRecord, into pieces: [Stint.Piece], now: Date) throws {
-        guard let first = pieces.first else { return }
+    /// Returns those it made (not any already there).
+    @discardableResult
+    static func cut(_ ctx: ModelContext, _ r: SessionRecord, into pieces: [Stint.Piece], now: Date) throws -> [SessionRecord] {
+        guard let first = pieces.first else { return [] }
+        var made: [SessionRecord] = []
         func fill(_ r: SessionRecord, _ p: Stint.Piece) throws {
             r.endedAt = p.end
             r.eventsData = try JSONEncoder().encode(p.events)
@@ -100,10 +103,12 @@ public extension Ledger {
             t.id = id; t.device = r.device; t.endKind = r.endKind
             try fill(t, p)
             ctx.insert(t)
+            made.append(t)
         }
         r.endKind = pieces.count > 1 ? StretchEnd.switched.rawValue : r.endKind
         try fill(r, first)
         try ctx.save()
+        return made
     }
 }
 

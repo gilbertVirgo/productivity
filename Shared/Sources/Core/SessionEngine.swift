@@ -23,8 +23,10 @@ public struct SessionEngine: Sendable {
     public private(set) var allowAdded: [AllowEntry] = []
     var tracker: OffTaskTracker
 
-    public init(startedAt: Date, allowlist: Allowlist) {
+    /// - events: what was recorded since `startedAt` already, closed (a stretch going on after the other device took part of it).
+    public init(startedAt: Date, allowlist: Allowlist, events: [SessionEvent] = []) {
         self.startedAt = startedAt
+        self.events = events
         self.tracker = OffTaskTracker(allowlist: allowlist)
     }
 

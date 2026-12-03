@@ -191,16 +191,17 @@ final class AppState {
         let since = now.addingTimeInterval(-Ledger.settleWindow), cal = calendar
         let phones = Ledger.records(ctx, device: Ledger.phone, since: since)
         let others = phones.map { $0.stint(asOf: now, cal) }
-        var yielded: Project?, merged = false
+        var yielded: (project: Project, piece: SessionRecord, onBreak: Bool)?, merged = false
         do {
             if let r = record, let e = tracker.engine, let p = project,
                let pieces = Stint(id: r.id, startedAt: e.startedAt, endedAt: nil, events: e.events)
                    .yielding(to: others, origin: Ledger.origin(of: r, in: Ledger.records(ctx, device: Ledger.mac, since: since), cal),
                              now: now, auto: true, tailMin: p.offMac ? nil : 300, othersWinTies: false) {
                 lastLive = nil // the Live Activity is the phone's now: don't end it
+                let onBreak = e.onBreak
                 apply(tracker.stop(at: now))
-                try Ledger.cut(ctx, r, into: pieces, now: now)
-                if pieces.count > 1, pieces.last?.end == now { yielded = p }
+                let made = try Ledger.cut(ctx, r, into: pieces, now: now)
+                if pieces.count > 1, pieces.last?.end == now, let last = made.last, last.startedAt == pieces.last?.start { yielded = (p, last, onBreak) }
             }
             let changed = try Ledger.settleClosed(ctx, device: Ledger.mac, others: others, now: now, calendar: cal) { r in
                 findProject(r.projectID)?.offMac == false
@@ -210,13 +211,23 @@ final class AppState {
         } catch { Self.log.error("settle: \(error)") }
 
         refreshPhone(now: now)
-        if let yielded, phone == nil { switchTo(yielded, at: now) } // it was in use here all along
+        if let yielded, phone == nil { goOn(yielded.project, from: yielded.piece, onBreak: yielded.onBreak, at: now) } // in use here all along
         // After the merge, and only when it went through: trimmed time doesn't come back.
         if merged, whole({ try Ledger.trimAdded($0, recorded: recorded(now: now, sure: true).map(\.span), device: Ledger.mac, now: now) }) == true {
             refreshLead(); onSessionClosed?()
         }
         changes += 1 // and what the pull brought
         offerToContinue(attended: attended, now: now)
+    }
+
+    /// Tracks on in the piece the merge just cut off the stint, as that stint: from where the phone's stint ended, not from now, so a
+    /// stint the phone began meanwhile stays newer (item 5). The piece was never pushed.
+    private func goOn(_ p: Project, from piece: SessionRecord, onBreak: Bool, at now: Date) {
+        let out = tracker.resume(Self.tracked(p), from: piece.startedAt, events: piece.events, onBreak: onBreak, at: now)
+        guard out.contains(where: { if case .started = $0 { true } else { false } }) else { apply(out); return switchTo(p, at: now) } // as before
+        ctx.delete(piece)
+        apply(out)
+        startMonitoring()
     }
 
     /// Reads the phone's running stint, ending the copy here of any that something newer or midnight has ended.

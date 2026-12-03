@@ -132,18 +132,23 @@ import Core
             try tick(now)
             let since = now.addingTimeInterval(-Ledger.settleWindow), cal = AddedSyncFuzzTests.cal, offMac = AddedSyncFuzzTests.projects[2]
             let others = Ledger.records(ctx, device: Ledger.phone, since: since).map { $0.stint(asOf: now, cal) }
-            var yielded: UUID?
+            var yielded: (project: UUID, piece: SessionRecord, onBreak: Bool)?
             if let r = record, let e = tracker.engine, let p = tracker.currentID,
                let pieces = Stint(id: r.id, startedAt: e.startedAt, endedAt: nil, events: e.events)
                    .yielding(to: others, origin: Ledger.origin(of: r, in: Ledger.records(ctx, device: Ledger.mac, since: since), cal),
                              now: now, auto: true, tailMin: p == offMac ? nil : 300, othersWinTies: false) {
+                let onBreak = e.onBreak
                 merging = true; try apply(tracker.stop(at: now), now: now); merging = false
-                try Ledger.cut(ctx, r, into: pieces, now: now)
-                if pieces.count > 1, pieces.last?.end == now { yielded = p }
+                let made = try Ledger.cut(ctx, r, into: pieces, now: now)
+                if pieces.count > 1, pieces.last?.end == now, let last = made.last, last.startedAt == pieces.last?.start { yielded = (p, last, onBreak) }
             }
             try Ledger.settleClosed(ctx, device: Ledger.mac, others: others, now: now, calendar: cal) { $0.projectID != offMac }
             try refreshPhone(now)
-            if let yielded, phone == nil { try switchTo(yielded, at: now, now: now) }
+            if let y = yielded, phone == nil { // AppState.goOn
+                let out = tracker.resume(tracked(y.project), from: y.piece.startedAt, events: y.piece.events, onBreak: y.onBreak, at: now)
+                if out.contains(where: { if case .started = $0 { true } else { false } }) { ctx.delete(y.piece); try apply(out, now: now) }
+                else { try apply(out, now: now); try switchTo(y.project, at: now, now: now) }
+            }
             _ = try trim(recorded(now, sure: true), now: now)
             if attended, let p = phone, now.timeIntervalSince(p.startedAt) < 60, p.events.isEmpty { try switchTo(p.projectID, at: p.startedAt, now: now) }
         }
