@@ -1107,9 +1107,11 @@ let afternoon: Void = {
             let parts = form ? ["screen", "line", "list", "form"] : ["screen", "line", "list"]
             var dials = 0, seen = 0, quiet = 0
             for _ in 0..<32 {
-                let before = app.draws, n = saves, run = app.running
+                let before = app.draws, n = saves, run = app.running, then = Date.now
                 app.tick(); s.settle()
                 guard app.running == run else { continue } // what is in front here changed
+                // The day line redraws once a minute (TimelineView .everyMinute), which isn't the tick's doing.
+                guard Calendar.current.isDate(then, equalTo: .now, toGranularity: .minute) else { continue }
                 dials += app.draws["dial", default: 0] - before["dial", default: 0]
                 for p in parts {
                     let k = app.draws[p, default: 0] - before[p, default: 0]
