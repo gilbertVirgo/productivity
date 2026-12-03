@@ -96,6 +96,6 @@ The view is read by older apps as well, so its existing columns and one-row-per-
 - A late stint of the moved project that lands inside a moved range is moved too.
 - A goal can fail to rise after a move: for days before its project existed, for archived projects, or by under 0.005 h (an existing limit that moves make likelier).
 - Moving the same hour between projects can pay goal points more than once.
-- A part's seconds can differ by 1 s from the stint's stored total, about one edge in 2,000; the server agrees.
+- A part's seconds can differ by 1 s from the stint's stored total, about one edge in 2,000; the server agrees. The Mac splits its own stints from exact starts, so its parts can also differ by 1 s from the iPhone's and the server's.
 - A reinstalled Mac lists only the stints it has pulled.
 - A closed day keeps its result when a move syncs after the day closed.
