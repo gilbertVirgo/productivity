@@ -26,7 +26,7 @@ Same on Mac and iPhone. DESIGN.md applies: 92 pt label column, lines, native pic
 | Earliest | 08:40, when Acme ended |
 | Adds | 42m |
 
-Buttons: Add 42m, Cancel. The picker's range is the earliest time to the stint's start. Nothing to add while it still shows the original start. If the gap is under a minute, the sheet says "Nothing to add: Acme ended at 09:52."
+Buttons: Add 42m, Cancel. The picker's range is the earliest time to the stint's start. Nothing to add while it still shows the original start. If the gap is under a minute, the sheet says "Nothing to add: Acme ended at 09:52."; with no stint before it that day, "Nothing to add: the day began at 00:00."
 
 **Add time.** A row at the end of the Day list, on both devices.
 
@@ -37,7 +37,7 @@ Buttons: Add 42m, Cancel. The picker's range is the earliest time to the stint's
 | From, To | time pickers, prefilled with the latest gap on that day between two stints, or between the last stint and now |
 | Adds | 1h 15m |
 
-If the range touches recorded time, the figure is what is left and a line says so: "Acme was recorded 11:30 to 11:45. Adds 1h 00m." Add is replaced by a reason when nothing would be added: "To must be after From", "That time is still to come", "All of this time is already recorded." On iPhone, if the range reaches past the moment a Mac that is not responding was last seen running a stint, nothing is added, even where earlier parts are free: "Acme is still running on your Mac. Stop it first."
+If the range touches recorded time, the figure is what is left and a line says so: "Acme was recorded 11:30 to 11:45. Adds 1h 00m." Add is replaced by a reason when nothing would be added: "To must be after From", "That time is still to come", "All of this time is already recorded.", and, where the only free time left is in gaps under a minute, "No free time here lasts a minute." On iPhone, if the range reaches past the moment a Mac that is not responding was last seen running a stint, nothing is added, even where earlier parts are free: "Acme is still running on your Mac. Stop it first."
 With no stint that day, From and To start empty.
 
 Below the form, under the heading Added: that day's added time, each row with its project, times and Remove. No confirmation.
