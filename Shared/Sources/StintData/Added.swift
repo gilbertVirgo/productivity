@@ -133,6 +133,16 @@ public extension Ledger {
     @discardableResult
     static func addTime(_ ctx: ModelContext, projectID: UUID, in asked: DateInterval, taken: [DateInterval], device: String, now: Date) throws -> [SessionRecord] {
         let rows = freeTime(in: asked, occupied: taken + addedRows(ctx).map(span)).map { insert(ctx, projectID, $0, createdAt: now, device: device, now: now) }
+        // A move laid over this time before (moved, removed and added again; or the stint it moved was cut away) would catch it:
+        // a move back in the same save keeps it on the project it was added to (R2).
+        var known = Self.moves(ctx)
+        for r in rows {
+            let a = Credit.date(Credit.ms(r.startedAt)), b = Credit.date(Credit.ms(r.endedAt!))
+            guard Credit.segments(project: projectID, start: a, end: b, moves: known).contains(where: { $0.project != projectID }) else { continue }
+            let m = TimeMove(fromProject: projectID, toProject: projectID, startedAt: a, endedAt: b,
+                             createdAt: stamp(known, from: projectID, range: DateInterval(start: a, end: b), device: device, now: now))
+            ctx.insert(m); known.append(m.move)
+        }
         try ctx.save()
         return rows
     }
@@ -199,9 +209,11 @@ public extension Ledger {
     }
 
     /// Where the chain of added rows leading straight into a stint of the same project begins: the earliest such row's start,
-    /// or `startedAt` when nothing adjoins.
+    /// or `startedAt` when nothing adjoins. Only rows whose time all counts for that project, whichever project they were added to
+    /// (spec 2026-12-01, B12: credited to it).
     static func chainStart(_ ctx: ModelContext, projectID: UUID, startedAt: Date) -> Date {
-        let rows = addedRows(ctx).filter { $0.projectID == projectID }
+        let moves = Self.moves(ctx)
+        let rows = addedRows(ctx).filter { creditedProjects($0, moves: moves) == [projectID] }
         var start = startedAt
         while let r = rows.first(where: { abs($0.endedAt!.timeIntervalSince(start)) <= Stint.tie && $0.startedAt < start }) { start = r.startedAt }
         return start

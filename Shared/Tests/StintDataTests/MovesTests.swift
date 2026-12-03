@@ -62,6 +62,46 @@ import Core
         #expect(Ledger.stamp([fast], from: Q, range: DateInterval(start: at(0), end: at(60)), device: Ledger.mac, now: at(5)) < at(10)) // other project: unrelated
     }
 
+    @Test func addedAgainStaysWhereItWasAdded() throws { // R2, B2, final review (a)
+        let c = try ctx()
+        let r = try Ledger.addTime(c, projectID: P, in: DateInterval(start: at(0), end: at(60)), taken: [], device: Ledger.mac, now: at(70))[0]
+        #expect(try move(c, rows(c)[0], 0, 60, to: F, now: 80) == .moved)
+        try Ledger.removeAdded(c, r, device: Ledger.mac, now: at(90))
+        let again = try Ledger.addTime(c, projectID: P, in: DateInterval(start: at(0), end: at(60)), taken: [], device: Ledger.mac, now: at(100))
+        #expect(rows(c).map(\.projectID) == [P])
+        #expect(Ledger.summaries(c, since: at(-60)).map(\.projectID) == [P])
+        #expect(again.map { Ledger.creditedProjects($0, moves: Ledger.moves(c)) } == [[P]]) // the Added line names P
+        #expect(try c.fetch(FetchDescriptor<TimeMove>()).contains { $0.fromProject == P && $0.toProject == P })
+        // Nothing laid over it: no move back.
+        try Ledger.addTime(c, projectID: P, in: DateInterval(start: at(200), end: at(260)), taken: [], device: Ledger.mac, now: at(300))
+        #expect(try c.fetchCount(FetchDescriptor<TimeMove>()) == 2)
+    }
+
+    @Test func addedAgainBeatsAMoveFromAFastClock() throws { // R2 with R3: the move back is stamped after the move it lies over
+        let c = try ctx()
+        c.insert(TimeMove(fromProject: P, toProject: F, startedAt: at(0), endedAt: at(60), createdAt: at(900))); try c.save()
+        try Ledger.addTime(c, projectID: P, in: DateInterval(start: at(0), end: at(60)), taken: [], device: Ledger.phone, now: at(100))
+        #expect(rows(c).map(\.projectID) == [P])
+    }
+
+    @Test func leadCountsOnlyAddedTimeCreditedToTheRunningProject() throws { // B12, user: "From 09:52"
+        let c = try ctx()
+        try Ledger.addTime(c, projectID: P, in: DateInterval(start: at(0), end: at(60)), taken: [], device: Ledger.mac, now: at(70))
+        #expect(Ledger.chainStart(c, projectID: P, startedAt: at(60)) == at(0))
+        _ = try move(c, rows(c)[0], 0, 60, to: F)
+        #expect(Ledger.chainStart(c, projectID: P, startedAt: at(60)) == at(60) && Ledger.leadSec(c, projectID: P, startedAt: at(60)) == 0)
+        #expect(Ledger.chainStart(c, projectID: F, startedAt: at(60)) == at(0)) // moved onto F: it leads into a stint of F
+        #expect(Ledger.leadSec(c, projectID: F, startedAt: at(60)) == 3600 && Ledger.adjoining(c, projectID: F, startedAt: at(60)) == 3600)
+    }
+
+    @Test func aPartlyMovedAddedRowLeadsIntoNothing() throws { // B12: only rows wholly credited to the running project
+        let c = try ctx()
+        try Ledger.addTime(c, projectID: P, in: DateInterval(start: at(0), end: at(60)), taken: [], device: Ledger.mac, now: at(70))
+        _ = try move(c, rows(c)[0], 0, 20, to: F)
+        #expect(Ledger.chainStart(c, projectID: P, startedAt: at(60)) == at(60))
+        #expect(Ledger.chainStart(c, projectID: F, startedAt: at(60)) == at(60))
+    }
+
     @Test func movedTimeStillCountsAsRecorded() throws { // spec §8 Add time
         let c = try ctx(); try stint(c, P, 0, 60)
         _ = try move(c, rows(c)[0], 0, 60, to: F)
