@@ -1,0 +1,147 @@
+import Foundation
+import Testing
+import SwiftData
+import Core
+@testable import StintData
+
+@MainActor @Suite struct LedgerMovesTests {
+    static var keep: [ModelContainer] = []
+    let t0 = ISO8601DateFormatter().date(from: "2026-11-30T09:00:00Z")!
+    let P = UUID(), F = UUID(), Q = UUID()
+    func at(_ m: Double) -> Date { t0 + m * 60 }
+    func ctx() throws -> ModelContext {
+        let c = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        Self.keep.append(c); return c.mainContext
+    }
+    @discardableResult
+    func stint(_ c: ModelContext, _ p: UUID, _ a: Double, _ b: Double, device: String = Ledger.mac, events: [SessionEvent] = []) throws -> SessionRecord {
+        let r = SessionRecord(projectID: p, firstTaskID: nil, plannedMin: 0, startedAt: at(a), allowData: Data("[]".utf8))
+        r.device = device; r.endedAt = at(b); r.endKind = "stopped"; r.eventsData = try JSONEncoder().encode(events)
+        r.setTotals(sessionTotals(start: at(a), end: at(b), events: events)); c.insert(r); try c.save(); return r
+    }
+    func rows(_ c: ModelContext) -> [Part] { Credit.rows(Ledger.parts(c, since: at(-600))) }
+    func move(_ c: ModelContext, _ row: Part, _ a: Double, _ b: Double, to p: UUID, device: String = Ledger.mac, now: Double = 600) throws -> MoveResult {
+        try Ledger.whole(c) { try Ledger.move($0, shown: row, range: DateInterval(start: at(a), end: at(b)), to: p, fresh: rows(c), device: device, now: at(now)) }
+    }
+
+    @Test func summariesAreCredited() throws {
+        let c = try ctx(); try stint(c, P, 0, 60)
+        #expect(try move(c, rows(c)[0], 0, 60, to: F) == .moved)
+        #expect(Ledger.summaries(c, since: at(-60)).map(\.projectID) == [F])
+        #expect(try move(c, rows(c)[0], 20, 40, to: Q) == .moved) // from stays P (rule 2)
+        #expect(try c.fetch(FetchDescriptor<TimeMove>()).allSatisfy { $0.fromProject == P })
+        #expect(rows(c).map(\.projectID) == [F, Q, F] && rows(c).map(\.totals.focusedSec) == [1200, 1200, 1200])
+        #expect(Ledger.breakUsedSec(c, in: DateInterval(start: at(-60), end: at(600))) == 0)
+    }
+
+    @Test func pressCases() throws { // R14 4.34, 4.35
+        let c = try ctx(); try stint(c, P, 0, 60)
+        let row = rows(c)[0]
+        #expect(try move(c, row, 0, 60, to: P) == .nothing) // the shown project
+        #expect(try move(c, row, 0, 60, to: F) == .moved)
+        #expect(try move(c, row, 0, 60, to: Q) == .gone) // drawn before the first move: it isn't there as shown
+        #expect(try c.fetchCount(FetchDescriptor<TimeMove>()) == 1)
+    }
+
+    @Test func theShownProjectMakesNoMoveEvenOverAFoldedPart() throws { // R14 4.35: the row shows F, its break part is still P
+        let c = try ctx(); try stint(c, P, 0, 60, events: [SessionEvent(.breakStart, at: at(40))])
+        #expect(try move(c, rows(c)[0], 0, 40, to: F) == .moved)
+        let row = rows(c)[0]
+        #expect(rows(c).count == 1 && row.projectID == F && row.end == at(60))
+        #expect(try move(c, row, 0, 60, to: F) == .nothing)
+        #expect(try c.fetchCount(FetchDescriptor<TimeMove>()) == 1)
+    }
+
+    @Test func stampsBeatWhatTheyFollow() { // R3: a fast clock elsewhere can't make this device's tap do nothing
+        let fast = Move(fromProject: P, toProject: F, start: at(0), end: at(60), createdAt: at(10))
+        let s = Ledger.stamp([fast], from: P, range: DateInterval(start: at(0), end: at(60)), device: Ledger.phone, now: at(5))
+        #expect(Credit.ms(s) > Credit.ms(at(10)) && Credit.ms(s) % 2 == 1)
+        let mac = Ledger.stamp([fast], from: P, range: DateInterval(start: at(0), end: at(60)), device: Ledger.mac, now: at(5))
+        #expect(Credit.ms(mac) == Credit.ms(at(10)) + 2) // 1 ms after, then even
+        #expect(Credit.ms(Ledger.stamp([], from: P, range: DateInterval(start: at(0), end: at(60)), device: Ledger.mac, now: at(5))) % 2 == 0)
+        #expect(Ledger.stamp([fast], from: Q, range: DateInterval(start: at(0), end: at(60)), device: Ledger.mac, now: at(5)) < at(10)) // other project: unrelated
+    }
+
+    @Test func movedTimeStillCountsAsRecorded() throws { // spec §8 Add time
+        let c = try ctx(); try stint(c, P, 0, 60)
+        _ = try move(c, rows(c)[0], 0, 60, to: F)
+        let taken = Ledger.recordedOnMac(c, sure: false, now: at(120), calendar: PeriodCalendar(timeZone: .gmt)).map(\.span)
+        #expect(try Ledger.addTime(c, projectID: P, in: DateInterval(start: at(0), end: at(60)), taken: taken, device: Ledger.mac, now: at(120)).isEmpty)
+    }
+
+    @Test func wordsNameTheCreditedProject() throws { // R12
+        let c = try ctx(); try stint(c, P, 0, 60)
+        _ = try move(c, rows(c)[0], 30, 60, to: F)
+        let said = Ledger.credited([Taken(projectID: P, span: DateInterval(start: at(0), end: at(60)))], moves: Ledger.moves(c))
+        #expect(said.map(\.projectID) == [P, F] && said.first?.span.start == at(0) && said.last?.span.end == at(60))
+    }
+
+    @Test func anOldStoreOpensWithMoves() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "old-\(UUID()).store")
+        do {
+            let old = StintSchema.models.filter { ObjectIdentifier($0) != ObjectIdentifier(TimeMove.self) }
+            let c = try ModelContainer(for: Schema(old), configurations: ModelConfiguration(url: url))
+            c.mainContext.insert(Project(name: "Northwind")); try c.mainContext.save()
+        }
+        let c = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(url: url))
+        #expect(try c.mainContext.fetchCount(FetchDescriptor<Project>()) == 1)
+        c.mainContext.insert(TimeMove(fromProject: P, toProject: F, startedAt: at(0), endedAt: at(1), createdAt: at(2)))
+        try c.mainContext.save()
+    }
+
+    /// Seeded, so a failing case comes back.
+    struct Rand {
+        var s: UInt64
+        mutating func next() -> UInt64 { s = s &* 6364136223846793005 &+ 1442695040888963407; return s >> 33 }
+        mutating func unit() -> Double { Double(next() % 1_000_000) / 1_000_000 }
+        mutating func upTo(_ n: Int) -> Int { Int(next() % UInt64(n)) }
+    }
+
+    @Test func theMergeNeverSeesMoves() throws { // spec §8 Merge
+        // Overlapping Mac and phone stints (as MergeFuzzTests' devices leave them, here drawn straight), settled in two stores alike
+        // but for 0-5 random moves in one: every row must come out the same.
+        let cal = PeriodCalendar(timeZone: .gmt), now = at(14 * 60), projects = [P, F, Q]
+        var rnd = Rand(s: 20261203), cut = 0
+        for i in 0..<200 {
+            struct Row { var id: UUID, device: String, project: UUID, start: Double, end: Double?, events: [SessionEvent] }
+            var drawn: [Row] = []
+            for _ in 0..<(2 + rnd.upTo(6)) {
+                let a = Double(rnd.upTo(600 * 60)) / 60, b = a + 5 + Double(rnd.upTo(175 * 60)) / 60
+                var ev: [SessionEvent] = []
+                if rnd.upTo(10) < 4 { let x = a + (b - a) * rnd.unit(); ev = [SessionEvent(.breakStart, at: at(x)), SessionEvent(.breakEnd, at: at(x + (b - x) * rnd.unit()))] }
+                drawn.append(Row(id: UUID(), device: rnd.upTo(2) == 0 ? Ledger.mac : Ledger.phone, project: projects[rnd.upTo(3)], start: a, end: b, events: ev))
+            }
+            if rnd.upTo(4) == 0, let k = drawn.lastIndex(where: { $0.device == Ledger.phone }) { drawn[k].end = nil } // the phone's still runs
+            let moves = (0..<rnd.upTo(6)).map { _ in
+                let a = Double(rnd.upTo(780 * 60)) / 60
+                return TimeMove(fromProject: projects[rnd.upTo(3)], toProject: projects[rnd.upTo(3)], startedAt: at(a), endedAt: at(a + Double(rnd.upTo(240 * 60)) / 60),
+                                createdAt: at(Double(rnd.upTo(840))))
+            }
+            func settled(_ withMoves: Bool, settle: Bool = true) throws -> [String] {
+                let c = try ctx()
+                for d in drawn {
+                    let r = SessionRecord(projectID: d.project, firstTaskID: nil, plannedMin: 0, startedAt: at(d.start), allowData: Data("[]".utf8))
+                    r.id = d.id; r.device = d.device; r.endedAt = d.end.map(at); r.endKind = d.end == nil ? nil : "stopped"
+                    r.eventsData = try JSONEncoder().encode(d.events); r.updatedAt = at(d.end ?? d.start)
+                    if let e = d.end { r.setTotals(sessionTotals(start: at(d.start), end: at(e), events: d.events)) }
+                    c.insert(r)
+                }
+                if withMoves { moves.forEach { c.insert(TimeMove(fromProject: $0.fromProject, toProject: $0.toProject, startedAt: $0.startedAt, endedAt: $0.endedAt, createdAt: $0.createdAt)) } }
+                try c.save()
+                if settle {
+                let phones = Ledger.records(c, device: Ledger.phone, since: .distantPast).map { $0.stint(asOf: now, cal) }
+                try Ledger.settleClosed(c, device: Ledger.mac, others: phones, now: now, calendar: cal) { _ in true }
+                try PhoneLedger.settle(c, mac: Ledger.records(c, device: Ledger.mac, since: .distantPast).map { $0.stint(asOf: now, cal) }, now: now, calendar: cal)
+                }
+                return try c.fetch(FetchDescriptor<SessionRecord>()).map {
+                    "\($0.id) \($0.device) \($0.projectID) \($0.startedAt.timeIntervalSince1970) \($0.endedAt?.timeIntervalSince1970 ?? -1) \($0.totals) \($0.events)"
+                }.sorted()
+            }
+            let plain = try settled(false), moved = try settled(true)
+            if try plain != settled(false, settle: false) { cut += 1 }
+            #expect(plain == moved, "case \(i)")
+            Self.keep.removeLast(3)
+        }
+        #expect(cut > 20) // the merge did cut, so there was something for moves to change
+    }
+}

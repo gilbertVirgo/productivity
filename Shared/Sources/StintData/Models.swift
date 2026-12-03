@@ -184,9 +184,27 @@ public extension Syncable {
     }
 }
 
+/// Recorded time given to another project (spec 2026-12-01 change project §3). Never edited or deleted: a later one is laid over it.
+/// Plain ids, not relationships: a move must not need its projects to be local, nor cascade.
+@Model public final class TimeMove: Syncable {
+    @Attribute(.unique) public var id: UUID
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var syncedAt: Date? = nil
+    public var fromProject: UUID
+    public var toProject: UUID
+    public var startedAt: Date
+    public var endedAt: Date
+    public init(fromProject: UUID, toProject: UUID, startedAt: Date, endedAt: Date, createdAt: Date) {
+        id = UUID(); self.createdAt = createdAt; updatedAt = createdAt
+        self.fromProject = fromProject; self.toProject = toProject; self.startedAt = startedAt; self.endedAt = endedAt
+    }
+    public var move: Move { Move(id: id, fromProject: fromProject, toProject: toProject, start: startedAt, end: endedAt, createdAt: createdAt) }
+}
+
 public enum StintSchema {
     public static let models: [any PersistentModel.Type] = [
         Project.self, AllowRule.self, TaskItem.self, SessionRecord.self, PointEvent.self, Treat.self,
-        Tombstone.self, GoalResultRecord.self,
+        Tombstone.self, GoalResultRecord.self, TimeMove.self,
     ]
 }

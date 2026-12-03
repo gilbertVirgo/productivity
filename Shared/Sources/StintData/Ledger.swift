@@ -96,10 +96,9 @@ public enum Ledger {
         try ctx.save()
     }
 
+    /// Credited (spec 2026-12-01 change project §5): never use it for the merge or points.
     public static func summaries(_ ctx: ModelContext, since: Date) -> [SessionSummary] {
-        let rows = (try? ctx.fetch(FetchDescriptor<SessionRecord>(
-            predicate: #Predicate { $0.endedAt != nil && $0.startedAt >= since }))) ?? []
-        return rows.map(\.summary)
+        parts(ctx, since: since).map(\.summary)
     }
 
     public static func breakUsedSec(_ ctx: ModelContext, in interval: DateInterval) -> Int {
