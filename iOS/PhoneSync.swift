@@ -34,6 +34,8 @@ final class PhoneSync {
     /// A Stop or switch is in flight: what to show meanwhile (`.some(nil)` = stopped). Refreshes
     /// hold off until it settles, so widgets and the Live Activity only ever see what the server confirmed.
     private var optimistic: RunningSession??
+    /// The Mac stint a Stop ended, and when: until the feed hears of it, an edit's rebuild puts it back as running.
+    @ObservationIgnored var stopped: (id: UUID, at: Date)?
     let configured: Bool
     let cal = PeriodCalendar(timeZone: .current)
     @ObservationIgnored let live = LiveActivities()
@@ -535,16 +537,16 @@ final class PhoneSync {
     private func ask(_ cmd: SessionCommand, _ p: Pending) async -> CommandOutcome {
         guard let engine, let userID else { return .unreachable }
         // Optimistic Stop/switch: the round trip takes ~1.5 s; if it fails, `record` does the same here.
-        let before = running, gen = generation
+        let before = running, gen = generation, at = Date.now
         switch cmd {
-        case .stop: optimistic = .some(nil)
+        case .stop: optimistic = .some(nil); stopped = before.map { ($0.id, at) }
         case let .switchTo(pid): optimistic = RunningSession(id: UUID(), projectID: pid, firstTaskID: nil,
                                                               startedAt: .now, lastSeen: .now, events: [])
         default: commandStatus = "Waiting for your Mac…"
         }
         if let o = optimistic {
             // The stretch that just ended stays on the line until the server lists it.
-            if let before { closedStretches += before.stretches(at: .now, colorHex: colorHex(before.projectID)) }
+            if let before { closedStretches += before.stretches(at: at, colorHex: colorHex(before.projectID)) }
             running = o
         }
         defer { optimistic = nil; if gen == generation { commandStatus = nil } }
@@ -613,7 +615,8 @@ extension PhoneSync {
         rebuild(now: .now)
         // The Mac has switched or stopped when asked, and the feed is still to hear of it: `rebuild` put back what ran before.
         if optimistic == nil, let old = running, !old.onPhone, old.id != shown?.id, shown?.onPhone != true {
-            closedStretches += old.stretches(at: shown?.startedAt ?? .now, colorHex: colorHex(old.projectID))
+            let end = shown?.startedAt ?? (stopped?.id == old.id ? stopped!.at : .now)
+            closedStretches += old.stretches(at: end, colorHex: colorHex(old.projectID))
             running = shown
         }
         Task {

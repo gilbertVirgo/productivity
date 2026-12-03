@@ -525,8 +525,9 @@ private let afternoon: Void = {
         #expect(s.addTime(q.id, DateInterval(start: now - 7200, end: now - 5400)))
         #expect(s.running == new && s.dial(at: now)?.sec == 10)
         #expect(s.dayLine([], now: now).focusedSec == 1800 + 3590 + 10) // the stint before it is still on the line
-        s.running = nil // and the same for Stop
+        s.running = nil; s.stopped = (old.id, now - 300) // and the same for Stop
         #expect(s.removeAdded(s.addedRows[0]) && s.running == nil && s.lead == 0)
+        #expect(s.dayLine([], now: now + 600).focusedSec == 3300) // the old stint ends at the Stop, not now
         s.apply(week: [], running: new, now: now) // the refresh decides
         #expect(s.running == new)
     }

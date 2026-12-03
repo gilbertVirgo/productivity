@@ -344,7 +344,7 @@ struct TimeSheet: View {
         ScrollView {
             switch form {
             case .add: AddTimeForm(sync, projects: projects, close: close)
-            case .earlier: if let shown = e ?? last { StartedEarlierForm(sync, shown, projects: projects, close: close).allowsHitTesting(e != nil) }
+            case .earlier: if let shown = e ?? last { StartedEarlierForm(sync, shown, projects: projects, close: close).disabled(e == nil) } // no touch, VoiceOver or keyboard while it slides away
             }
         }
         .onChange(of: e, initial: true) { if let e { last = e } }
