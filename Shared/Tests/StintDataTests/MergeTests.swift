@@ -25,12 +25,15 @@ import Core
             for (id, e) in mac.toClose { server.close(id, e) }
             mac.toClose = [:]
         }
-        func phoneSync(_ now: Date) throws {
-            for _ in 0..<3 {
+        /// PhoneSync.refresh. `between` runs once, after its first read: a push from the Mac can land there.
+        func phoneSync(_ now: Date, between: () throws -> Void = {}) throws {
+            for i in 0..<3 {
                 try phone.push()
+                let run = phone.running()
+                if i == 0 { try between() }
                 let rows = phone.totals()
                 try phone.pull()
-                let more = try phone.take(rows, phone.running(), now)
+                let more = try phone.take(rows, SessionFeed.running(run, after: rows), now)
                 if let s = phone.superseded(now) { server.close(s.id, s.end) }
                 if !more { return }
             }
@@ -353,5 +356,24 @@ import Core
         } else { try p.sleep(false, at(1100)) }
         try p.sync(at(1100, 5)); try p.sync(at(1101)); try p.sync(at(1110))
         #expect(p.added == [[1010, 1020]], "\(crashed)")
+    }
+
+    /// Seed 31 of the fuzz. The Mac sleeps through the phone's stint to midnight and wakes the day after, with time added that
+    /// morning; its push lands while the phone refreshes. Its piece from midnight must not read as a stint begun then.
+    @Test func aWakePushDuringARefreshTrimsNothing() throws {
+        let p = try Pair(t0)
+        try p.mac.switchTo(a, at: at(2520), now: at(2520))
+        try p.sleep(true, at(2660)); try p.mac.push()
+        try p.phoneSync(at(2700))
+        try p.phone.act(.switchTo(projectID: b), at(2850))
+        try p.phoneSync(at(2851)) // closes the Mac's stint at 2850 on the server; the phone's runs to midnight (3780)
+        try add(p, iv(4130, 4240), at(4250))
+        try p.phone.act(.switchTo(projectID: b), at(4370))
+        try p.phoneSync(at(4371))
+        try p.sleep(false, at(4840)) // cut at midnight, a piece from 3780 runs
+        try p.phoneSync(at(4960)) { try p.mac.tick(at(4960)); try p.mac.push() }
+        #expect(p.spans(p.phone.ctx, Ledger.added) == [[4130, 4240]]) // the Mac hasn't pulled it yet
+        for m in [4961.0, 4962, 4970] { try p.sync(at(m)) }
+        #expect(p.added == [[4130, 4240]])
     }
 }

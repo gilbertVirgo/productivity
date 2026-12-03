@@ -88,8 +88,8 @@ import Core
             look()
             switch phoneStep {
             case 0: try phone.push(); note("phone push"); phoneStep = 1
-            case 1: rows = phone.totals(); try phone.pull(); phoneStep = 2
-            case 2: run = phone.running(); phoneStep = 3
+            case 1: run = phone.running(); phoneStep = 2
+            case 2: rows = phone.totals(); run = SessionFeed.running(run, after: rows); try phone.pull(); phoneStep = 3
             default:
                 let changed = try phone.take(rows, run, now)
                 note("phone settle \(shown(phone))"); phoneStep = 0

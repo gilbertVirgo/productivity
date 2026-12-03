@@ -41,4 +41,16 @@ import Core
         let rows = try SyncCoding.decoder.decode([SessionTotalsRow].self, from: Data(json.utf8))
         #expect(rows.first?.endedAt == nil && rows.first?.summary.focusedSec == 60)
     }
+
+    /// Read before the totals: a stint they list closed since is no longer running.
+    @Test func theTotalsEndARunningStintReadBeforeThem() {
+        let r = make([])
+        func row(_ id: UUID, _ end: Date?) -> SessionTotalsRow {
+            SessionTotalsRow(sessionID: id, projectID: r.projectID, startedAt: at(0), endedAt: end, focusedSec: 0, breakSec: 0)
+        }
+        #expect(SessionFeed.running(r, after: [row(r.id, at(300))]) == nil)
+        #expect(SessionFeed.running(r, after: [row(r.id, nil)])?.id == r.id)
+        #expect(SessionFeed.running(r, after: [row(UUID(), at(300))])?.id == r.id)
+        #expect(SessionFeed.running(nil, after: []) == nil)
+    }
 }

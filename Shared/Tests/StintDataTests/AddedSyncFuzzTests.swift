@@ -208,11 +208,11 @@ import Core
         func phoneSync() throws {
             switch phoneStep {
             case 0: try phone.push(); note("phone push"); phoneStep = 1; retried = false
-            case 1: rows = phone.totals(); note("phone totals"); phoneStep = 2
-            case 2:
-                try phone.pull(); note("phone pull"); phoneStep = 3
-                if !retried, phone.unlisted(rows) { retried = true; phoneStep = 1 }
-            case 3: run = phone.running(); phoneStep = 4
+            case 1: run = phone.running(); phoneStep = 2
+            case 2: rows = phone.totals(); run = SessionFeed.running(run, after: rows); note("phone totals"); phoneStep = 3
+            case 3:
+                try phone.pull(); note("phone pull"); phoneStep = 4
+                if !retried, phone.unlisted(rows) { retried = true; phoneStep = 2 }
             default:
                 let changed = try phone.take(rows, run, now)
                 note("phone take \(shown(phone))"); phoneStep = changed ? 0 : 9

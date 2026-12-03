@@ -260,9 +260,13 @@ final class PhoneSync {
             do {
                 await finishPending()
                 try await engine.push(userID: userID)
+                // The running stint first: a Mac's push read after the totals would show a piece from midnight without the row
+                // before it, which reads as a stint begun at midnight and trims added time. Read before, it can show twice for one refresh;
+                // one the totals list closed is dropped (it would run on to now).
+                let first = try await engine.runningSession(skipping: ownIDs)
                 // Reaches back past the week: what the Mac did on Sunday still has to be settled on Monday.
                 let rows = try await engine.totalsThenPull(since: min(cal.weekInterval(containing: .now).start, Date.now.addingTimeInterval(-Ledger.settleWindow)))
-                var run = try await engine.runningSession(skipping: ownIDs)
+                var run = SessionFeed.running(first, after: rows)
                 let dayStart = cal.dayInterval(containing: .now).start
                 let events = try await engine.events(of: rows.filter { $0.endedAt != nil && $0.startedAt >= dayStart }.map(\.sessionID))
                 guard gen == generation else { return }

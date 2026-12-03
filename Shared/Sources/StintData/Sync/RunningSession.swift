@@ -65,6 +65,11 @@ public struct SessionFeed: Codable, Sendable {
     public var running: RunningSession?
     public init() {}
 
+    /// The running stint, read before the totals, unless they list it closed since: then it would run on to now in `sure`.
+    public static func running(_ run: RunningSession?, after rows: [SessionTotalsRow]) -> RunningSession? {
+        run.flatMap { r in rows.contains { $0.sessionID == r.id && $0.endedAt != nil } ? nil : r }
+    }
+
     /// What the phone's own stints have to yield to.
     public func others(than own: Set<UUID>) -> [Stint] {
         rows.filter { $0.endedAt != nil && !own.contains($0.sessionID) }.map { Stint(id: $0.sessionID, startedAt: $0.startedAt, endedAt: $0.endedAt) }
