@@ -134,14 +134,16 @@ public extension Ledger {
     static func addTime(_ ctx: ModelContext, projectID: UUID, in asked: DateInterval, taken: [DateInterval], device: String, now: Date) throws -> [SessionRecord] {
         let rows = freeTime(in: asked, occupied: taken + addedRows(ctx).map(span)).map { insert(ctx, projectID, $0, createdAt: now, device: device, now: now) }
         // A move laid over this time before (moved, removed and added again; or the stint it moved was cut away) would catch it:
-        // a move back in the same save keeps it on the project it was added to (R2).
-        var known = Self.moves(ctx)
+        // a move back in the same save keeps it on the project it was added to (R2). Only over the pieces caught: moves apply by time
+        // to every row of the project, so a wider one would undo a move of a stint not heard of yet (review I1). Rows and pieces are
+        // disjoint, so each stamp sees only the moves from before.
+        let known = Self.moves(ctx)
         for r in rows {
-            let a = Credit.date(Credit.ms(r.startedAt)), b = Credit.date(Credit.ms(r.endedAt!))
-            guard Credit.segments(project: projectID, start: a, end: b, moves: known).contains(where: { $0.project != projectID }) else { continue }
-            let m = TimeMove(fromProject: projectID, toProject: projectID, startedAt: a, endedAt: b,
-                             createdAt: stamp(known, from: projectID, range: DateInterval(start: a, end: b), device: device, now: now))
-            ctx.insert(m); known.append(m.move)
+            for seg in Credit.segments(project: projectID, start: r.startedAt, end: r.endedAt!, moves: known) where seg.project != projectID {
+                let span = DateInterval(start: Credit.date(seg.start), end: Credit.date(seg.end))
+                ctx.insert(TimeMove(fromProject: projectID, toProject: projectID, startedAt: span.start, endedAt: span.end,
+                                    createdAt: stamp(known, from: projectID, range: span, device: device, now: now)))
+            }
         }
         try ctx.save()
         return rows

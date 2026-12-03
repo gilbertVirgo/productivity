@@ -84,6 +84,40 @@ import Core
         #expect(rows(c).map(\.projectID) == [P])
     }
 
+    @Test func theWireKeepsWholeMilliseconds() throws { // review M4: a stamp 1 ms after another must reach the server 1 ms after
+        var rnd = Rand(s: 4), off: [Int64] = []
+        for _ in 0..<20000 {
+            let m = 1_700_000_000_000 + Int64(rnd.next() % 200_000_000_000)
+            let sent = try JSONDecoder().decode(String.self, from: SyncCoding.encoder.encode(Credit.date(m)))
+            // As Postgres writes it back: +00:00, trailing zeros dropped.
+            var text = String(sent.dropLast()) // "Z"
+            while text.hasSuffix("0") && text.contains(".") { text.removeLast() }
+            if text.hasSuffix(".") { text.removeLast() }
+            let back = try SyncCoding.decoder.decode(Date.self, from: JSONEncoder().encode(text + "+00:00"))
+            if Credit.ms(back) != m || back != Credit.date(m) { off.append(m) }
+        }
+        #expect(off.isEmpty, "\(off.count) off, e.g. \(off.prefix(3))")
+    }
+
+    @Test func theMoveBackCoversOnlyWhatWasCaught() throws { // review I1
+        let c = try ctx()
+        c.insert(TimeMove(fromProject: P, toProject: F, startedAt: at(0), endedAt: at(20), createdAt: at(50))); try c.save()
+        try Ledger.addTime(c, projectID: P, in: DateInterval(start: at(0), end: at(60)), taken: [], device: Ledger.mac, now: at(100))
+        let back = try c.fetch(FetchDescriptor<TimeMove>()).filter { $0.toProject == P }
+        #expect(back.map { [$0.startedAt, $0.endedAt] } == [[at(0), at(20)]])
+    }
+
+    @Test func aWiderReAddDoesNotUndoAMoveNotYetHeardOf() throws { // review I1: the phone, offline, moved its stint at T1
+        let c = try ctx()
+        c.insert(TimeMove(fromProject: P, toProject: F, startedAt: at(0), endedAt: at(10), createdAt: at(20))); try c.save() // an old added row, moved then removed
+        try Ledger.addTime(c, projectID: P, in: DateInterval(start: at(0), end: at(60)), taken: [], device: Ledger.mac, now: at(100)) // T2
+        // The phone comes online: its stint P 30-60, moved to F at T1 < T2; the merge gives its time back from the added row.
+        let phone = try stint(c, P, 30, 60, device: Ledger.phone)
+        c.insert(TimeMove(fromProject: P, toProject: F, startedAt: at(30), endedAt: at(60), createdAt: at(70))); try c.save()
+        try Ledger.whole(c) { try Ledger.trimAdded($0, recorded: [DateInterval(start: at(30), end: at(60))], device: Ledger.mac, now: at(110)) }
+        #expect(Ledger.parts(c, since: at(-60)).filter { $0.sessionID == phone.id }.map(\.projectID) == [F])
+    }
+
     @Test func leadCountsOnlyAddedTimeCreditedToTheRunningProject() throws { // B12, user: "From 09:52"
         let c = try ctx()
         try Ledger.addTime(c, projectID: P, in: DateInterval(start: at(0), end: at(60)), taken: [], device: Ledger.mac, now: at(70))
