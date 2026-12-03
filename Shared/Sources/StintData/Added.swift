@@ -102,7 +102,7 @@ public extension Ledger {
 
     private static func span(_ r: SessionRecord) -> DateInterval { DateInterval(start: r.startedAt, end: max(r.startedAt, r.endedAt ?? r.startedAt)) }
 
-    /// An edit of added time that is saved whole or not at all. It is made in a context of its own, thrown away if it fails:
+    /// An edit of sessions that is saved whole or not at all. It is made in a context of its own, thrown away if it fails:
     /// after a failed save `rollback()` isn't enough. macOS 26.6 keeps changed values and new rows, and the next save writes them;
     /// iOS 27.2 gives changed values back, but still writes the new rows unless something was fetched in between.
     /// Whatever is unsaved in `ctx` (a checkpoint, a project being typed into, a pull halfway) is saved first, so the edit sees
@@ -112,9 +112,8 @@ public extension Ledger {
         let own = ModelContext(ctx.container)
         own.autosaveEnabled = false
         let done = try edit(own)
-        let device = added
-        do { _ = try ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.device == device })) }
-        catch { Logger(subsystem: "dev.stint", category: "ledger").error("after added: \(error)") } // saved all the same
+        do { _ = try ctx.fetch(FetchDescriptor<SessionRecord>()) }
+        catch { Logger(subsystem: "dev.stint", category: "ledger").error("after edit: \(error)") } // saved all the same
         return done
     }
 

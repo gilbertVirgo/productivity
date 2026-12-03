@@ -467,9 +467,8 @@ final class PhoneSync {
     func record(_ cmd: SessionCommand, over mac: RunningSession? = nil, at when: Date) async {
         do {
             let mac = mac ?? running.flatMap { $0.onPhone ? nil : $0 }
-            guard try PhoneLedger.act(ctx, cmd, over: mac, now: when, calendar: cal) else { return }
+            guard try Ledger.whole(ctx, { try PhoneLedger.act($0, cmd, over: mac, now: when, calendar: cal) }) else { return }
         } catch {
-            ctx.rollback()
             commandStatus = "Couldn’t save that on your iPhone. Try again."
             Self.log.error("record: \(error.localizedDescription, privacy: .public)")
             return
@@ -530,7 +529,7 @@ final class PhoneSync {
     private func replay(_ p: Pending) {
         defer { pending = nil }
         guard let cmd = SessionCommand.parse(kind: p.kind, payload: p.payload) else { return }
-        do { try PhoneLedger.act(ctx, cmd, over: p.mac, now: p.at, calendar: cal) } catch { Self.log.error("pending: \(error.localizedDescription, privacy: .public)") }
+        do { _ = try Ledger.whole(ctx) { try PhoneLedger.act($0, cmd, over: p.mac, now: p.at, calendar: cal) } } catch { Self.log.error("pending: \(error.localizedDescription, privacy: .public)") }
     }
 
     /// Asks a Mac that is tracking to act.

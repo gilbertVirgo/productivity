@@ -603,6 +603,25 @@ private let afternoon: Void = {
         #expect(Ledger.addedRows(c).map(\.endedAt) == [noon - 1800] && Ledger.addedRows(c).map(\.isDirty) == [true])
     }
 
+    /// The same for a stint recorded on the phone: a Track that failed to save isn't written by the next save of anything else.
+    @Test func aFailedRecordIsNotWrittenByTheNextSave() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("stint-\(UUID()).store")
+        let k = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(url: url)), c = k.mainContext
+        Self.containers.append(k); c.autosaveEnabled = false
+        let pid = UUID(), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        signal(SIGXFSZ, SIG_IGN)
+        var l = rlimit(); getrlimit(RLIMIT_FSIZE, &l)
+        var none = l; none.rlim_cur = 1
+        setrlimit(RLIMIT_FSIZE, &none)
+        await s.record(.switchTo(projectID: pid), at: noon) // nothing in it waits once the save has failed
+        setrlimit(RLIMIT_FSIZE, &l)
+        #expect(s.commandStatus == "Couldn’t save that on your iPhone. Try again.")
+        c.insert(Project(name: "Halden")); try c.save() // no fetch first: iOS 27.2 writes a failed insert unless something was fetched
+        let disk = ModelContext(try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(url: url)))
+        #expect(Ledger.records(disk, device: Ledger.phone, since: .distantPast).isEmpty)
+        #expect(try disk.fetch(FetchDescriptor<Project>()).map(\.name) == ["Halden"] && PhoneLedger.open(c) == nil)
+    }
+
     /// The disk fills up, then has room again: what was reported as not saved must not turn up later.
     @Test func aFailedEditIsNotWrittenByTheNextSave() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("stint-\(UUID()).store")
