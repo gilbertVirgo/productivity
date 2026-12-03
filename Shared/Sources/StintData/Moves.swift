@@ -49,7 +49,8 @@ public extension Ledger {
         guard project != shown.projectID || range.start > shown.start || range.end < shown.end else { return .nothing } // R14 4.35
         let a = max(range.start, shown.start), b = min(range.end, shown.end)
         let known = moves(ctx)
-        guard b > a, Credit.segments(project: shown.recordedProject, start: a, end: b, moves: known).contains(where: { $0.project != project }) else { return .nothing }
+        // `snap` ms or less: at a stint edge it snaps to nothing, and elsewhere it is too small to keep (review M1).
+        guard Credit.ms(b) - Credit.ms(a) > Credit.snap, Credit.segments(project: shown.recordedProject, start: a, end: b, moves: known).contains(where: { $0.project != project }) else { return .nothing }
         let span = DateInterval(start: Credit.date(Credit.ms(a)), end: Credit.date(Credit.ms(b)))
         ctx.insert(TimeMove(fromProject: shown.recordedProject, toProject: project, startedAt: span.start, endedAt: span.end,
                             createdAt: stamp(known, from: shown.recordedProject, range: span, device: device, now: now)))

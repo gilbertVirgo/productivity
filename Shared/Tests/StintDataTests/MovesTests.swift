@@ -144,4 +144,25 @@ import Core
         }
         #expect(cut > 20) // the merge did cut, so there was something for moves to change
     }
+    @Test func aRangeThatSnapsToNothingMakesNoMove() throws { // review M1: 2 ms at the stint's start is the start itself
+        let c = try ctx(); try stint(c, P, 0, 60)
+        let row = rows(c)[0]
+        let r = try Ledger.whole(c) { try Ledger.move($0, shown: row, range: DateInterval(start: at(0), end: at(0) + 0.002), to: F, fresh: rows(c), device: Ledger.mac, now: at(600)) }
+        #expect(r == .nothing)
+        #expect(try c.fetchCount(FetchDescriptor<TimeMove>()) == 0)
+    }
+
+    @Test func aMoveStartingBeforeSinceStillCounts() throws { // review M2: a move from last week over a stint of this week
+        let c = try ctx(); try stint(c, P, 0, 60)
+        c.insert(TimeMove(fromProject: P, toProject: F, startedAt: at(-30), endedAt: at(60), createdAt: at(600))); try c.save()
+        #expect(Ledger.parts(c, since: at(-5)).map(\.projectID) == [F])
+    }
+
+    @Test func aRowCutShortSinceItWasShownIsGone() throws { // review M3, R14 4.34: only its end changed
+        let c = try ctx(); let s = try stint(c, P, 0, 60)
+        let row = rows(c)[0]
+        s.endedAt = at(40); s.setTotals(sessionTotals(start: at(0), end: at(40), events: [])); try c.save()
+        #expect(try move(c, row, 0, 60, to: F) == .gone)
+        #expect(try c.fetchCount(FetchDescriptor<TimeMove>()) == 0)
+    }
 }

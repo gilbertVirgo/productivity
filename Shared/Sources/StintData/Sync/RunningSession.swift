@@ -65,28 +65,32 @@ public struct SessionFeed: Codable, Sendable {
     public var running: RunningSession?
     /// When each listed stint's events were read: only those stints' events are known here (R1).
     public var fetched: [UUID: Date] = [:]
+    /// When this device first read each listed stint as ended, by its own clock (R20).
+    public var firstRead: [UUID: Date] = [:]
     public init() {}
 
-    enum CodingKeys: String, CodingKey { case rows, events, running, fetched }
+    enum CodingKeys: String, CodingKey { case rows, events, running, fetched, firstRead }
     public init(from d: Decoder) throws { // a feed saved by an older build has no `fetched`
         let c = try d.container(keyedBy: CodingKeys.self)
         rows = try c.decode([SessionTotalsRow].self, forKey: .rows); events = try c.decode([SessionEventRow].self, forKey: .events)
         running = try c.decodeIfPresent(RunningSession.self, forKey: .running); fetched = try c.decodeIfPresent([UUID: Date].self, forKey: .fetched) ?? [:]
+        firstRead = try c.decodeIfPresent([UUID: Date].self, forKey: .firstRead) ?? [:]
     }
 
-    /// Read (again): never read, or read before it had been over for 10 minutes. A Mac pushes a row, then its events, so a read
-    /// in between misses the last ones; a cache without an age would keep that (R1, R20).
+    /// Read (again): never read, or not yet read 10 minutes after this device first read it ended (R20). A Mac pushes a row, then its
+    /// events, maybe long after the stint ended (offline, asleep); a read in between misses them. Ages by this device's clock only.
     public func wantsEvents(_ r: SessionTotalsRow) -> Bool {
-        guard let end = r.endedAt else { return false }
-        return fetched[r.sessionID].map { $0 < end.addingTimeInterval(600) } ?? true
+        guard r.endedAt != nil, let last = fetched[r.sessionID] else { return r.endedAt != nil }
+        return last < (firstRead[r.sessionID] ?? last).addingTimeInterval(600)
     }
 
     /// Keeps what was just read for `ids`, and what was read before for stints still listed.
     public mutating func keep(_ read: [SessionEventRow], of ids: [UUID], at now: Date) {
         let listed = Set(rows.map(\.sessionID)), got = Set(ids)
         events = events.filter { listed.contains($0.sessionID) && !got.contains($0.sessionID) } + read
-        fetched = fetched.filter { listed.contains($0.key) }
-        for id in ids { fetched[id] = now }
+        fetched = fetched.filter { listed.contains($0.key) }; firstRead = firstRead.filter { listed.contains($0.key) }
+        let ended = Set(rows.filter { $0.endedAt != nil }.map(\.sessionID))
+        for id in ids { fetched[id] = now; if ended.contains(id), firstRead[id] == nil { firstRead[id] = now } }
     }
 
     /// A finished row as the parts see it; events only if read.

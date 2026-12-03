@@ -111,15 +111,38 @@ import Core
         #expect(try JSONDecoder().decode(SessionFeed.self, from: JSONEncoder().encode(g)).fetched == [id: day])
     }
 
-    @Test func eventsAreReadAgainUntilTenMinutesAfterTheEnd() {
+    /// R20 (restated): read again until this device has read the stint at least 10 minutes after it first read it ended, by its own clock.
+    @Test func eventsAreReadAgainUntilTenMinutesAfterTheFirstRead() {
         let end = day + 3600, r = row(end)
         var f = SessionFeed(); f.rows = [r]
         #expect(f.wantsEvents(r))
-        f.fetched[r.sessionID] = end + 300
+        f.keep([], of: [r.sessionID], at: end + 60)
         #expect(f.wantsEvents(r))
-        f.fetched[r.sessionID] = end + 660
+        f.keep([], of: [r.sessionID], at: end + 300)
+        #expect(f.wantsEvents(r))
+        f.keep([], of: [r.sessionID], at: end + 660)
         #expect(!f.wantsEvents(r))
         #expect(!f.wantsEvents(row(nil))) // running: the feed's `running` carries its events
+    }
+
+    @Test func aMacThatPushesLateIsReadAgain() { // review I1: the row arrives an hour after the end, its events after the first read
+        let end = day + 3600, r = row(end)
+        var f = SessionFeed(); f.rows = [r]
+        f.keep([], of: [r.sessionID], at: end + 3600)
+        #expect(f.wantsEvents(r))
+        f.keep([ev(r.sessionID, 70, .breakStart)], of: [r.sessionID], at: end + 3900)
+        #expect(f.wantsEvents(r) && f.recorded(r)?.events?.count == 1)
+        f.keep([ev(r.sessionID, 70, .breakStart)], of: [r.sessionID], at: end + 4200)
+        #expect(!f.wantsEvents(r))
+    }
+
+    @Test func aPhoneClockAheadStillReadsAgain() { // review I1: the phone's clock 11 min ahead of the Mac's, read at once
+        let end = day + 3600, r = row(end)
+        var f = SessionFeed(); f.rows = [r]
+        f.keep([], of: [r.sessionID], at: end + 660)
+        #expect(f.wantsEvents(r))
+        f.keep([], of: [r.sessionID], at: end + 1260)
+        #expect(!f.wantsEvents(r))
     }
 
     @Test func keepReplacesWhatWasReadAndDropsWhatIsGone() {
@@ -134,6 +157,7 @@ import Core
         #expect(f.events.filter { $0.sessionID == b.sessionID }.count == 1) // kept
         #expect(!f.events.contains { $0.sessionID == gone.sessionID }) // no longer listed
         #expect(f.fetched == [a.sessionID: newer, b.sessionID: day])
+        #expect(f.firstRead == [a.sessionID: day, b.sessionID: day]) // the first read stays
     }
 
     @Test func recordedHasEventsOnlyOnceRead() {
