@@ -59,11 +59,18 @@ public extension Ledger {
         func midnight(_ d: Date) -> Bool { d == cal.dayInterval(containing: d).start }
         func stint(_ r: SessionRecord) -> Stint { Stint(id: r.id, startedAt: r.startedAt, endedAt: r.endedAt, events: r.events) }
         var o = Stint.Origin(start: r.startedAt, before: []), end = r.endedAt
-        while midnight(o.start), let b = own.first(where: { $0.id != r.id && $0.projectID == r.projectID && $0.endedAt == o.start && $0.startedAt < o.start }) {
+        // Only a stint that ran into it makes a row begin at midnight: this project's last row begun before, even once a cut has
+        // moved its end (a day emptied, or ended where the other device's stint began) or no end at all.
+        while midnight(o.start), let b = own.filter({ $0.id != r.id && $0.projectID == r.projectID && $0.startedAt < o.start }).max(by: { $0.startedAt < $1.startedAt }) {
             o.before?.append(stint(b)); o.start = b.startedAt
         }
-        while let e = end, midnight(e), let a = own.first(where: { $0.id != r.id && $0.projectID == r.projectID && $0.startedAt == e && $0.endedAt ?? .distantFuture > e }) {
-            o.after.append(stint(a)); end = a.endedAt
+        // And on to the next midnight row, also past a day emptied by a cut: it held the day before it began. Not an empty row
+        // beside it (a Stop).
+        func key(_ x: SessionRecord) -> (Date, Int) { (x.startedAt, x.endedAt == x.startedAt ? 1 : 0) }
+        var at = r
+        while let e = end, let a = own.filter({ $0.id != r.id && $0.projectID == r.projectID && $0.startedAt > at.startedAt }).min(by: { key($0) < key($1) }),
+              midnight(a.startedAt), a.startedAt == e || (e == at.startedAt && midnight(e)) {
+            o.after.append(stint(a)); end = a.endedAt; at = a
         }
         if let e = end, !o.after.isEmpty, !midnight(e) { o.ended = e }
         return o

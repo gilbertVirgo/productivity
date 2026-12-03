@@ -64,7 +64,7 @@ public extension Ledger {
         func origin(_ start: Date, _ project: UUID) -> Date { // as Ledger.origin, from the feed
             var start = start
             while start == cal.dayInterval(containing: start).start,
-                  let before = rows.first(where: { $0.projectID == project && $0.endedAt == start && $0.startedAt < start }) { start = before.startedAt }
+                  let before = rows.filter({ $0.projectID == project && $0.startedAt < start }).max(by: { $0.startedAt < $1.startedAt }) { start = before.startedAt }
             return start
         }
         var out = own.map { Taken(projectID: $0.projectID, span: DateInterval(start: $0.startedAt, end: max($0.startedAt, $0.end(asOf: now, cal) ?? now))) }

@@ -176,6 +176,20 @@ import Core
         #expect(p.held == [[0, 61], [900, 1450]])
     }
 
+    /// The phone tracks until midnight; the Mac sleeps on through two more. The first sync on waking zeroes Tuesday but can't judge
+    /// the running Wednesday yet; Wednesday still follows back to Monday's start once Tuesday's end has moved (final review I1,
+    /// MergeFuzz seed 60 case 254), so the phone's stint stays newer and a morning slept through isn't kept.
+    @Test func aDayAfterAnEmptiedOneIsStillJudged() throws {
+        let p = try away(.open)
+        try p.phone.act(.switchTo(projectID: b), at(2400)); try p.phone.act(.stop, at(2500)); try p.phoneSync(at(2500.5))
+        try p.sleep(false, at(2501))
+        try p.sync(at(2502)) // 5 minutes since the phone's Stop haven't gone by: the running row waits
+        try p.sync(at(2503))
+        try p.mac.stop(at(2510)); try p.sync(at(2511))
+        #expect(p.held == [[0, 61], [2500, 2510]]) // 9 minutes used after the Stop stay
+        #expect(p.phones.filter { $0[1] > $0[0] } == [[61, 900], [2400, 2500]])
+    }
+
     /// One stint is what midnight split, and nothing else that meets it: no other project's row, no empty one, and none that was begun anew.
     @Test func onlyMidnightMakesOneStintOfRows() throws {
         let c = try Pair(t0).mac.ctx

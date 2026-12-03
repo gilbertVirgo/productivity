@@ -68,6 +68,8 @@ public struct Stint: Equatable, Sendable {
             // Still running over there, finished here: how far it reaches isn't known yet.
             if o.endedAt == nil, !auto { continue }
             let to = min(max(o.endedAt ?? end, from), end)
+            // Over before a later day of it began: that day goes on after it and is judged like a piece, ended by hand or not.
+            if to == from, from == startedAt, origin.start < startedAt { holes.append((from, to)); continue }
             // A Stop pressed on the Mac is meant for the phone's stint, even one the phone has since ended itself.
             if to == from, !auto, !(othersWinTies && o.endedAt == o.startedAt && from > startedAt) { continue }
             if !auto, to == from { holes.append((from, end)); continue }
