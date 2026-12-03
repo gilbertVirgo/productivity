@@ -66,9 +66,9 @@ One pure function in Core: recorded stints plus moves gives parts, each with a p
 
 Everything that shows a project's time uses the parts: day line, Day totals, Week, menu bar, Switcher, widgets, goals and the share picture.
 
-These keep using the recorded stints, and must not see moves: the two-device merge, takeover, midnight splits, occupied time for Add time, focus points, and the Live Activity.
+These keep using the recorded stints, and must not see moves: the two-device merge, takeover, midnight splits, occupied time for Add time, and focus points.
 
-The dial's lead into a running stint counts only added time credited to the running project: added time moved away no longer leads into it, and added time moved onto it does.
+The dial's lead into a running stint, which the Live Activity shows too, counts only added time credited to the running project: added time moved away no longer leads into it, and added time moved onto it does.
 
 Rounding: each part is measured in whole seconds from the stint's own floored start, so the parts of a stint always add up to the stint.
 
