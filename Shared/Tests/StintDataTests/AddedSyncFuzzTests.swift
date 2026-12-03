@@ -347,9 +347,11 @@ import Core
                     Issue.record("case \(i): lost \(lost.map { "[\($0.start.timeIntervalSince(w.start) / 60), \($0.end.timeIntervalSince(w.start) / 60)]" })\n\(w.log.prefix(90).joined(separator: "\n"))")
                 }
             }
-            let m = Ledger.addedRows(w.mac.ctx).map { [$0.id.uuidString, "\(Int(($0.startedAt.timeIntervalSince(w.start) * 1000).rounded()))", "\(Int(($0.endedAt!.timeIntervalSince(w.start) * 1000).rounded()))"] }
-            let p = Ledger.addedRows(w.phone.ctx).map { [$0.id.uuidString, "\(Int(($0.startedAt.timeIntervalSince(w.start) * 1000).rounded()))", "\(Int(($0.endedAt!.timeIntervalSince(w.start) * 1000).rounded()))"] }
-            #expect(Set(m) == Set(p), "case \(i): the devices differ")
+            // As the server stores them: a device keeps the sub-millisecond time it made, the other has the wire's.
+            func rows(_ c: ModelContext) -> Set<[String]> {
+                Set(Ledger.addedRows(c).map { r in [r.id.uuidString] + Server.wire([r.startedAt, r.endedAt!]).map { "\($0.timeIntervalSince(w.start))" } })
+            }
+            #expect(rows(w.mac.ctx) == rows(w.phone.ctx), "case \(i): the devices differ")
             let twice = w.twice()
             #expect(twice.isEmpty, "case \(i): held twice \(twice.map { [$0.start.timeIntervalSince(w.start) / 60, $0.end.timeIntervalSince(w.start) / 60] })\n\(w.log.prefix(90).joined(separator: "\n"))")
             // It settles down: another full exchange changes no added row.
