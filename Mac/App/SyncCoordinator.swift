@@ -31,9 +31,13 @@ final class SyncCoordinator {
     @ObservationIgnored private var generation = 0 // bumped on sign-out so in-flight passes discard their results
     @ObservationIgnored private let defaults = UserDefaults.standard
 
+    /// Under XCTest the app is only the tests' host: a sign-in stored for its bundle id would pull into the real store and save
+    /// beneath the tests' own containers, so it never syncs.
+    nonisolated static func syncs(env: [String: String]) -> Bool { env["XCTestConfigurationFilePath"] == nil }
+
     init(app: AppState, context: ModelContext) {
         self.app = app; self.ctx = context
-        if let c = SyncConfig.client(info: Bundle.main.infoDictionary) {
+        if Self.syncs(env: ProcessInfo.processInfo.environment), let c = SyncConfig.client(info: Bundle.main.infoDictionary) {
             client = c; engine = SyncEngine(client: c, context: context); configured = true
         } else {
             client = nil; engine = nil; configured = false

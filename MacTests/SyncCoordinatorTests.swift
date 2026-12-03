@@ -13,6 +13,13 @@ import StintData
         return (AppState(context: c.mainContext), p, c)
     }
 
+    /// The test host's own coordinator would resume a stored sign-in and pull into the app's store mid-run.
+    @Test func theTestHostDoesNotSync() throws {
+        let (app, _, keep) = try make(); defer { withExtendedLifetime(keep) {} }
+        #expect(!SyncCoordinator(app: app, context: keep.mainContext).configured)
+        #expect(SyncCoordinator.syncs(env: [:]) && !SyncCoordinator.syncs(env: ["XCTestConfigurationFilePath": "/x"]))
+    }
+
     @Test func switchStopAndBreakCommands() throws {
         let (app, p, keep) = try make(); defer { withExtendedLifetime(keep) {} }
         #expect(!SyncCoordinator.perform(.stop, on: app))
