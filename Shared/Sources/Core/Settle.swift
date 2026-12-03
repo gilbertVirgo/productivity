@@ -51,7 +51,9 @@ public struct Stint: Equatable, Sendable {
     ///   device's stints before it to the start of the next, over all its days; nil drops them all, because nothing shows anyone
     ///   was there. A later piece of a stint ended by hand needs only to have been used.
     /// - othersWinTies: the Mac keeps a takeover from the same second, so the phone yields on a tie.
-    public func yielding(to others: [Stint], origin: Origin, now: Date, auto: Bool, tailMin: Int?, othersWinTies: Bool) -> [Piece]? {
+    /// - waiting: those of `others` whose end was given here, not by their own device: they take nothing until it comes.
+    public func yielding(to others: [Stint], origin: Origin, now: Date, auto: Bool, tailMin: Int?, othersWinTies: Bool,
+                         waiting: Set<UUID> = []) -> [Piece]? {
         let end = endedAt ?? now
         let cutOff = origin.before?.last?.cutOff ?? cutOff
         var holes: [(from: Date, to: Date)] = [], last: Stint? // the last of them begun before this row
@@ -60,7 +62,7 @@ public struct Stint: Equatable, Sendable {
         func stop(_ o: Stint) -> Bool {
             o.endedAt == o.startedAt && !others.contains { $0.endedAt != $0.startedAt && abs($0.startedAt.timeIntervalSince(o.startedAt)) <= Self.tie }
         }
-        for o in others where o.id != id {
+        for o in others where o.id != id && !waiting.contains(o.id) {
             let after = o.startedAt.timeIntervalSince(origin.start)
             // A piece loses a tie, but not to the Stop it was cut off at.
             let loses = cutOff == o.cutOff ? othersWinTies : cutOff && !stop(o)

@@ -45,7 +45,7 @@ public extension Ledger {
             // One that runs is never stale: the phone has no heartbeat, so it goes on to now.
             let end = max(r.startedAt, r.endedAt ?? phoneEnd(r, own: own, phones: phones, now: now, calendar: cal) ?? now)
             // No end, or one given here: it may have been stopped long before, out of reach. What it last said is sure, no more.
-            let given = r.updatedAt < end && (atMidnight(end, cal) || (own + phones).contains { abs($0.startedAt.timeIntervalSince(end)) <= Stint.tie })
+            let given = endGiven(r, at: end, among: own + phones, cal)
             if sure, r.endedAt == nil || given { return [DateInterval(start: r.startedAt, end: min(end, max(r.startedAt, r.events.last?.at ?? r.startedAt)))] }
             guard r.endedAt != nil else { return [DateInterval(start: r.startedAt, end: end)] }
             return settled(r.stint(asOf: now, cal), origin: origin(of: r, in: phones, cal), ours: ours, now: now,

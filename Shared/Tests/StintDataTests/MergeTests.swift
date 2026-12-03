@@ -172,7 +172,7 @@ import Core
         try p.phone.act(.switchTo(projectID: b), at(1450)); try p.phoneSync(at(1451))
         try p.sleep(false, at(1455))
         try p.sync(at(1456))
-        #expect(p.held == [[0, 61], [900, 1450]])
+        #expect(p.held == [[0, 61], [900, 1450]], "\(p.macs) \(p.phones)")
     }
 
     /// The phone tracks until midnight; the Mac sleeps on through two more. The first sync on waking zeroes Tuesday but can't judge
@@ -218,6 +218,63 @@ import Core
         try p.sync(at(101)); try p.sync(at(102))
         #expect(p.phones.filter { $0[1] > $0[0] } == [[10, 20], [30, 100]], "\(p.phones)")
         #expect(p.held == [[0, 10], [20, 30]], "\(p.macs)")
+    }
+
+    /// An end the Mac gave the phone's stint (its own switch, while it hadn't heard the phone stop) cuts nothing from a Mac stint
+    /// ended by hand until the phone's own end arrives: then the Mac's use after it is kept (item 4: the Mac waits, nothing lost).
+    @Test func anEndGivenHereWaitsForThePhonesOwn() throws {
+        let p = try Pair(t0)
+        try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1))
+        try p.phone.act(.switchTo(projectID: b), at(60)); try p.phoneSync(at(61))
+        try p.phone.act(.stop, at(100)) // no signal
+        try p.mac.switchTo(offMac, at: at(120), now: at(120)) // offline, in use all along
+        try p.macSync(at(121)); try p.macSync(at(122)) // ends the phone's stint at 120 itself
+        #expect(p.held.first == [0, 120], "\(p.macs)") // counted on both devices for now
+        try p.phoneSync(at(125)); try p.macSync(at(126))
+        try p.mac.stop(at(130)); try p.sync(at(131))
+        #expect(p.phones.filter { $0[1] > $0[0] } == [[60, 100]], "\(p.phones)")
+        #expect(p.held == [[0, 60], [100, 120], [120, 130]], "\(p.macs)")
+    }
+
+    /// The same with an end midnight gave the phone's stint, on a Mac stopped by hand (MergeFuzz seed 21 case 296).
+    @Test func aMidnightGivenHereWaitsForThePhonesOwn() throws {
+        let p = try Pair(t0)
+        try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1))
+        try p.phone.act(.switchTo(projectID: b), at(63)); try p.phoneSync(at(64))
+        try p.phone.act(.stop, at(91)) // no signal
+        try p.mac.stop(at(113)); try p.macSync(at(117))
+        try p.mac.switchTo(b, at: at(1315), now: at(1315)) // continue here, the next day
+        try p.macSync(at(3340))
+        #expect(p.held.first == [0, 113], "\(p.macs)")
+        try p.phoneSync(at(3658)); try p.macSync(at(3693))
+        #expect(p.held.prefix(2) == [[0, 63], [91, 113]], "\(p.macs)")
+    }
+
+    /// And a Mac stint that midnight closed: the phone's stint, still running as far as the Mac knows, takes nothing from that day
+    /// until its own end comes; then the Mac's use after it is kept (MergeFuzz seed 21 case 65).
+    @Test func aDayEndedByMidnightWaitsForThePhonesOwn() throws {
+        let p = try Pair(t0)
+        try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1))
+        try p.phone.act(.switchTo(projectID: b), at(600)); try p.phoneSync(at(601))
+        try p.phone.act(.stop, at(700)) // no signal
+        try p.macSync(at(1000)) // the day was closed at midnight; the phone's stint runs as far as the Mac knows
+        #expect(p.held.first == [0, 900], "\(p.macs)")
+        try p.phoneSync(at(1001)); try p.macSync(at(1002))
+        #expect(p.held.prefix(2) == [[0, 600], [700, 900]], "\(p.macs)")
+    }
+
+    /// When the Mac's switch really was where the phone's stint ended, waiting for the phone's own end ends once the phone has
+    /// synced: the double count doesn't stay.
+    @Test func anEndGivenHereThatWasRightStillCuts() throws {
+        let p = try Pair(t0)
+        try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1))
+        try p.phone.act(.switchTo(projectID: b), at(60)); try p.phoneSync(at(61))
+        try p.mac.switchTo(offMac, at: at(120), now: at(120))
+        try p.macSync(at(121)); try p.macSync(at(122))
+        try p.phoneSync(at(125)); try p.macSync(at(126)); try p.phoneSync(at(127)); try p.macSync(at(128))
+        try p.mac.stop(at(130)); try p.sync(at(131))
+        #expect(p.phones.filter { $0[1] > $0[0] } == [[60, 120]], "\(p.phones)")
+        #expect(p.held == [[0, 60], [120, 130]], "\(p.macs)")
     }
 
     /// Going on after a yield, the Mac is still judged by its use after the phone's next stint: under 5 minutes, it stops, and keeps

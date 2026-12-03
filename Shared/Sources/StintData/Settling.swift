@@ -42,16 +42,26 @@ public extension Ledger {
         let own = records(ctx, device: device, since: now.addingTimeInterval(-settleWindow))
         // Before any is cut: what midnight split off a row can't be followed back to it once its end is gone.
         let origins: [Stint.Origin] = own.map { origin(of: $0, in: own, cal) }
+        // An end this Mac gave the phone's stint (at its own next start, or midnight, also one read from a row still running) may be
+        // later than the phone's own, which hasn't come: until it does, that stint takes nothing from a stint that has ended here,
+        // by hand or at midnight (item 4).
+        let phones = device == mac ? records(ctx, device: phone, since: now.addingTimeInterval(-settleWindow)) : []
+        let waits = Set(phones.filter { r in r.endedAt.map { endGiven(r, at: $0, among: own + phones, cal) } ?? true }.map(\.id))
         var changed = false
         for (r, origin) in zip(own, origins) {
             guard let end = r.endedAt else { continue }
             let auto = end == cal.dayInterval(containing: end).start // midnight ended it, nobody did
             guard let pieces = r.stint(asOf: now, cal).yielding(to: others, origin: origin, now: now, auto: auto,
-                                                                 tailMin: observed(r) ? 300 : nil, othersWinTies: device == phone) else { continue }
+                                                                 tailMin: observed(r) ? 300 : nil, othersWinTies: device == phone, waiting: waits) else { continue }
             try cut(ctx, r, into: pieces, now: now)
             changed = true
         }
         return changed
+    }
+
+    /// Whether another device's stint got its end here, not from that device: an end at midnight or at a start, written after.
+    static func endGiven(_ r: SessionRecord, at end: Date, among rows: [SessionRecord], _ cal: PeriodCalendar) -> Bool {
+        r.updatedAt < end && (end == cal.dayInterval(containing: end).start || rows.contains { abs($0.startedAt.timeIntervalSince(end)) <= Stint.tie })
     }
 
     /// When a stint was really begun, and its other days: midnight splits are followed both ways.
