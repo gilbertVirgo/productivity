@@ -5,6 +5,12 @@ import StintData
 /// R1: the phone hasn't read this Mac stint's events (R17).
 let notHere = "This stint’s details haven’t reached your iPhone yet."
 let stintChanged = "This stint has changed."
+#if os(macOS)
+/// Every stint's events are on the Mac: there, not knowing a row means it has gone (review M4).
+let notKnown = stintChanged
+#else
+let notKnown = notHere
+#endif
 
 /// What a row's project menu lists (R8): active projects, and this row's recorded and shown ones even if archived, so moving back works.
 enum StintsMenu {
@@ -13,19 +19,18 @@ enum StintsMenu {
     }
 }
 
-/// What Move part would move (spec §2). A picked minute under a minute from the row's edge is that edge (R14 4.26).
+/// What Move part would move (spec §2). A From under a minute from the row's start is the start, a To under a minute from its end
+/// the end (R14 4.26); never the other way round, so a valid pick can't turn into "To must be after From" (review M3).
 struct MoveCheck: Equatable {
     var range: DateInterval?
     var sec: Int?
     var problem: String?
 
     static func make(row: Part, from: Date, to: Date, totals: (DateInterval) -> SessionTotals?) -> MoveCheck {
-        func edge(_ d: Date) -> Date {
-            abs(d.timeIntervalSince(row.start)) < 60 ? row.start : abs(d.timeIntervalSince(row.end)) < 60 ? row.end : min(max(d, row.start), row.end)
-        }
-        let a = edge(from), b = edge(to)
+        func edge(_ d: Date, _ e: Date) -> Date { abs(d.timeIntervalSince(e)) < 60 ? e : min(max(d, row.start), row.end) }
+        let a = edge(from, row.start), b = edge(to, row.end)
         guard b > a else { return .init(problem: "To must be after From") }
-        guard let t = totals(DateInterval(start: a, end: b)) else { return .init(problem: notHere) }
+        guard let t = totals(DateInterval(start: a, end: b)) else { return .init(problem: notKnown) }
         guard t.focusedSec > 0 else { return .init(problem: "No focused time in this range.") }
         return .init(range: DateInterval(start: a, end: b), sec: t.focusedSec)
     }
@@ -75,7 +80,7 @@ struct StintsForm: View {
         let _ = drawn
         Group {
             if let part {
-                MovePartForm(row: part, projects: StintsMenu.projects(projects, row: part), movable: movable, move: move,
+                MovePartForm(row: part, projects: StintsMenu.projects(projects, row: part).filter { $0.id != part.projectID }, movable: movable, move: move,
                              done: { self.part = nil; drawn += 1 }, say: say)
             } else { list }
         }
@@ -98,8 +103,9 @@ struct StintsForm: View {
             ForEach(shown, id: \.key) { r in
                 Row(clockText(r.start)) {
                     // A native menu draws its own up and down chevrons; Move part is its last item (spec §2).
-                    Picker("Project", selection: Binding(get: { Pick.project(r.projectID) }, set: { pick in
-                        if case .project(let p) = pick { choose(r, p) } else { part = r; stuck = nil }
+                    // The hidden label is what VoiceOver reads: which stint (review M5).
+                    Picker("Project for \(clockText(r.start)) stint", selection: Binding(get: { Pick.project(r.projectID) }, set: { pick in
+                        if case .project(let p) = pick { choose(r, p) } else { part = r; stuck = nil; say("Move part") }
                     })) {
                         let menu = StintsMenu.projects(projects, row: r)
                         // A project this device doesn't know (4.16) still reads on its row.
@@ -137,6 +143,7 @@ private extension Part {
 /// Moves a range of one row (spec §2).
 struct MovePartForm: View {
     let row: Part
+    /// Where it can go: not the project it is shown on (review M2).
     let projects: [Project]
     let movable: (Part, DateInterval) -> SessionTotals?
     let move: (Part, DateInterval, UUID) -> MoveResult?
@@ -149,12 +156,12 @@ struct MovePartForm: View {
 
     var body: some View {
         let check = MoveCheck.make(row: row, from: from ?? row.start, to: to ?? row.end) { movable(row, $0) }
-        let project = target ?? projects.first { $0.id != row.projectID }?.id
+        let project = target ?? (projects.first { $0.archivedAt == nil } ?? projects.first)?.id
         VStack(alignment: .leading, spacing: 0) {
             Heading("Move part")
             Row("Stint", opens: true, bold: false) { Text("\(clockText(row.start)) to \(clockText(row.end))") }
             Row("From") { picker("From", $from, row.start) }
-            Row("To") { picker("To", $to, row.end) }
+            Row("To") { toPicker }
             Row("Project") {
                 Picker("Project", selection: Binding(get: { project }, set: { target = $0 })) {
                     ForEach(projects) { Text($0.name).tag(Optional($0.id)) }
@@ -170,6 +177,17 @@ struct MovePartForm: View {
         let range = row.start...row.end
         return DatePicker(label, selection: Binding(get: { v.wrappedValue ?? shown }, set: { v.wrappedValue = AddTimeForm.picked($0, in: range); error = nil }),
                           in: range, displayedComponents: .hourAndMinute).labelsHidden().onTheLine()
+    }
+
+    /// A stint cut at midnight ends at the next day's 00:00. Like Add time's To, the picker stays on the stint's own day and its
+    /// 00:00 means that midnight, so changing the hour keeps the day (review I1).
+    @ViewBuilder private var toPicker: some View {
+        let span = AddTimeForm.span(of: row.start)
+        if row.end >= span.end {
+            DatePicker("To", selection: Binding(get: { let d = to ?? row.end; return d >= span.end ? span.start : d },
+                                                set: { to = AddTimeForm.pickedTo($0, in: span); error = nil }),
+                       in: span.start...(span.end - 1), displayedComponents: .hourAndMinute).labelsHidden().onTheLine()
+        } else { picker("To", $to, row.end) }
     }
 
     private func press(_ r: DateInterval, _ p: UUID) {
