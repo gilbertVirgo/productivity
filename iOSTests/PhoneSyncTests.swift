@@ -126,10 +126,10 @@ private let afternoon: Void = {
         await s.record(.switchTo(projectID: q.id), at: noon)
         s.rebuild(now: noon + 600)
         #expect(s.running?.projectID == q.id)
-        #expect(s.dayLine([], now: noon + 600).focusedSec == 1800 + 600) // the Mac's up to its last word, then ours
+        #expect(s.dayLine([], now: noon + 600).focusedSec == 3600 + 600) // the Mac's up to ours, as the merge ends it (spec §4), then ours
         await s.record(.stop, at: noon + 600)
         s.rebuild(now: noon + 1200)
-        #expect(s.running == nil && s.dayLine([], now: noon + 1200).focusedSec == 2400) // the Mac's doesn't come back
+        #expect(s.running == nil && s.dayLine([], now: noon + 1200).focusedSec == 4200) // the Mac's doesn't come back
     }
 
     @Test func stoppingAMacThatIsAsleep() async throws {
@@ -248,7 +248,7 @@ private let afternoon: Void = {
         #expect(PhoneSync.unsyncedCount(c) == 1)
     }
 
-    @Test func aQuietMacOccupiesOnlyWhatWasSeen() throws {
+    @Test func aQuietMacOccupiesUpToNow() throws {
         let s = PhoneSync(context: try ctx(), defaults: defaults(), info: [:]), now = Date.now, p = UUID()
         s.apply(week: [], running: mac(p, now - 7200, seen: now - 3600), now: now)
         #expect(s.taken(now: now) == [Taken(projectID: p, span: DateInterval(start: now - 7200, end: now), seen: now - 3600)])

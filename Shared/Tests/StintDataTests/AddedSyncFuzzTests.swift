@@ -168,7 +168,7 @@ import Core
         func recorded(_ now: Date, sure: Bool) -> [Taken] { Ledger.recordedOnPhone(ctx, feed: feed, mine: mine, sure: sure, now: now, calendar: AddedSyncFuzzTests.cal) }
         func superseded(_ now: Date) -> (id: UUID, end: Date)? {
             guard let r = feed.running, let next = own.first(where: { $0.startedAt.timeIntervalSince(r.startedAt) > Stint.tie }) else { return nil }
-            return (r.id, r.isStale(at: next.startedAt) ? max(r.startedAt, r.lastSeen) : next.startedAt)
+            return (r.id, next.startedAt) // PhoneSync.superseded
         }
         func take(_ rows: [SessionTotalsRow], _ run: RunningSession?, _ now: Date) throws -> Bool {
             feed.rows = rows; feed.running = run

@@ -313,8 +313,8 @@ final class PhoneSync {
         guard let r = feed.running,
               let next = Ledger.records(ctx, device: Ledger.phone, since: .distantPast).first(where: { $0.startedAt.timeIntervalSince(r.startedAt) > Stint.tie })
         else { return nil }
-        // It may have gone quiet long before we took over.
-        return (r, r.isStale(at: next.startedAt) ? max(r.startedAt, r.lastSeen) : next.startedAt)
+        // Even one gone quiet long before: when it wakes it covers the sleep, and the merge ends it here (spec §4).
+        return (r, next.startedAt)
     }
 
     /// Takes the server's feed and rebuilds what is shown from it.
