@@ -81,6 +81,7 @@ import StintData
     // MARK: the phone's stints
 
     @MainActor func shared() throws -> (AppState, ModelContext, Project, Project, ModelContainer) {
+        _ = afternoon
         let c = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let a = Project(name: "A"), b = Project(name: "B")
         c.mainContext.insert(a); c.mainContext.insert(b); try c.mainContext.save()
@@ -595,7 +596,6 @@ import StintData
     @MainActor @Test func sinceOpensTheStintThatRuns() throws {
         let (app, c, a, b, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
         let start = sec - 600.4
-        guard Calendar.current.isDateInToday(start - 1200) else { return }
         #expect(app.earlier == nil && app.running == nil)
         app.switchTo(a, at: start)
         let e = try #require(app.earlier), form = TimeForm.earlier(e.id)
@@ -623,7 +623,6 @@ import StintData
     @MainActor @Test func sinceOpensThePhonesStint() throws {
         let (app, c, a, _, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
         let start = sec - 600
-        guard Calendar.current.isDateInToday(start - 1200) else { return }
         try added(c, a.id, start - 1200, start)
         let r = try phoneStint(c, a, start)
         app.settle(attended: false)
@@ -640,11 +639,10 @@ import StintData
         app.stop()
     }
 
-    /// A second going by draws the dial, and nothing else.
-    @MainActor @Test func aTickDrawsOnlyTheDial() throws {
+    /// What the screens read outside the dial doesn't change with a second going by. (That none of them is drawn: AddTimeTests.)
+    @MainActor @Test func aTickChangesNothingTheScreensRead() throws {
         let (app, _, a, _, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
         let start = sec - 600
-        guard Calendar.current.isDateInToday(start) else { return }
         app.switchTo(a, at: start)
         func drawn(_ read: () -> Void, _ f: () -> Void) -> Bool {
             final class Flag: @unchecked Sendable { var on = false }
@@ -664,7 +662,6 @@ import StintData
     @MainActor @Test func addedTimeIsDrawnWithTrackingOff() throws {
         let (app, c, a, _, keep) = try shared(); defer { withExtendedLifetime(keep) {} }
         let day = Calendar.current.startOfDay(for: .now)
-        guard Date.now > day + 60 * 10 else { return }
         final class Count: @unchecked Sendable { var n = 0 }
         let n = Count()
         func watch() {

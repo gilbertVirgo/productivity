@@ -126,9 +126,21 @@ enum TimeForm: Hashable, Identifiable {
     }
 }
 
+extension RunningSession {
+    /// What the dial says while it runs. Added time that leads straight into it counts as its own.
+    func dial(lead: Int, start: Date?, at now: Date) -> (sec: Int, since: String) {
+        (totals(at: now).focusedSec + lead, "since \(clockText(start ?? startedAt))")
+    }
+}
+
 /// Opens Add time, at the end of the Day list.
 struct AddTimeRow: View {
     let open: () -> Void
+    #if os(macOS)
+    private let touch: CGFloat = 32
+    #else
+    private let touch: CGFloat = 44
+    #endif
     var body: some View {
         Button(action: open) {
             // Over the row, not its value: at accessibility sizes a value goes on its own line.
@@ -136,6 +148,7 @@ struct AddTimeRow: View {
                 .overlay(alignment: .trailing) {
                     Image(systemName: "chevron.right").font(.stint(15)).foregroundStyle(Theme.ink).accessibilityHidden(true)
                 }
+                .frame(minHeight: touch, alignment: .top)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

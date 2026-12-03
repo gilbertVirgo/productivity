@@ -214,7 +214,7 @@ struct NowDial: View {
     }
 
     @ViewBuilder private func running(_ r: RunningSession, _ now: Date) -> some View {
-        let name = project?.name ?? "Tracking", focused = r.totals(at: r.isStale(at: now) ? r.lastSeen : now).focusedSec + sync.lead
+        let name = project?.name ?? "Tracking", says = sync.dial(at: now), focused = says?.sec ?? 0
         let big: CGFloat = compact ? 96 : focused >= 3600 ? 136 : 176
         let second: CGFloat = compact ? 96 : 132
         if r.isStale(at: now) {
@@ -235,7 +235,7 @@ struct NowDial: View {
             Dial(tone: .ink, left: "Off task", right: e?.detail?["domain"] ?? "", figure: runningText(Int(now.timeIntervalSince(e?.at ?? now))),
                  task: "This time doesn’t count for \(name)", note: sync.commandStatus, size: second) { pause; stop }
         } else {
-            Dial(tone: .signal, left: name, right: "since \(clockText(sync.shownStart ?? r.startedAt))", figure: runningText(focused),
+            Dial(tone: .signal, left: name, right: says?.since ?? "", figure: runningText(focused),
                  task: current?.title ?? "Tap a task to name this stint", note: sync.commandStatus,
                  onRight: sync.earlier(at: now) == nil ? nil : startedEarlier, size: big) {
                 if let current {
@@ -329,19 +329,18 @@ struct TimeSheet: View {
     let close: () -> Void
     @Environment(PhoneSync.self) private var sync
     @Query(sort: \Project.name) private var projects: [Project]
+    /// Shown while the sheet slides away, once there is nothing to show.
+    @State private var last: Earlier?
 
     var body: some View {
+        let e = sync.earlier(at: .now).flatMap { form.stands($0) ? $0 : nil }
         ScrollView {
             switch form {
-            case .add:
-                AddTimeForm(projects: projects.filter { $0.archivedAt == nil }, trackedID: sync.running?.projectID, taken: { sync.taken(now: .now) },
-                            added: { sync.addedRows }, name: name, add: sync.addTime, remove: sync.removeAdded, close: close)
-            case .earlier:
-                if let e = sync.earlier(at: .now), form.stands(e) {
-                    StartedEarlierForm(projectID: e.projectID, start: e.start, taken: { sync.taken(now: .now) }, name: name, add: sync.addTime, close: close)
-                }
+            case .add: AddTimeForm(sync, projects: projects, close: close)
+            case .earlier: if let shown = e ?? last { StartedEarlierForm(sync, shown, projects: projects, close: close).allowsHitTesting(e != nil) }
             }
         }
+        .onChange(of: e, initial: true) { if let e { last = e } }
         .background {
             // Its own timer, so a tick doesn't draw the form: only time tells that a Mac has gone quiet.
             TimelineView(.periodic(from: .now, by: 1)) { tl in
@@ -349,6 +348,19 @@ struct TimeSheet: View {
             }
         }
     }
+}
 
-    private func name(_ id: UUID) -> String { projects.first { $0.id == id }?.name ?? "Another project" }
+private func projectName(in projects: [Project]) -> (UUID) -> String { { id in projects.first { $0.id == id }?.name ?? "Another project" } }
+
+/// The forms as the phone fills them. `projects` is all of them, archived too: those still have a name.
+extension AddTimeForm {
+    init(_ sync: PhoneSync, projects: [Project], close: @escaping () -> Void) {
+        self.init(projects: projects.filter { $0.archivedAt == nil }, trackedID: sync.running?.projectID, taken: { sync.taken(now: .now) },
+                  added: { sync.addedRows }, name: projectName(in: projects), add: sync.addTime, remove: sync.removeAdded, close: close)
+    }
+}
+extension StartedEarlierForm {
+    init(_ sync: PhoneSync, _ e: Earlier, projects: [Project], close: @escaping () -> Void) {
+        self.init(projectID: e.projectID, start: e.start, taken: { sync.taken(now: .now) }, name: projectName(in: projects), add: sync.addTime, close: close)
+    }
 }

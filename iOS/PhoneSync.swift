@@ -589,6 +589,11 @@ extension PhoneSync {
         return Earlier(id: r.id, projectID: r.projectID, start: start)
     }
 
+    /// What the dial says of the stint that runs. It stands still once the Mac is quiet.
+    func dial(at now: Date) -> (sec: Int, since: String)? {
+        running.map { $0.dial(lead: lead, start: shownStart, at: $0.isStale(at: now) ? $0.lastSeen : now) }
+    }
+
     var addedRows: [SessionRecord] { Ledger.addedRows(ctx) }
 
     /// False if it couldn't be saved; then nothing has changed.
@@ -600,7 +605,13 @@ extension PhoneSync {
 
     private func edit(_ f: (ModelContext) throws -> Void) -> Bool {
         guard whole(f) != nil else { return false }
+        let shown = running
         rebuild(now: .now)
+        // The Mac has switched or stopped when asked, and the feed is still to hear of it: `rebuild` put back what ran before.
+        if optimistic == nil, let old = running, !old.onPhone, old.id != shown?.id, shown?.onPhone != true {
+            closedStretches += old.stretches(at: shown?.startedAt ?? .now, colorHex: colorHex(old.projectID))
+            running = shown
+        }
         Task {
             if optimistic == nil { await show() } // otherwise `send` shows it when it settles
             await refresh()

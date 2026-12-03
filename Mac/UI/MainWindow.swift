@@ -53,20 +53,24 @@ private struct DayScreen: View {
     @State private var drawn = Date.now
 
     var body: some View {
+        let _ = app.drew("screen")
         let board = Board.make(tasks: tasks, trackedProjectID: app.running?.projectID, now: max(drawn, .now), calendar: PeriodCalendar(timeZone: .current))
         VStack(spacing: 0) {
             MacDial(current: board.current, projects: projects, size: 176, top: 28) { form = app.earlier.map { .earlier($0.id) } }
             MacDayLine(tasks: tasks, drawn: drawn).padding(16)
-            if let form {
-                ScrollView { MacTimeForm(form: form, projects: projects) { self.form = nil } }
-            } else {
-                ScrollView { MacTaskList(board: board, projects: projects) { form = .add }.padding(.horizontal, 16) }
-                Rule()
-                MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.running?.projectID)
-                    .padding(.horizontal, 16).frame(height: 48)
+            ZStack {
+                VStack(spacing: 0) {
+                    ScrollView { MacTaskList(board: board, projects: projects) { form = .add }.padding(.horizontal, 16) }
+                    Rule()
+                    MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.running?.projectID)
+                        .padding(.horizontal, 16).frame(height: 48)
+                }
+                .away(form != nil)
+                if let form { ScrollView { MacTimeForm(form: form, projects: projects) { self.form = nil } } }
             }
         }
         .onAppear { app.now = Date(); drawn = app.now }
+        .onDisappear { form = nil } // a closed window keeps its state too
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in drawn = .now }
     }
 }

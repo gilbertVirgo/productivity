@@ -4,7 +4,12 @@ import StintData
 /// `plan` makes the day's plan (or shows its picture); `speak` adds tasks to whatever is there already.
 enum Cover: String, Identifiable { case plan, speak, windDown; var id: String { rawValue } }
 enum Screen { case day, week }
-enum PhoneSheet: Hashable, Identifiable { case settings, newProject, time(TimeForm); var id: Self { self } }
+enum PhoneSheet: Hashable, Identifiable {
+    case settings, newProject, time(TimeForm)
+    var id: Self { self }
+    /// What is up once `form` has closed itself: another sheet may have come up since.
+    static func after(_ form: TimeForm, _ up: PhoneSheet?) -> PhoneSheet? { up == .time(form) ? nil : up }
+}
 
 /// Day and Week; Settings is a sheet; speaking, planning and wind-down are full-screen covers.
 struct RootView: View {
@@ -75,7 +80,7 @@ struct RootView: View {
                 Group {
                     switch s {
                     case .settings: SettingsSheet()
-                    case .time(let form): TimeSheet(form: form) { sheet = nil }
+                    case .time(let form): TimeSheet(form: form) { sheet = .after(form, sheet) }
                     case .newProject: if let created { NavigationStack { ProjectEditorView(project: created, isNew: true, close: { sheet = nil }) } }
                     }
                 }

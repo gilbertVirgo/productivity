@@ -72,6 +72,14 @@ final class AppState {
         catch { Self.log.error("recoverOrphans: \(error)") }
     }
 
+    /// Test hook: how often each part of a screen was drawn.
+    @ObservationIgnored private(set) var draws: [String: Int] = [:]
+    func drew(_ part: String) {
+        #if DEBUG
+        draws[part, default: 0] += 1
+        #endif
+    }
+
     var isTracking: Bool { tracker.isTracking }
     /// What counts as current on screen, whichever device records it.
     var trackedID: UUID? { tracker.currentID ?? phone?.projectID }
@@ -329,6 +337,9 @@ final class AppState {
         return Earlier(id: r.id, projectID: r.projectID, start: start)
     }
 
+    /// What the dial says of the stint that runs.
+    var dial: (sec: Int, since: String)? { running?.dial(lead: lead, start: shownStart, at: now) }
+
     var addedRows: [SessionRecord] { Ledger.addedRows(ctx) }
 
     /// Everything recorded, by either device.
@@ -462,7 +473,7 @@ final class AppState {
         }
     }
 
-    /// Test hook: the 1 s timer's body, at a chosen time.
+    /// Test hook: what the 1 s timer does each second, at a chosen time.
     func tick(at when: Date) {
         now = when
         run(checkpoint: false) { $0.tick(at: when) }
@@ -514,7 +525,8 @@ final class AppState {
     /// Test hook: whether the 1 s timer and activity monitor are live.
     var isMonitoring: Bool { timer != nil && monitor != nil }
 
-    private func tick() {
+    /// The 1 s timer's body. Saves every 15th time.
+    func tick() {
         now = Date()
         run(checkpoint: false) { $0.tick(at: .now) }
         tickSuggest(at: now)

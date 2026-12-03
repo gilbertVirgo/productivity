@@ -7,6 +7,12 @@ import Core
 import StintData
 @testable import Stint
 
+/// It is between 14:00 and 15:00 in the tests' own time zone, whenever they run: hours of today are always behind.
+let afternoon: Void = {
+    let h = 14 - Int(Date.now.timeIntervalSince1970) % 86400 / 3600
+    setenv("TZ", "Etc/GMT\(h > 0 ? "-" : "+")\(abs(h))", 1); tzset(); NSTimeZone.resetSystemTimeZone()
+}()
+
 @MainActor @Suite struct AddTimeTests {
     let t0 = ISO8601DateFormatter().date(from: "2026-11-30T09:00:00Z")!
     func iv(_ a: Double, _ b: Double) -> DateInterval { DateInterval(start: t0 + a * 60, end: t0 + b * 60) }
@@ -225,12 +231,12 @@ import StintData
     /// A view in a window that is never shown, read and pressed through accessibility as VoiceOver does.
     @MainActor final class Screen {
         let window: NSWindow
-        init(_ v: some View) {
+        init(_ v: some View, width: CGFloat = 380) {
             // SwiftUI only builds what VoiceOver reads when something asks for it. In this process only.
             NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: true, with: "AXEnhancedUserInterface")
-            window = NSWindow(contentRect: .init(x: 0, y: 0, width: 380, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
+            window = NSWindow(contentRect: .init(x: 0, y: 0, width: width, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: v.frame(width: 380))
+            window.contentView = NSHostingView(rootView: v.frame(width: width))
             settle()
         }
         func settle() { for _ in 0..<5 { window.contentView?.layoutSubtreeIfNeeded(); RunLoop.main.run(until: .now + 0.02) } }
@@ -268,7 +274,33 @@ import StintData
             pressable.first { words($0).contains(s) }.map { (($0.value(forKey: "accessibilityEnabled") as? Bool) ?? true) }
         }
         /// Puts the keyboard in a time field, or nowhere in particular.
-        func focus(_ i: Int?) { window.makeFirstResponder(i.map { times[$0] }); settle() }
+        /// Closes its window and opens it again. SwiftUI keeps a closed panel's or window's state, and tells it by appearing.
+        func close() { shut = window.contentView; window.contentView = NSView(); settle() }
+        func open() { window.contentView = shut; settle() }
+        private var shut: NSView?
+        func height(_ s: String) -> CGFloat? { pressable.first { words($0).contains(s) }.map { ($0.value(forKey: "accessibilityFrame") as! NSRect).height } }
+        /// Text fields, also ones that can't be reached.
+        private var texts: [NSTextField] { views.compactMap { $0 as? NSTextField }.filter { $0.isEditable && !($0 is NSDatePicker) } }
+        func type(_ s: String, in placeholderOrText: String) {
+            guard let f = texts.first(where: { $0.stringValue == placeholderOrText || $0.placeholderAttributedString?.string == placeholderOrText || $0.placeholderString == placeholderOrText })
+            else { Issue.record("no field \(placeholderOrText)"); return }
+            window.makeFirstResponder(f); settle()
+            for c in s { key(String(c), 0) }
+        }
+        var written: [String] { texts.map(\.stringValue) }
+        /// Picks `item` from what a right click on `text` brings up.
+        func rightClick(_ text: String, _ item: String) {
+            guard let e = elements.first(where: { words($0).contains { $0 == text } && ask($0, "accessibilityRole") as? String == "AXStaticText" }),
+                  let f = e.value(forKey: "accessibilityFrame") as? NSRect, let host = window.contentView else { Issue.record("no \(text)"); return }
+            let click = NSEvent.mouseEvent(with: .rightMouseDown, location: window.convertPoint(fromScreen: NSPoint(x: f.midX, y: f.midY)), modifierFlags: [], timestamp: 0,
+                                           windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            guard let i = host.menu(for: click)?.items.first(where: { $0.title == item }), let a = i.action else { Issue.record("no menu item \(item)"); return }
+            NSApp.sendAction(a, to: i.target, from: i); settle()
+        }
+        func focus(_ i: Int?) {
+            guard i.map(times.indices.contains) ?? true else { Issue.record("no time picker \(i!)"); return }
+            window.makeFirstResponder(i.map { times[$0] }); settle()
+        }
         func key(_ s: String, _ code: UInt16, draws: Bool = true) {
             window.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                               windowNumber: window.windowNumber, context: nil, characters: s, charactersIgnoringModifiers: s, isARepeat: false, keyCode: code)!)
@@ -886,12 +918,20 @@ import StintData
 
     /// A Mac with two projects, and its store.
     func appState() throws -> (app: AppState, acme: Project, halden: Project, keep: ModelContainer) {
+        _ = afternoon
         let keep = try store(), a = Project(name: "Acme"), h = Project(name: "Halden")
         keep.mainContext.insert(a); keep.mainContext.insert(h); try keep.mainContext.save()
         return (AppState(context: keep.mainContext), a, h, keep)
     }
-    func panel(_ app: AppState, _ keep: ModelContainer) -> Screen { Screen(MenuBarView().environment(app).modelContainer(keep)) }
-    func window(_ app: AppState, _ keep: ModelContainer) -> Screen { Screen(MainWindow().environment(app).modelContainer(keep)) }
+    func panel(_ app: AppState, _ keep: ModelContainer) -> Screen { Screen(MenuBarView().environment(app).modelContainer(keep), width: 400) }
+    func window(_ app: AppState, _ keep: ModelContainer) -> Screen { Screen(MainWindow().environment(app).modelContainer(keep), width: 900) }
+    /// Midnight to now is at least 14 hours, so nothing here crosses it.
+    var minute: Date { Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded(.down)) }
+    func iPhone(_ c: ModelContext, _ p: Project, _ start: Date) throws -> SessionRecord {
+        let r = SessionRecord(projectID: p.id, firstTaskID: nil, plannedMin: 0, startedAt: start, allowData: Data("[]".utf8))
+        r.device = Ledger.phone; c.insert(r); try c.save()
+        return r
+    }
 
     @Test(arguments: [true, false]) func addTimeOpensFromTheDayList(inPanel: Bool) throws {
         let (app, _, _, keep) = try appState()
@@ -919,7 +959,6 @@ import StintData
     /// With nothing running, the total and the line have it at once.
     @Test func addedTimeShowsWithTrackingOff() throws {
         let (app, a, _, keep) = try appState(), day = Calendar.current.startOfDay(for: .now)
-        guard Date.now > day + 600 else { return }
         let s = panel(app, keep)
         #expect(s.says.contains { $0.hasPrefix("Today: 0m focused") })
         #expect(app.addTime(a.id, DateInterval(start: day + 60, end: day + 360))); s.settle()
@@ -931,7 +970,6 @@ import StintData
 
     @Test(arguments: [true, false]) func sinceOpensStartedEarlier(inPanel: Bool) throws {
         let (app, a, h, keep) = try appState(), start = Date(timeIntervalSince1970: (Date.now.timeIntervalSince1970 - 600).rounded(.down))
-        guard Calendar.current.isDateInToday(start - 1800) else { return }
         app.switchTo(a, at: start)
         app.run { $0.observe(bundleID: AppState.ownBundleID, host: nil, at: .now) } // on task, whatever is in front here
         let s = inPanel ? panel(app, keep) : window(app, keep), since = "since \(clockText(start))"
@@ -952,7 +990,6 @@ import StintData
     /// The dial and "since" count the added time as the stint's. The day counts it once.
     @Test func theDialLeadsWithWhatWasAdded() throws {
         let (app, a, _, keep) = try appState(), start = Date(timeIntervalSince1970: (Date.now.timeIntervalSince1970 - 600).rounded(.down))
-        guard Calendar.current.isDateInToday(start - 7200) else { return }
         app.switchTo(a, at: start)
         app.run { $0.observe(bundleID: AppState.ownBundleID, host: nil, at: .now) }
         let s = panel(app, keep)
@@ -968,5 +1005,111 @@ import StintData
         #expect(s.says.contains { $0.hasPrefix("1:0") } && s.press("since \(clockText(r.startedAt))") && s.says.contains("Started earlier"))
         app.forgetPhone(); s.settle()
         #expect(!s.says.contains("Started earlier"))
+    }
+
+    /// And for a stint the iPhone records. On a break the dial is about the break.
+    @Test(arguments: [true, false]) func theDialLeadsOnTheIphonesStintToo(inPanel: Bool) throws {
+        let (app, a, _, keep) = try appState(), start = minute - 600
+        let r = try iPhone(keep.mainContext, a, start)
+        try Ledger.addTime(keep.mainContext, projectID: a.id, in: DateInterval(start: start - 1200, end: start), taken: [], device: Ledger.mac, now: .now)
+        app.settle(attended: false)
+        let s = inPanel ? panel(app, keep) : window(app, keep)
+        #expect(s.says.contains("Recording on your iPhone") && s.says.contains { $0.hasPrefix("30:") } && !s.says.contains { $0.hasPrefix("10:") })
+        #expect(s.press("since \(clockText(start - 1200))") && s.says.contains("Started earlier") && s.press("Cancel"))
+        r.eventsData = try JSONEncoder().encode([SessionEvent(.breakStart, at: start + 420)]); try keep.mainContext.save()
+        app.settle(attended: false); s.settle()
+        #expect(s.says.contains("since \(clockText(start + 420))") && s.says.contains { $0.hasPrefix("3:") } && !s.buttons.contains { $0.hasPrefix("since") })
+    }
+
+    /// A closed panel or window is out of date by the time it opens again: it opens on the list, and a form opened then is a new one.
+    @Test(arguments: [true, false]) func closingThePanelClosesTheForm(inPanel: Bool) throws {
+        let (app, a, h, keep) = try appState(), start = minute - 600
+        let s = inPanel ? panel(app, keep) : window(app, keep)
+        #expect(s.press("Add time"))
+        s.choose(0, "Halden"); s.choose(1, "Yesterday")
+        #expect(s.chosen(0) == "Halden" && s.chosen(1) == "Yesterday")
+        s.close()
+        #expect(app.addedRows.isEmpty)
+        s.open()
+        #expect(s.buttons.contains("Add time") && !s.says.contains("Cancel") && s.says.contains("Add a task below. Click a task to work on it."))
+        s.key("\r", 36)
+        #expect(app.addedRows.isEmpty && s.press("Add time") && s.chosen(0) == "Acme" && s.chosen(1) == "Today" && s.press("Cancel"))
+        app.switchTo(a, at: start)
+        app.run { $0.observe(bundleID: AppState.ownBundleID, host: nil, at: .now) }; s.settle()
+        let since = "since \(clockText(start))"
+        #expect(s.press(since)); s.pick(0, start - 1800)
+        #expect(s.buttons.contains("Add 30m"))
+        s.close(); s.open()
+        #expect(!s.says.contains("Started earlier") && s.press(since) && s.says.contains("0m") && !s.buttons.contains { $0.hasPrefix("Add ") })
+        s.close(); app.switchTo(h); s.open() // and whatever happened meanwhile
+        #expect(!s.says.contains("Started earlier") && !s.says.contains("Cancel"))
+        app.stop()
+    }
+
+    /// Opening a form loses nothing that was being written, and leaves Done as it was.
+    @Test(arguments: [true, false]) func aFormKeepsWhatWasBeingWritten(inPanel: Bool) throws {
+        let (app, a, _, keep) = try appState(), c = keep.mainContext
+        let t = TaskItem(title: "Reply to Sam"), d = TaskItem(title: "Ship it")
+        for x in [t, d] { c.insert(x); x.project = a }
+        Board.complete(d, now: .now); try c.save()
+        let s = inPanel ? panel(app, keep) : window(app, keep)
+        let done = try #require(s.buttons.first { $0.hasPrefix("Done 1") })
+        #expect(s.press(done) && s.says.contains { $0.contains("Ship it") })
+        s.rightClick("Reply to Sam", "Edit task")
+        s.type("Answer", in: "Reply to Sam")
+        s.type("Call", in: "Add a task")
+        #expect(s.written.contains { $0.contains("Answer") } && s.written.contains("Call"))
+        #expect(s.press("Add time") && s.says.contains("Cancel"))
+        #expect(!s.says.contains { $0.contains("Ship it") || $0.contains("Answer") || $0 == "Call" } && s.window.firstResponder === s.window) // neither seen nor typed in
+        s.key("x", 7)
+        #expect(s.press("Cancel") && s.says.contains { $0.contains("Ship it") } && s.written.contains { $0.contains("Answer") } && s.written.contains("Call"))
+        #expect(t.title == "Reply to Sam")
+    }
+
+    /// DESIGN.md: 32 pt to press on the Mac.
+    @Test(arguments: [true, false]) func theAddTimeRowIsTallEnough(inPanel: Bool) throws {
+        let (app, _, _, keep) = try appState(), s = inPanel ? panel(app, keep) : window(app, keep)
+        #expect(try #require(s.height("Add time")) >= 32)
+    }
+
+    /// Escape in the panel and the Day window, from a time field as well. The day is empty: its times are chosen first.
+    @Test(arguments: [true, false]) func escapeLeavesOnTheScreensToo(inPanel: Bool) throws {
+        let (app, _, _, keep) = try appState(), s = inPanel ? panel(app, keep) : window(app, keep)
+        for at in [nil, 0, 1] as [Int?] {
+            #expect(s.press("Add time"))
+            if at != nil { #expect(s.press("Choose From") && s.press("Choose To") && s.times.count == 2) }
+            s.focus(at); s.key("\u{1b}", 53)
+            #expect(!s.says.contains("Cancel") && s.buttons.contains("Add time"))
+        }
+    }
+
+    /// A second going by draws the dial, and nothing else, also with the save every 15th second (measured: 0 draws of the rest).
+    @Test(arguments: [true, false]) func aTickDrawsOnlyTheDial(inPanel: Bool) throws {
+        let (app, a, _, keep) = try appState(), start = minute - 600
+        app.switchTo(a, at: start)
+        app.run { $0.observe(bundleID: AppState.ownBundleID, host: nil, at: .now) }
+        var saves = 0; app.onCheckpoint = { saves += 1 }
+        let s = inPanel ? panel(app, keep) : window(app, keep)
+        for form in [false, true] {
+            if form { #expect(s.press("Add time")) }
+            let parts = form ? ["screen", "line", "list", "form"] : ["screen", "line", "list"]
+            var dials = 0, seen = 0, quiet = 0
+            for _ in 0..<32 {
+                let before = app.draws, n = saves, run = app.running
+                app.tick(); s.settle()
+                guard app.running == run else { continue } // what is in front here changed
+                dials += app.draws["dial", default: 0] - before["dial", default: 0]
+                for p in parts {
+                    let k = app.draws[p, default: 0] - before[p, default: 0]
+                    #expect(k == 0, "\(p) drawn \(k) times")
+                }
+                if saves == n { quiet += 1 } else { seen += 1 }
+            }
+            #expect(dials >= 20 && seen >= 1 && quiet >= 20)
+        }
+        let before = app.draws
+        app.takeBreak(); s.settle()
+        for p in ["screen", "line", "list"] { #expect(app.draws[p, default: 0] > before[p, default: 0], "\(p) isn't counted") }
+        app.stop()
     }
 }

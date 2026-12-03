@@ -8,9 +8,16 @@ import StintData
 import Supabase
 @testable import Stint
 
+/// It is between 14:00 and 15:00 in the tests' own time zone, whenever they run: hours of today are always behind.
+private let afternoon: Void = {
+    let h = 14 - Int(Date.now.timeIntervalSince1970) % 86400 / 3600
+    setenv("TZ", "Etc/GMT\(h > 0 ? "-" : "+")\(abs(h))", 1); tzset(); NSTimeZone.resetSystemTimeZone()
+}()
+
 @MainActor @Suite struct PhoneSyncTests {
     static var containers: [ModelContainer] = [] // a context doesn't retain its container; a freed one falls back to the host app's on-disk store
     func ctx() throws -> ModelContext {
+        _ = afternoon
         let c = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         Self.containers.append(c)
         return c.mainContext
@@ -436,6 +443,71 @@ import Supabase
         await s.record(.stop, at: noon + 800); #expect(s.earlier(at: noon + 800) == nil)
     }
 
+    /// The dial's figure and "since": the added time and the stint as one. The figure stands still once the Mac is quiet.
+    @Test func theDialLeadsWithWhatWasAdded() throws {
+        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        #expect(s.dial(at: noon) == nil)
+        s.running = mac(p.id, noon - 600, seen: noon)
+        #expect(try #require(s.dial(at: noon)) == (600, "since \(clockText(noon - 600))"))
+        try added(c, p.id, noon - 1800, noon - 600)
+        s.apply(week: [], running: s.running, now: noon)
+        #expect(try #require(s.dial(at: noon)) == (1800, "since \(clockText(noon - 1800))"))
+        #expect(s.dial(at: noon + 120)?.sec == 1920 && s.dial(at: noon + 500)?.sec == 1800) // last seen at noon
+        #expect(s.running?.totals(at: noon).focusedSec == 600 && s.snapshot?.todayFocusedSec == 1800) // counted once
+    }
+
+    /// What the sheet hands the forms.
+    @Test func theFormsAreFilled() throws {
+        let c = try ctx(), p = try project(c), gone = Project(name: "Halden"), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        gone.archivedAt = noon; c.insert(gone); try c.save()
+        let now = Date.now, run = mac(p.id, now - 3600, seen: now)
+        s.apply(week: [macRow(gone.id, now - 9000, now - 7200)], running: run, now: now)
+        var closed = 0
+        let form = AddTimeForm(s, projects: [gone, p]) { closed += 1 }
+        #expect(form.projects.map(\.id) == [p.id] && form.trackedID == p.id)
+        #expect(form.name(gone.id) == "Halden" && form.name(p.id) == "Northwind" && form.name(UUID()) == "Another project")
+        #expect(form.taken().map(\.projectID).contains(gone.id) && form.taken().count == s.taken(now: .now).count && form.added().isEmpty)
+        #expect(form.add(p.id, DateInterval(start: now - 6000, end: now - 4800)) && form.added().map(\.projectID) == [p.id] && form.taken().count == 3)
+        #expect(form.remove(form.added()[0]) && form.added().isEmpty)
+        form.close(); #expect(closed == 1)
+        let e = try #require(s.earlier(at: now)), early = StartedEarlierForm(s, e, projects: [gone, p]) { closed += 10 }
+        #expect(early.projectID == p.id && early.start == run.startedAt && early.name(gone.id) == "Halden" && early.taken().count == 2)
+        #expect(early.add(p.id, DateInterval(start: now - 4200, end: now - 3600)) && s.addedRows.count == 1 && s.lead == 600)
+        early.close(); #expect(closed == 11)
+    }
+
+    /// A form closes itself, not a sheet that has come up in its place.
+    @Test func aFormClosesOnlyItself() {
+        let a = UUID(), b = UUID()
+        #expect(PhoneSheet.after(.add, .time(.add)) == nil && PhoneSheet.after(.earlier(a), .time(.earlier(a))) == nil)
+        for up in [PhoneSheet.settings, .newProject, .time(.add), .time(.earlier(b))] { #expect(PhoneSheet.after(.earlier(a), up) == up) }
+        #expect(PhoneSheet.after(.add, nil) == nil)
+    }
+
+    /// DESIGN.md: 44 pt to press. Measured on the row itself: in the list there is nothing between it and its neighbours.
+    @Test func theAddTimeRowIsTallEnough() {
+        for type in [DynamicTypeSize.xSmall, .large, .accessibility3] {
+            let host = UIHostingController(rootView: AddTimeRow {}.dynamicTypeSize(type))
+            #expect(host.sizeThatFits(in: CGSize(width: 370, height: 4000)).height >= 44, "\(type)")
+        }
+    }
+
+    /// The Mac has switched when asked, and the feed hasn't heard of it: adding time doesn't put the old stint back on the dial.
+    @Test func anEditKeepsWhatTheMacSwitchedTo() throws {
+        let c = try ctx(), p = try project(c), q = Project(name: "Halden"), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        c.insert(q); try c.save()
+        let now = Date.now, old = mac(p.id, now - 3600, seen: now), new = mac(q.id, now - 10, seen: now)
+        s.apply(week: [], running: old, now: now)
+        s.running = new // as `ask` does once the Mac has accepted
+        #expect(s.addTime(q.id, DateInterval(start: now - 7200, end: now - 5400)))
+        #expect(s.running == new && s.dial(at: now)?.sec == 10)
+        #expect(s.dayLine([], now: now).focusedSec == 1800 + 3590 + 10) // the stint before it is still on the line
+        s.running = nil // and the same for Stop
+        #expect(s.removeAdded(s.addedRows[0]) && s.running == nil && s.lead == 0)
+        s.apply(week: [], running: new, now: now) // the refresh decides
+        #expect(s.running == new)
+    }
+
     /// The sheet itself: its own timer closes it, with nothing redrawn from outside.
     @Test(arguments: ["break", "asked", "quiet", "switch"]) func startedEarlierCloses(_ why: String) async throws {
         let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
@@ -444,6 +516,10 @@ import Supabase
         s.running = run
         var earlier = 0, add = 0
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        func times(_ w: UIWindow) -> Int {
+            func walk(_ v: UIView) -> Int { (v is UIDatePicker ? 1 : 0) + v.subviews.reduce(0) { $0 + walk($1) } }
+            return walk(w)
+        }
         let windows = [TimeSheet(form: .earlier(run.id)) { earlier += 1 }, TimeSheet(form: .add) { add += 1 }].map {
             let w = UIWindow(windowScene: scene)
             w.rootViewController = UIHostingController(rootView: $0.environment(s).modelContainer(c.container))
@@ -452,7 +528,7 @@ import Supabase
         }
         defer { windows.forEach { $0.isHidden = true } }
         try await Task.sleep(for: .milliseconds(500))
-        #expect(earlier == 0)
+        #expect(earlier == 0 && times(windows[0]) == 1)
         switch why {
         case "break": run.events = [SessionEvent(.breakStart, at: .now - 1)]; s.running = run
         case "asked": s.waiting = true
@@ -461,6 +537,7 @@ import Supabase
         }
         for _ in 0..<100 where earlier == 0 { try await Task.sleep(for: .milliseconds(100)) }
         #expect(earlier == 1 && add == 0)
+        #expect(times(windows[0]) == 1) // it goes away as it was, not blank
     }
 
     // MARK: saves that fail
