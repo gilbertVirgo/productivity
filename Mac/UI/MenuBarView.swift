@@ -236,7 +236,10 @@ struct MacTaskList: View {
             group("Later", board.pending)
             if !board.doneToday.isEmpty {
                 Button { showDone.toggle() } label: {
-                    Row("Done \(board.doneToday.count)", opens: true) { Text(showDone ? "Hide" : "Show") }.contentShape(Rectangle())
+                    Row("Done \(board.doneToday.count)", opens: true) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) { Text(showDone ? "Hide" : "Show"); Chevron.more(showDone) }
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 if showDone { group("", board.doneToday) }
@@ -328,7 +331,10 @@ struct MacQuickAdd: View {
             Menu {
                 ForEach(projects) { p in Button(p.name) { chosen = p.id } }
             } label: {
-                Text(project?.menuTitle ?? "Project").font(.stint(15, .semibold)).lineLimit(1)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(project?.menuTitle ?? "Project").font(.stint(15, .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                    Chevron.choice()
+                }
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
             .frame(width: Theme.labelWidth, alignment: .leading)

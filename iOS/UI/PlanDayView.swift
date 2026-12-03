@@ -212,10 +212,13 @@ struct PlanDayView: View {
                         Divider()
                         Button("New project", systemImage: "plus") { newName = v.newProject ?? ""; naming = v.id }
                     } label: {
-                        Text(v.projectID == nil ? VoiceTasks.newProjectName(v).map { "New project: \($0)" } ?? "Choose project" : projectName(v) ?? "Choose project")
-                            .font(.stint(15, projectName(v) == nil ? .semibold : .regular))
-                            .foregroundStyle(projectName(v) == nil ? Theme.error : Theme.soft)
-                            .frame(minHeight: 28, alignment: .leading).contentShape(Rectangle())
+                        let colour = projectName(v) == nil ? Theme.error : Theme.soft
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(v.projectID == nil ? VoiceTasks.newProjectName(v).map { "New project: \($0)" } ?? "Choose project" : projectName(v) ?? "Choose project")
+                                .font(.stint(15, projectName(v) == nil ? .semibold : .regular)).foregroundStyle(colour)
+                            Chevron.choice(color: colour)
+                        }
+                        .frame(minHeight: 28, alignment: .leading).contentShape(Rectangle())
                     }
                 }
             }

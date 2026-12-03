@@ -35,7 +35,7 @@ struct SettingsSheet: View {
                             Button {
                                 let p = Project.makeNew(in: ctx); ctx.saveLogged()
                                 createdID = p.id; path.append(p)
-                            } label: { Row(opens: projects.isEmpty, bold: false) { Text("New project").fontWeight(.semibold) }.contentShape(Rectangle()) }
+                            } label: { Row(opens: projects.isEmpty, bold: false) { Text("New project").fontWeight(.semibold).underline() }.contentShape(Rectangle()) }
                             .buttonStyle(.plain)
                         }
                         RemindersSection()
@@ -60,7 +60,10 @@ private struct ProjectRow: View {
         Row(opens: opens) {
             Text(project.name)
         } value: {
-            Text(project.weeklyHoursGoal.map { "\(goalText(Int($0 * 3600))) a week" } ?? "No goal")
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(project.weeklyHoursGoal.map { "\(goalText(Int($0 * 3600))) a week" } ?? "No goal")
+                Chevron.opens(size: 17)
+            }
         }
         .overlay(alignment: .leading) {
             if !type.isAccessibilitySize { ProjectIcon(name: project.name, icon: project.icon, size: 18).frame(width: 28, alignment: .leading) }
@@ -120,7 +123,7 @@ struct ProjectEditorView: View {
         .foregroundStyle(Theme.ink)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Theme.paper, for: .navigationBar)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Close", action: close).font(.stint(17, .semibold)) } }
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button(action: close) { Text("Close").underline() }.font(.stint(17, .semibold)) } }
         .onDisappear { sync.boardChanged() }
     }
 }
@@ -132,7 +135,10 @@ struct YesNoRow: View {
     var body: some View {
         Button { on.toggle() } label: {
             Row(label) { Text(detail).foregroundStyle(Theme.soft).font(.stint(15)) } value: {
-                Text(on ? "Yes" : "No").font(.stint(17, .semibold)).foregroundStyle(Theme.ink)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(on ? "Yes" : "No").font(.stint(17, .semibold)).foregroundStyle(Theme.ink)
+                    Chevron.choice(size: 17)
+                }
             }
             .contentShape(Rectangle())
         }
@@ -188,7 +194,7 @@ private struct RemindersSection: View {
                     pings.on.toggle()
                     if pings.on, pings.status == .notDetermined { Task { await pings.requestPermission() } }
                 }
-                .buttonStyle(WordStyle(height: 24))
+                .buttonStyle(WordStyle(height: 24, cue: .choice))
             }
             if pings.on {
                 time("Plan my day", .morning)

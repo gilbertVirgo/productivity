@@ -102,7 +102,44 @@ struct BlockStyle: ButtonStyle {
     }
 }
 
-/// A word you can press: no box, full touch height.
+/// How a pressable thing shows it can be pressed (DESIGN.md, "If it can be pressed, it shows it").
+enum Cue {
+    /// Does something: the word is underlined.
+    case underline
+    /// Offers a choice: up and down chevrons after the value.
+    case choice
+    /// Opens a screen or pane: a right chevron.
+    case opens
+    /// The current-section switches (Day, Week): bold says which is current.
+    case none
+
+    var symbol: String? {
+        switch self {
+        case .choice: "chevron.up.chevron.down"
+        case .opens: "chevron.right"
+        case .underline, .none: nil
+        }
+    }
+}
+
+/// The chevron after a value. Decoration: VoiceOver reads the control, not this.
+struct Chevron: View {
+    let symbol: String
+    var size: CGFloat = 15
+    var color = Theme.ink
+    init(_ symbol: String, size: CGFloat = 15, color: Color = Theme.ink) { self.symbol = symbol; self.size = size; self.color = color }
+    /// Shows or hides rows: down while they are hidden, up while they show.
+    static func more(_ open: Bool, size: CGFloat = 15) -> Chevron { Chevron(open ? "chevron.up" : "chevron.down", size: size) }
+    static func opens(size: CGFloat = 15) -> Chevron { Chevron(Cue.opens.symbol!, size: size) }
+    static func choice(size: CGFloat = 15, color: Color = Theme.ink) -> Chevron { Chevron(Cue.choice.symbol!, size: size, color: color) }
+
+    var body: some View {
+        Image(systemName: symbol).font(.stint(size, .semibold)).imageScale(.small).foregroundStyle(color).accessibilityHidden(true)
+    }
+}
+
+/// A word you can press: no box, full touch height. Underlined by default; `cue` puts a chevron after it instead,
+/// or nothing for the section switches.
 struct WordStyle: ButtonStyle {
     var weight = Font.Weight.semibold
     var size: CGFloat = 17
@@ -112,6 +149,7 @@ struct WordStyle: ButtonStyle {
     #else
     var height: CGFloat = 44
     #endif
+    var cue = Cue.underline
     func makeBody(configuration: Configuration) -> some View { Face(style: self, configuration: configuration) }
 
     private struct Face: View {
@@ -119,9 +157,13 @@ struct WordStyle: ButtonStyle {
         let configuration: Configuration
         @Environment(\.isEnabled) private var enabled
         var body: some View {
-            configuration.label.font(.stint(style.size, style.weight)).foregroundStyle(style.color)
-                .frame(minHeight: style.height).contentShape(Rectangle())
-                .opacity(enabled ? configuration.isPressed ? 0.6 : 1 : 0.4)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                configuration.label.underline(style.cue == .underline)
+                if let s = style.cue.symbol { Chevron(s, size: style.size, color: style.color) }
+            }
+            .font(.stint(style.size, style.weight)).foregroundStyle(style.color)
+            .frame(minHeight: style.height).contentShape(Rectangle())
+            .opacity(enabled ? configuration.isPressed ? 0.6 : 1 : 0.4)
         }
     }
 }

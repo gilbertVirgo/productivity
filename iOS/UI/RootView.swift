@@ -101,14 +101,14 @@ struct NavRow: View {
             tab("Day", .day)
             tab("Week", .week)
             Spacer(minLength: 0)
-            Button("Settings", action: settings).buttonStyle(WordStyle(weight: .regular))
+            Button("Settings", action: settings).buttonStyle(WordStyle(weight: .regular, cue: .opens))
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     private func tab(_ title: String, _ s: Screen) -> some View {
         Button { screen = s } label: { Text(title).frame(minWidth: Theme.labelWidth, alignment: .leading) }
-            .buttonStyle(WordStyle(weight: screen == s ? .bold : .regular))
+            .buttonStyle(WordStyle(weight: screen == s ? .bold : .regular, cue: .none))
             .accessibilityAddTraits(screen == s ? .isSelected : [])
     }
 }

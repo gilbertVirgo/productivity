@@ -72,7 +72,7 @@ struct ProjectEditor: View {
 
     private func flag(_ label: String, _ detail: String, _ on: Binding<Bool>) -> some View {
         Row(label) { Text(detail).foregroundStyle(Theme.soft) } value: {
-            Button(on.wrappedValue ? "Yes" : "No") { on.wrappedValue.toggle() }.buttonStyle(WordStyle(size: 15, height: 20))
+            Button(on.wrappedValue ? "Yes" : "No") { on.wrappedValue.toggle() }.buttonStyle(WordStyle(size: 15, height: 20, cue: .choice))
                 .accessibilityLabel("\(label): \(detail)").accessibilityValue(on.wrappedValue ? "Yes" : "No")
         }
     }

@@ -16,7 +16,7 @@ struct MainWindow: View {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(MainSection.allCases) { s in
                     Button { section = s } label: { Text(s.rawValue).frame(maxWidth: .infinity, alignment: .leading) }
-                        .buttonStyle(WordStyle(weight: section == s ? .bold : .regular))
+                        .buttonStyle(WordStyle(weight: section == s ? .bold : .regular, cue: .none))
                         .accessibilityAddTraits(section == s ? .isSelected : [])
                 }
                 Spacer()
@@ -155,7 +155,7 @@ struct SettingsScreen: View {
                             item(.project(p.id)) {
                                 Row(opens: i == 0, bold: false) {
                                     Text(p.name).font(.stint(15, shown == .project(p.id) ? .bold : .regular)).lineLimit(1)
-                                } value: { Text(p.weeklyHoursGoal.map { "\(goalText(Int($0 * 3600))) a week" } ?? "No goal") }
+                                } value: { opens(p.weeklyHoursGoal.map { "\(goalText(Int($0 * 3600))) a week" } ?? "No goal") }
                                 .overlay(alignment: .leading) { ProjectIcon(name: p.name, icon: p.icon, size: 15).frame(width: 24, alignment: .leading) }
                             }
                         }
@@ -163,12 +163,12 @@ struct SettingsScreen: View {
                             let p = Project.makeNew(in: ctx)
                             ctx.saveLogged()
                             pane = .project(p.id)
-                        } label: { Row(opens: projects.isEmpty) { Text("New project").font(.stint(15, .semibold)) }.contentShape(Rectangle()) }
+                        } label: { Row(opens: projects.isEmpty) { Text("New project").font(.stint(15, .semibold)).underline() }.contentShape(Rectangle()) }
                         .buttonStyle(.plain)
                     }
                     VStack(spacing: 0) {
-                        item(.friends) { Row("Friends", opens: true, bold: shown == .friends) { Text("Shared links") } }
-                        item(.account) { Row("Account", opens: true, bold: shown == .account) { Text(accountText).lineLimit(1) } }
+                        item(.friends) { Row("Friends", opens: true, bold: shown == .friends) { Text("Shared links") } value: { opens(nil) } }
+                        item(.account) { Row("Account", opens: true, bold: shown == .account) { Text(accountText).lineLimit(1) } value: { opens(nil) } }
                     }
                 }
                 .padding(.horizontal, 16).padding(.top, 44).padding(.bottom, 16)
@@ -197,6 +197,11 @@ struct SettingsScreen: View {
     private var accountText: String {
         guard case .signedIn = sync.state else { return "Not signed in" }
         return sync.lastError == nil ? "Signed in" : "Not synced"
+    }
+
+    /// A row's value, then the chevron that says it opens a pane.
+    private func opens(_ value: String?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) { if let value { Text(value) }; Chevron.opens() }
     }
 
     private func item(_ p: Pane, @ViewBuilder _ label: () -> some View) -> some View {

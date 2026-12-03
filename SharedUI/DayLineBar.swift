@@ -64,6 +64,8 @@ struct DayLineView: View {
     let line: DayLine
     let now: Date
     var running = false
+    /// Pressing it opens a screen: a chevron after the done count says so.
+    var opens = false
     /// For large text sizes. Not on the Mac: shrinking text here sends AppKit into an endless layout pass.
     #if os(macOS)
     private let shrink: CGFloat = 1
@@ -77,6 +79,7 @@ struct DayLineView: View {
                 Text(spentText(line.focusedSec)).font(.stint(26, .bold)).lineLimit(1).minimumScaleFactor(shrink)
                 Spacer(minLength: 12)
                 Text(doneText(line)).font(.stint(17)).lineLimit(1).minimumScaleFactor(shrink)
+                if opens { Chevron.opens(size: 17) }
             }
             DayLineBar(line: line, running: running)
             HStack {

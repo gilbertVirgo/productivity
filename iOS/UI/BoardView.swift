@@ -84,7 +84,10 @@ struct BoardView: View {
                 .onMove { Board.reorder(board.pending, from: $0, to: $1, now: .now); sync.boardChanged() }
             if !board.doneToday.isEmpty {
                 Button { withAnimation(.easeOut(duration: 0.12)) { showDone.toggle() } } label: {
-                    Row("Done \(board.doneToday.count)", opens: true) { Text(showDone ? "Hide" : "Show") }.contentShape(Rectangle())
+                    Row("Done \(board.doneToday.count)", opens: true) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) { Text(showDone ? "Hide" : "Show"); Chevron.more(showDone, size: 17) }
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).plainRow()
                 if showDone { ForEach(board.doneToday) { task($0, "") } }
@@ -105,7 +108,7 @@ struct BoardView: View {
         TimelineView(.everyMinute) { tl in
             let now = max(tl.date, .now), r = sync.running
             let line = DayLineView(line: sync.dayLine(tasks, now: now), now: now,
-                                   running: r.map { !$0.onBreak && !$0.offTask && !$0.paused && !$0.isStale(at: now) } ?? false)
+                                   running: r.map { !$0.onBreak && !$0.offTask && !$0.paused && !$0.isStale(at: now) } ?? false, opens: sync.today.isPlanned)
             if sync.today.isPlanned {
                 Button { cover = .plan } label: { line }.buttonStyle(.plain).accessibilityHint("Shows the picture of today’s plan")
             } else { line }
@@ -298,8 +301,12 @@ struct QuickAddBar: View {
                 Divider()
                 Button("New project", systemImage: "plus", action: newProject)
             } label: {
-                Text(project?.menuTitle ?? "Project").font(.stint(17, .semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                    .frame(width: Theme.labelWidth - 8, alignment: .leading).padding(.trailing, 8).frame(minHeight: 44).contentShape(Rectangle())
+                // The chevron takes room from the name: it shrinks further so it doesn't cut off sooner than before.
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(project?.menuTitle ?? "Project").font(.stint(17, .semibold)).lineLimit(1).minimumScaleFactor(0.65)
+                    Chevron.choice(size: 17)
+                }
+                .frame(width: Theme.labelWidth - 8, alignment: .leading).padding(.trailing, 8).frame(minHeight: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("Project for new task: \(project?.name ?? "none")")
             TextField("Add a task", text: $title, prompt: Text("Add a task").foregroundStyle(Theme.soft))
