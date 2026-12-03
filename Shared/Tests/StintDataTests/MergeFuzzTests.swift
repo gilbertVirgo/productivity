@@ -74,10 +74,11 @@ import Core
                 let finished = phones.compactMap { r in r.end(asOf: now, cal).map { (r.startedAt, $0, r.endedAt.map { Ledger.endGiven(r, at: $0, among: all, cal) } ?? true) } }
                 try mac.settle(now, attended: rnd.flip(0.2)); look()
                 // What it knew had ended it cuts now: waiting until that stint's end is known for sure lets an end given meanwhile cut instead.
-                // But an end given here waits for the phone's own before it cuts anything (item 4).
+                // But an end given here waits for the phone's own before it cuts a stint ended by hand (item 4).
                 for r in Ledger.records(mac.ctx, device: Ledger.mac, since: .distantPast) {
                     guard let e = r.endedAt, e > r.startedAt else { continue }
-                    for (s, f, g) in finished where !g && s.timeIntervalSince(r.startedAt) > Stint.tie && Swift.min(e, f).timeIntervalSince(Swift.max(s, r.startedAt)) > 0.01 {
+                    let midnight = e == cal.dayInterval(containing: e).start
+                    for (s, f, g) in finished where (midnight || !g) && s.timeIntervalSince(r.startedAt) > Stint.tie && Swift.min(e, f).timeIntervalSince(Swift.max(s, r.startedAt)) > 0.01 {
                         uncut.append("[\(min(r.startedAt)),\(min(e))] is left whole over the phone's [\(min(s)),\(min(f))] after the settle at \(min(now))")
                     }
                 }

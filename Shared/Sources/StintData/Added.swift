@@ -51,7 +51,20 @@ public extension Ledger {
             return settled(r.stint(asOf: now, cal), origin: origin(of: r, in: phones, cal), ours: ours, now: now,
                            auto: sure || atMidnight(end, cal), othersWinTies: true)
         }
-        return (own.map { Taken(projectID: $0.projectID, span: DateInterval(start: $0.startedAt, end: max($0.startedAt, $0.endedAt ?? now))) }
+        // A stint of the phone's whose end only this Mac gave may still change what one ended here by hand keeps (item 4): until its
+        // own end comes, only what is before the first of the phone's newer stints there is sure.
+        let waiting = phones.filter { r in r.endedAt.map { endGiven(r, at: $0, among: own + phones, cal) } ?? true }
+        func mine(_ r: SessionRecord) -> DateInterval {
+            let end = max(r.startedAt, r.endedAt ?? now)
+            guard sure, r.endedAt != nil, !atMidnight(end, cal) else { return DateInterval(start: r.startedAt, end: end) }
+            let begun: Date = origin(of: r, in: own, cal)
+            let newer = phones.filter { $0.startedAt.timeIntervalSince(begun) > Stint.tie && $0.startedAt < end && ($0.endedAt ?? end) >= r.startedAt }
+            guard newer.contains(where: { w in waiting.contains { $0.id == w.id } }), let first = newer.map(\.startedAt).min() else {
+                return DateInterval(start: r.startedAt, end: end)
+            }
+            return DateInterval(start: r.startedAt, end: max(r.startedAt, first))
+        }
+        return (own.map { Taken(projectID: $0.projectID, span: mine($0)) }
                 + phones.flatMap { r in left(r).map { Taken(projectID: r.projectID, span: $0) } }).filter { $0.span.duration > 0 }
     }
 

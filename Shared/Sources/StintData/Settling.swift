@@ -43,8 +43,8 @@ public extension Ledger {
         // Before any is cut: what midnight split off a row can't be followed back to it once its end is gone.
         let origins: [Stint.Origin] = own.map { origin(of: $0, in: own, cal) }
         // An end this Mac gave the phone's stint (at its own next start, or midnight, also one read from a row still running) may be
-        // later than the phone's own, which hasn't come: until it does, that stint takes nothing from a stint that has ended here,
-        // by hand or at midnight (item 4).
+        // later than the phone's own, which hasn't come: until it does, that stint takes nothing from a stint ended here by hand
+        // (item 4). One that midnight ended is judged as before: holding it meanwhile, the phone would trim time added beside it.
         let phones = device == mac ? records(ctx, device: phone, since: now.addingTimeInterval(-settleWindow)) : []
         let waits = Set(phones.filter { r in r.endedAt.map { endGiven(r, at: $0, among: own + phones, cal) } ?? true }.map(\.id))
         var changed = false
@@ -52,7 +52,7 @@ public extension Ledger {
             guard let end = r.endedAt else { continue }
             let auto = end == cal.dayInterval(containing: end).start // midnight ended it, nobody did
             guard let pieces = r.stint(asOf: now, cal).yielding(to: others, origin: origin, now: now, auto: auto,
-                                                                 tailMin: observed(r) ? 300 : nil, othersWinTies: device == phone, waiting: waits) else { continue }
+                                                                 tailMin: observed(r) ? 300 : nil, othersWinTies: device == phone, waiting: auto ? [] : waits) else { continue }
             try cut(ctx, r, into: pieces, now: now)
             changed = true
         }
