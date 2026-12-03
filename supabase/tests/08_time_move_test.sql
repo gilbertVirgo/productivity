@@ -1,5 +1,5 @@
 begin;
-select plan(32);
+select plan(39);
 
 insert into auth.users (id, email) values
   ('00000000-0000-0000-0000-0000000000d1', 'moves@test.local'),
@@ -94,7 +94,9 @@ insert into public.project (id, user_id, name, created_at, daily_hours_goal, dai
   ('41000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-0000000000d2', 'Fs', '2026-11-01', 1, '{1,2,3,4,5,6,7}', true, 'Client');
 insert into public.session (user_id, project_id, started_at, ended_at, end_kind) values
   ('00000000-0000-0000-0000-0000000000d2', '41000000-0000-0000-0000-000000000001', '2026-11-25 09:00+00', '2026-11-25 10:00+00', 'stopped'),
-  ('00000000-0000-0000-0000-0000000000d2', '41000000-0000-0000-0000-000000000002', '2026-11-24 09:00+00', '2026-11-24 10:00+00', 'stopped');
+  ('00000000-0000-0000-0000-0000000000d2', '41000000-0000-0000-0000-000000000002', '2026-11-24 09:00+00', '2026-11-24 10:00+00', 'stopped'),
+  -- 59m 59s: closes as (1.00, missed), since close_periods rounds
+  ('00000000-0000-0000-0000-0000000000d2', '41000000-0000-0000-0000-000000000002', '2026-11-23 09:00+00', '2026-11-23 09:59:59.9+00', 'stopped');
 create function pg_temp.res(pid text, d date) returns text language sql as $$
   select (actual, met)::text from public.goal_result where project_id = pid::uuid and period = 'day' and period_start = d and goal_kind = 'hours' $$;
 select public.close_periods('2026-11-26 12:00+00');
@@ -122,6 +124,15 @@ select is(jsonb_path_query_first(pg_temp.page(), '$.projects[0].days[*] ? (@.dat
 select is(jsonb_path_query_first(pg_temp.page(), '$.projects[0].days[*] ? (@.date == "2026-11-24")') ->> 'status', 'met',
           'a closed day moved away from stays met, as its result (B9: keep it met)');
 select is((pg_temp.page() ->> 'updated_at')::timestamptz, '2026-11-25 10:00+00'::timestamptz, 'updated_at is the last part on a shared project (R7)');
+select is(public.share_data_at((select token from public.share_link where user_id = '00000000-0000-0000-0000-0000000000d2'),
+                               '2026-12-30 12:00+00') ->> 'updated_at', null, 'updated_at looks back only to last week, as far as the page shows');
+-- A missed closed day never reads as reaching its target, and keeps the target it was closed with.
+update public.project set daily_hours_goal = 2 where id = '41000000-0000-0000-0000-000000000002';
+create function pg_temp.day23() returns jsonb language sql as $$
+  select jsonb_path_query_first(pg_temp.page(), '$.projects[0].days[*] ? (@.date == "2026-11-23")') $$;
+select is(pg_temp.day23() ->> 'status', 'missed', 'a day closed short is missed');
+select is((pg_temp.day23() ->> 'actual')::numeric, 0.99, 'its hours are floored, not the result''s rounded 1.00');
+select is((pg_temp.day23() ->> 'target')::numeric, 1::numeric, 'its target is the one it was closed with');
 
 -- Rows: append-only, the client's created_at, owner only (R13).
 set local role authenticated;
@@ -131,8 +142,9 @@ insert into public.time_move (id, from_project, to_project, started_at, ended_at
    '2026-11-20 08:00+00', '2026-11-20 09:00+00', '2026-11-20 09:30:00.123+00');
 select is((select created_at from public.time_move where id = '50000000-0000-0000-0000-0000000000c1'),
           '2026-11-20 09:30:00.123+00'::timestamptz, 'created_at is the client''s');
-update public.time_move set to_project = '40000000-0000-0000-0000-00000000000c';
-delete from public.time_move;
+select throws_ok($$ update public.time_move set to_project = '40000000-0000-0000-0000-00000000000c' $$, '42501', null,
+                 'a client cannot edit a move');
+select throws_ok($$ delete from public.time_move $$, '42501', null, 'a client cannot delete a move');
 select is((select to_project from public.time_move where id = '50000000-0000-0000-0000-0000000000c1'),
           '40000000-0000-0000-0000-00000000000b'::uuid, 'a move is never edited or deleted by a client');
 select lives_ok($$ insert into public.time_move (id, from_project, to_project, started_at, ended_at, created_at) values
@@ -146,6 +158,10 @@ select is((select count(*)::int from public.time_move), 0, 'another user sees no
 select throws_ok($$ insert into public.time_move (from_project, to_project, started_at, ended_at, created_at) values
   ('40000000-0000-0000-0000-00000000000a', '40000000-0000-0000-0000-00000000000a', now(), now(), now()) $$,
   '23503', null, 'cannot move another user''s project');
+reset role;
+set local role anon;
+select throws_ok($$ select * from public.credited_parts('00000000-0000-0000-0000-0000000000d1', '40000000-0000-0000-0000-00000000000a', now(), now(), '[]') $$,
+                 '42501', null, 'anon cannot call credited_parts');
 reset role;
 select * from finish();
 rollback;
