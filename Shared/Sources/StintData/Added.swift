@@ -69,7 +69,10 @@ public extension Ledger {
         }
         var out = own.map { Taken(projectID: $0.projectID, span: DateInterval(start: $0.startedAt, end: max($0.startedAt, $0.end(asOf: now, cal) ?? now))) }
         for r in rows {
-            guard let end = r.endedAt else { continue }
+            guard var end = r.endedAt else { continue }
+            // The Mac ends its rows at midnight, so one ended past a midnight was ended here (superseded) while it was quiet. Only up
+            // to that midnight is sure: what it keeps after reaches here as rows of their own.
+            if sure { end = min(end, max(r.startedAt, cal.dayInterval(containing: r.startedAt).end)) }
             out += settled(Stint(id: r.sessionID, startedAt: r.startedAt, endedAt: end), origin: origin(r.startedAt, r.projectID), ours: ours, now: now,
                            auto: sure || atMidnight(end, cal), othersWinTies: false).map { Taken(projectID: r.projectID, span: $0) }
         }

@@ -212,6 +212,9 @@ import Core
             if switched { try p.mac.switchTo(lid == .offMac ? a : offMac, at: at(120), now: at(120)) } else { try p.mac.stop(at(120)) }
             try p.mac.tick(now); try p.mac.push(); try p.macSync(now)
             #expect(p.macs.filter { $0[0] < 120 } == [[0, 60], [70, 120]], "\(what): cut at once; the piece from 70 yields to P2 later")
+            // phoneEnd takes the piece from 70 for a newer start and ends the Mac's copy of P2 at 70, so until P2's own end
+            // reaches the Mac it shows no phone stint, even while P2 runs on. Nothing is lost: the phone's row wins later.
+            #expect(p.mac.phone == nil, "\(what)")
             try p.phoneSync(now + 1)
             if stopped == 100 {
                 #expect(p.phones == [[60, 70], [70, 100]], "\(what)")
@@ -221,6 +224,7 @@ import Core
                 #expect(p.phones == [[60, 70], [70, .infinity]], "\(what)")
                 try p.phone.act(.stop, at(330))
             }
+            #expect(p.mac.phone == nil, "\(what): P2's end hasn't reached the Mac")
             for n in [0.0, 60] { try p.sync(max(now, at(331)) + n) }
             // Each minute once, and what was used here after P2 is kept. Asleep or not: it was ended by hand.
             #expect(p.held == [[0, 60]] + (stopped == 100 ? [[100, 120]] : []) + (switched ? [[120, .infinity]] : []), "\(what)")
@@ -335,6 +339,23 @@ import Core
         #expect(try p.phone.add(iv(100, 110), project: b, taken: p.phone.recorded(at(120), sure: false), now: at(120)) == [iv(100, 110)])
         try p.phoneSync(at(200))
         #expect(p.spans(p.phone.ctx, Ledger.added) == [[100, 110]])
+    }
+
+    /// Seed 53 of the fuzz, case 241. An off-Mac stint goes quiet; time is added the day after, before the phone hears of the stint;
+    /// the phone's next stint ends it on the server, past midnight. The Mac, waking, ends it at midnight, so the added time is nobody's.
+    @Test func aQuietStintTheyEndedPastMidnightTrimsNothingAfterIt() throws {
+        let p = try Pair(t0)
+        try p.mac.switchTo(offMac, at: at(600), now: at(600))
+        try p.sleep(true, at(870)); try p.mac.push()
+        #expect(try p.phone.add(iv(950, 960), project: b, taken: p.phone.recorded(at(970), sure: false), now: at(970)) == [iv(950, 960)])
+        try p.phone.act(.switchTo(projectID: b), at(1000))
+        try p.phoneSync(at(1001)) // hears of the Mac's stint and ends it at 1000
+        try p.phoneSync(at(1002))
+        try p.phone.act(.stop, at(1010))
+        try p.sleep(false, at(1100))
+        for m in [1100.0, 1101, 1110] { try p.sync(at(m)) }
+        #expect(p.held == [[600, 900]])
+        #expect(p.added == [[950, 960]])
     }
 
     /// The same, with the Stop the next day: the sleep before and after midnight is the Mac's, the time after the Stop is free.
