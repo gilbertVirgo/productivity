@@ -15,7 +15,7 @@ import Core
 
     @MainActor final class World {
         /// A stint as it was recorded. On the Mac it is all its days; on the phone a day is all there is.
-        struct Was { var start: Date, end: Date, focused: [DateInterval], project: UUID, byHand: Bool, id: UUID? }
+        struct Was { var start: Date, end: Date, focused: [DateInterval], project: UUID, byHand: Bool, id: UUID?, goesOn = false }
         /// Where a person began or, with nothing recorded, stopped something.
         struct Start { var id: UUID, at: Date, stop: Bool }
 
@@ -184,12 +184,16 @@ import Core
         /// The Mac's stints over all their days.
         var macWas: [Was] {
             var out: [Was] = []
-            for (r, merged) in mac.truth {
+            for (i, (r, merged)) in mac.truth.enumerated() {
                 let f = focusedStretches(start: r.startedAt, end: r.endedAt, events: r.events), hand = !merged && !midnight(r.endedAt)
-                if midnight(r.startedAt), let i = out.lastIndex(where: { $0.end == r.startedAt && $0.project == r.projectID }) {
-                    out[i].end = r.endedAt; out[i].focused += f; out[i].byHand = hand
+                // Stopped by the merge and gone on from the piece after the phone's stint: one stint.
+                if let j = out.lastIndex(where: { $0.goesOn && $0.project == r.projectID && $0.end >= r.startedAt }) {
+                    out[j].focused = out[j].focused.compactMap { $0.start < r.startedAt ? DateInterval(start: $0.start, end: Swift.min($0.end, r.startedAt)) : nil } + f
+                    out[j].end = r.endedAt; out[j].byHand = hand; out[j].goesOn = mac.wentOn.contains(i)
+                } else if midnight(r.startedAt), let k = out.lastIndex(where: { $0.end == r.startedAt && $0.project == r.projectID }) {
+                    out[k].end = r.endedAt; out[k].focused += f; out[k].byHand = hand; out[k].goesOn = mac.wentOn.contains(i)
                 } else {
-                    out.append(Was(start: r.startedAt, end: r.endedAt, focused: f, project: r.projectID, byHand: hand, id: nil))
+                    out.append(Was(start: r.startedAt, end: r.endedAt, focused: f, project: r.projectID, byHand: hand, id: nil, goesOn: mac.wentOn.contains(i)))
                 }
             }
             return out

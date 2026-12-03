@@ -87,6 +87,8 @@ import Core
         var asleep = false
         /// What was recorded, as it was before the merge changed it, and whether the merge ended it.
         var truth: [(stint: StretchResult, merged: Bool)] = [], merging = false
+        /// Stops of `truth` that the merge took back: the stint went on (AppState.goOn).
+        var wentOn: Set<Int> = []
         func tracked(_ id: UUID) -> TrackedProject {
             TrackedProject(id: id, allowlist: Allowlist(entries: [], ownBundleID: "x"), offMac: id == AddedSyncFuzzTests.projects[2])
         }
@@ -146,7 +148,7 @@ import Core
             try refreshPhone(now)
             if let y = yielded, phone == nil { // AppState.goOn
                 let out = tracker.resume(tracked(y.project), from: y.piece.startedAt, events: y.piece.events, onBreak: y.onBreak, at: now)
-                if out.contains(where: { if case .started = $0 { true } else { false } }) { ctx.delete(y.piece); try apply(out, now: now) }
+                if out.contains(where: { if case .started = $0 { true } else { false } }) { ctx.delete(y.piece); wentOn.insert(truth.count - 1); try apply(out, now: now) }
                 else { try apply(out, now: now); try switchTo(y.project, at: now, now: now) }
             }
             _ = try trim(recorded(now, sure: true), now: now)
