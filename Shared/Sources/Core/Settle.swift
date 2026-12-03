@@ -89,6 +89,9 @@ public struct Stint: Equatable, Sendable {
         if cursor < end { cuts.append((cursor, end)) }
         // By hand, that is, and not by a stint of the other device's.
         let byHand = origin.ended.map { e in !others.contains { abs($0.startedAt.timeIntervalSince(e)) <= Self.tie } } ?? false
+        // Still running, with nothing of the other device's after it: the gap at its end is still open.
+        let runs = endedAt == nil || origin.after.last.map { $0.endedAt == nil && next == .distantFuture } == true
+        var early = false
         let pieces = cuts.enumerated().compactMap { i, c in
             let p = Piece(start: c.0, end: c.1, events: Self.clip(events, from: c.0, to: c.1, first: i == 0))
             guard i > 0 else { return p }
@@ -96,8 +99,13 @@ public struct Stint: Equatable, Sendable {
             guard auto else { return used > 0 ? p : nil }
             guard let tailMin else { return nil }
             // What came before goes on here, used or not; what comes after only saves what was used.
-            return before + used >= tailMin || (used > 0 && (byHand || before + used + after >= tailMin)) ? p : nil
+            if before + used >= tailMin || (used > 0 && (byHand || before + used + after >= tailMin)) { return p }
+            // 5 minutes of use can't be told apart from sleep before 5 minutes have gone by (ruling JJ): judge it then.
+            let gap = c.0 == startedAt ? last?.endedAt ?? c.0 : c.0
+            if runs, c.1 == end, now < gap + TimeInterval(tailMin) { early = true }
+            return nil
         }
+        if early { return nil }
         // A hole before a midnight split that leaves all of it: cutting would only rename it, again and again.
         if pieces.count == 2, pieces[0].end == startedAt, pieces[1].start == startedAt, pieces[1].end == end { return nil }
         return pieces

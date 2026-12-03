@@ -29,7 +29,8 @@ import Testing
 
     @Test func realUseAfterAFinishedStintIsKept() {
         #expect(run(stint(0, nil), [stint(60, 90)], now: 120, auto: true, tail: 300) == [[0, 60], [90, 120]])
-        #expect(run(stint(0, nil), [stint(60, 90)], now: 94, auto: true, tail: 300) == [[0, 60]])
+        #expect(run(stint(0, nil), [stint(60, 90)], now: 94, auto: true, tail: 300) == nil) // under 5 minutes since: not known yet (ruling JJ)
+        #expect(run(stint(0, nil, [SessionEvent(.sleep, at: at(90))]), [stint(60, 90)], now: 95, auto: true, tail: 300) == [[0, 60]])
         #expect(run(stint(0, nil), [stint(60, 90)], now: 120, auto: true, tail: nil) == [[0, 60]]) // off-Mac or phone
     }
 
@@ -100,6 +101,25 @@ import Testing
         // Ended by hand: a later piece needs only to have been used.
         #expect(run(stint(0, 120, [SessionEvent(.sleep, at: at(50))]), [stint(60, 70)]) == [[0, 60]])
         #expect(run(stint(0, 120, [SessionEvent(.sleep, at: at(50)), SessionEvent(.wake, at: at(119))]), [stint(60, 70)]) == [[0, 60], [70, 120]])
+    }
+
+    /// An offline Mac in use syncs just after midnight, under 5 minutes after the phone's stint ended: that can't be told from
+    /// a Mac that slept, so neither of its rows is judged until 5 minutes have gone by (review 6d M2, ruling JJ).
+    @Test func aRunningStintIsJudgedFiveMinutesAfterThePhonesEnds() {
+        let p = stint(600, 898), asleep = [SessionEvent(.sleep, at: at(900))]
+        func tue(_ now: Double, _ ev: [SessionEvent] = []) -> [[Double]]? {
+            spans(stint(900, nil, ev).yielding(to: [p], origin: Stint.Origin(start: at(0), before: [stint(0, 900)]), now: at(now),
+                                               auto: true, tailMin: 300, othersWinTies: false))
+        }
+        #expect(tue(901) == nil && tue(902.9) == nil && tue(902.9, asleep) == nil) // not known yet
+        #expect(tue(903) == nil) // 5 minutes of use: it goes on
+        #expect(tue(903, asleep) == [[900, 900]] && tue(960, asleep) == [[900, 900]]) // asleep since midnight: the phone's
+        func mon(_ now: Double, _ ev: [SessionEvent] = []) -> [[Double]]? {
+            spans(stint(0, 900).yielding(to: [p], origin: Stint.Origin(start: at(0), before: [], after: [stint(900, nil, ev)]), now: at(now),
+                                         auto: true, tailMin: 300, othersWinTies: false))
+        }
+        #expect(mon(901) == nil && mon(902.9, asleep) == nil)
+        #expect(mon(903) == [[0, 600], [898, 900]] && mon(903, asleep) == [[0, 600]])
     }
 
     /// What is cut off a stint has a derived id (version 5). It is no new start: it loses a tie to one, whichever device's it is.
