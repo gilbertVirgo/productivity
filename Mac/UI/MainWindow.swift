@@ -60,7 +60,7 @@ private struct DayScreen: View {
             MacDayLine(tasks: tasks, drawn: drawn).padding(16)
             ZStack {
                 VStack(spacing: 0) {
-                    ScrollView { MacTaskList(board: board, projects: projects) { form = .add }.padding(.horizontal, 16) }
+                    ScrollView { MacTaskList(board: board, projects: projects, stints: { form = .stints }) { form = .add }.padding(.horizontal, 16) }
                     Rule()
                     MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.running?.projectID)
                         .padding(.horizontal, 16).frame(height: 48)

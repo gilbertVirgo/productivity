@@ -221,4 +221,35 @@ import StintData
         s.choose(0, "Yesterday")
         #expect(!s.says.contains(cantSave))
     }
+
+    // MARK: in the Day list (T8)
+
+    /// Stints sits just above Add time, on the panel and in the window, and opens the list in place of the tasks.
+    @Test(arguments: [true, false]) func stintsOpensFromTheDayList(inPanel: Bool) throws {
+        let t = AddTimeTests(), (app, _, _, keep) = try t.appState(), s = inPanel ? t.panel(app, keep) : t.window(app, keep)
+        let b = s.buttons
+        #expect(b.filter { $0 == "Stints" }.count == 1 && b.firstIndex(of: "Stints")! + 1 == b.firstIndex(of: "Add time"))
+        #expect(s.press("Stints") && s.says.contains("Nothing recorded on this day.") && s.buttons.contains("Close"))
+        #expect(!s.buttons.contains("Add time") && !s.buttons.contains("Stints"))
+        #expect(s.press("Close") && s.buttons.contains("Stints") && !s.says.contains("Nothing recorded on this day."))
+    }
+
+    @Test func noProjectsNoStints() throws {
+        let keep = try AddTimeTests().store(), app = AppState(context: keep.mainContext), s = AddTimeTests().panel(app, keep)
+        #expect(s.enabled("Stints") == false)
+    }
+
+    /// R12: an added row moved half to another project names both, in order, each once.
+    @Test func addedRowsNameTheirCreditedProjects() throws {
+        _ = afternoon
+        let t = AddTimeTests(), keep = try t.store(), c = keep.mainContext, stint = Project(name: "Stint"), free = Project(name: "Freelance")
+        c.insert(stint); c.insert(free); try c.save()
+        let app = AppState(context: c), day = Calendar.current.startOfDay(for: .now), a = day + 8 * 3600 + 40 * 60, z = day + 9 * 3600 + 52 * 60
+        #expect(app.addTime(stint.id, DateInterval(start: a, end: z)))
+        let row = try #require(app.stintRows(day: day).first)
+        #expect(app.moveTime(row, DateInterval(start: a + 1800, end: a + 3600), to: free.id) == .moved) // Stint, Freelance, Stint
+        let s = t.panel(app, keep)
+        #expect(s.press("Add time"))
+        #expect(s.buttons.contains("Remove Stint and Freelance, \(clockText(a)) to \(clockText(z))"))
+    }
 }

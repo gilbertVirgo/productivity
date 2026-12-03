@@ -52,7 +52,7 @@ struct MenuBarView: View {
             // The panel sizes to its content; a ScrollView has no ideal height, so measure what is in it and cap that.
             VStack(spacing: 0) {
                 ScrollView {
-                    MacTaskList(board: board, projects: projects) { form = .add }.padding(.horizontal, 16)
+                    MacTaskList(board: board, projects: projects, stints: { form = .stints }) { form = .add }.padding(.horizontal, 16)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
                 }
                 .frame(height: min(300, max(36, listHeight)))
@@ -107,9 +107,11 @@ struct MacDayLine: View {
     }
 }
 
-/// Add time or Started earlier, in place of the task list.
+/// Add time, Started earlier or Stints, in place of the task list.
 struct MacTimeForm: View {
     @Environment(AppState.self) private var app
+    /// Archived ones too: a row's own project is named and offered (R8).
+    @Query private var allProjects: [Project]
     let form: TimeForm
     let projects: [Project]
     let close: () -> Void
@@ -119,7 +121,9 @@ struct MacTimeForm: View {
             switch form {
             case .add:
                 AddTimeForm(projects: projects, trackedID: app.running?.projectID, taken: { app.taken(now: .now) }, added: { app.addedRows },
-                            name: name, add: app.addTime, remove: app.removeAdded, close: close)
+                            name: name, add: app.addTime, remove: app.removeAdded, close: close, projectsOf: app.addedProjects)
+            case .stints:
+                StintsForm(projects: allProjects, rows: app.stintRows, movable: app.movable, move: app.moveTime, name: name, close: close)
             case .earlier:
                 if let e = app.earlier, form.stands(e) {
                     StartedEarlierForm(projectID: e.projectID, start: e.start, taken: { app.taken(now: .now) }, name: name, add: app.addTime, close: close)
@@ -222,6 +226,7 @@ struct MacTaskList: View {
     @Environment(AppState.self) private var app
     let board: Board
     let projects: [Project]
+    let stints: () -> Void
     let addTime: () -> Void
     @State private var showDone = false
 
@@ -244,6 +249,7 @@ struct MacTaskList: View {
                 .buttonStyle(.plain)
                 if showDone { group("", board.doneToday) }
             }
+            StintsRow(open: stints).disabled(projects.isEmpty)
             AddTimeRow(open: addTime).disabled(projects.isEmpty)
         }
     }

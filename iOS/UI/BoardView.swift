@@ -92,6 +92,7 @@ struct BoardView: View {
                 .buttonStyle(.plain).plainRow()
                 if showDone { ForEach(board.doneToday) { task($0, "") } }
             }
+            StintsRow { openForm(.stints) }.disabled(projects.isEmpty).plainRow()
             AddTimeRow { openForm(.add) }.disabled(projects.isEmpty).plainRow()
         }
         .listStyle(.plain)
@@ -330,7 +331,7 @@ struct QuickAddBar: View {
     }
 }
 
-/// Add time or Started earlier, as a sheet.
+/// Add time, Started earlier or Stints, as a sheet.
 struct TimeSheet: View {
     let form: TimeForm
     let close: () -> Void
@@ -344,6 +345,9 @@ struct TimeSheet: View {
         ScrollView {
             switch form {
             case .add: AddTimeForm(sync, projects: projects, close: close)
+            case .stints:
+                StintsForm(projects: projects, rows: sync.stintRows, movable: sync.movable, move: sync.moveTime, name: projectName(in: projects),
+                           close: close, dayShown: { sync.stintsDay = $0 })
             case .earlier: if let shown = e ?? last { StartedEarlierForm(sync, shown, projects: projects, close: close).disabled(e == nil) } // no touch, VoiceOver or keyboard while it slides away
             }
         }
@@ -363,7 +367,8 @@ private func projectName(in projects: [Project]) -> (UUID) -> String { { id in p
 extension AddTimeForm {
     init(_ sync: PhoneSync, projects: [Project], close: @escaping () -> Void) {
         self.init(projects: projects.filter { $0.archivedAt == nil }, trackedID: sync.running?.projectID, taken: { sync.taken(now: .now) },
-                  added: { sync.addedRows }, name: projectName(in: projects), add: sync.addTime, remove: sync.removeAdded, close: close)
+                  added: { sync.addedRows }, name: projectName(in: projects), add: sync.addTime, remove: sync.removeAdded, close: close,
+                  projectsOf: sync.addedProjects)
     }
 }
 extension StartedEarlierForm {

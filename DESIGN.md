@@ -42,7 +42,7 @@ No box needed: an underline or a chevron is enough.
 |---|---|
 | Does something (Speak, Add, Remove, Sign out, Choose, "since 09:52", Open Stint) | underlined word, in its own colour |
 | Offers a choice (project menu, Yes/No, Turn on/off) | up and down chevrons after the value |
-| Opens a screen or pane (Settings, Friends, Account, project rows, the day line, Add time) | right chevron |
+| Opens a screen or pane (Settings, Friends, Account, project rows, the day line, Stints, Add time) | right chevron |
 | Shows or hides rows (Done 3) | down chevron, up when open |
 | Block buttons, native pickers, toggles, sheets, context and swipe menus, text fields | as the system or the block draws them |
 
@@ -55,7 +55,8 @@ Share pictures, widgets and the Live Activity have no cues: nothing there is a b
 State changes 120 ms ease-out. Nothing loops except the voice level. Reduce Motion: no transitions.
 
 ## Structure
-Day and Week on both devices; Settings holds Projects, Friends and Account (Friends: Mac). Day ends with Add time; the dial's start time opens Started earlier.
+Day and Week on both devices; Settings holds Projects, Friends and Account (Friends: Mac). Day ends with Stints and Add time; the dial's start time opens Started earlier.
+Stints picks its day with "Day", as Add time does, and leaves with "Close": a choice saves at once, so there is nothing to cancel.
 
 ## Cut from the interface (stored data untouched)
 Points, treats and the break penalty; daily hour goals; task-count goals; the separate Dictate screen; the small Today widget.

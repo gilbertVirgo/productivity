@@ -515,6 +515,18 @@ private let afternoon: Void = {
         }
     }
 
+    /// Stints opens as a sheet: the form shows today and asks for its Mac stints' events (R1).
+    @Test func theStintsSheetShowsTheForm() async throws {
+        let c = try ctx(), _ = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let w = UIWindow(windowScene: scene)
+        w.rootViewController = UIHostingController(rootView: TimeSheet(form: .stints) {}.environment(s).modelContainer(c.container))
+        w.isHidden = false
+        defer { w.isHidden = true }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(s.stintsDay == Calendar.current.startOfDay(for: .now))
+    }
+
     /// The Mac has switched when asked, and the feed hasn't heard of it: adding time doesn't put the old stint back on the dial.
     @Test func anEditKeepsWhatTheMacSwitchedTo() throws {
         let c = try ctx(), p = try project(c), q = Project(name: "Halden"), s = PhoneSync(context: c, defaults: defaults(), info: [:])

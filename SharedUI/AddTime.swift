@@ -119,7 +119,7 @@ struct Earlier: Equatable {
 
 /// Which form is open. Started earlier is about one stint, not its project.
 enum TimeForm: Hashable, Identifiable {
-    case add, earlier(UUID)
+    case add, earlier(UUID), stints
     var id: Self { self }
 
     /// Whether it can stay open. Started earlier goes once its stint ends, is taken over, or can't be opened from the dial.
@@ -239,6 +239,8 @@ struct AddTimeForm: View {
     let add: (UUID, DateInterval) -> Bool
     let remove: (SessionRecord) -> Bool
     let close: () -> Void
+    /// The projects a row's time counts for, in order (R12).
+    var projectsOf: (SessionRecord) -> [UUID] = { [$0.projectID] }
     var now: () -> Date = { .now }
     var say: (String) -> Void = speak
 
@@ -296,7 +298,11 @@ struct AddTimeForm: View {
 
     private func lines() -> [Line] {
         added().filter { Calendar.current.isDate($0.startedAt, inSameDayAs: day) }.sorted { $0.startedAt < $1.startedAt }
-            .map { Line(id: $0.id, text: "\(name($0.projectID)), \(clockText($0.startedAt)) to \(clockText($0.endedAt ?? $0.startedAt))") }
+            .map { r in
+                var seen = Set<UUID>()
+                let names = projectsOf(r).filter { seen.insert($0).inserted }.map(name).joined(separator: " and ") // each once, in order
+                return Line(id: r.id, text: "\(names), \(clockText(r.startedAt)) to \(clockText(r.endedAt ?? r.startedAt))")
+            }
     }
 
     var body: some View {
