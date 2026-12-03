@@ -45,7 +45,7 @@ public extension SessionTotals {
 }
 
 /// Lays moves over recorded time. Ported to SQL as `credited_parts` (migration 14): keep the two in lockstep
-/// (shared vectors in CoreTests/MovesTests.swift and supabase/tests/08_time_move_test.sql).
+/// (shared vectors in CoreTests/MoveVectorsTests.swift and supabase/tests/08_time_move_test.sql).
 public enum Credit {
     /// The wire carries ms, so an edge can come back up to a ms off: within this of a stint edge, a move edge is that edge (R4).
     public static let snap: Int64 = 2
@@ -113,8 +113,8 @@ public enum Credit {
             j.projectID = project; j.exact = a.exact && b.exact; return j
         }
         var out: [Part] = []
-        for ps in Dictionary(grouping: parts, by: \.sessionID).values.map({ $0.sorted { $0.start < $1.start } })
-        where ps.contains(where: { $0.totals.focusedSec > 0 }) {
+        for ps in Dictionary(grouping: parts, by: \.sessionID).values.map({ $0.sorted { $0.start < $1.start } }) {
+            // a stint with no focused part only ever fills `lead`, which is dropped: not shown
             var rows: [Part] = [], lead: Part?
             for p in ps {
                 if p.totals.focusedSec == 0 {

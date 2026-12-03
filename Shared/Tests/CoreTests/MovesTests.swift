@@ -12,6 +12,12 @@ import Testing
         #expect(part.map(\.projectID) == [P] && part[0].totals == s.totals && !part[0].exact)
         #expect(Credit.totals(s, from: at(3, "09:00:00.000"), to: at(3, "09:30:00.000")) == nil)
         #expect(Credit.totals(s, from: s.start, to: s.end) == s.totals)
+        let head = Credit.parts(s, moves: [mv(3, P, F, "08:40:00.000", "09:00:00.000")]) // first stretch moved: still the recorded project
+        #expect(head.map(\.projectID) == [P] && head[0].totals == s.totals && !head[0].exact)
+    }
+
+    @Test func msRoundsToTheNearest() { // as the wire and Postgres do
+        #expect(Credit.ms(Date(timeIntervalSince1970: 1.9996)) == 2000 && Credit.ms(Date(timeIntervalSince1970: 1.0004)) == 1000)
     }
 
     @Test func partsKeepTheStintsStart() { // R5
@@ -36,19 +42,28 @@ import Testing
         let all = Recorded(id: UUID(), projectID: P, start: at(3, "11:00:00.000"), end: at(3, "11:10:00.000"),
                            events: [SessionEvent(.idleStart, at: at(3, "11:00:00.000"))], totals: SessionTotals(idleSec: 600))
         #expect(Credit.rows(Credit.parts(all, moves: [])).isEmpty) // nothing focused: not shown
+        let ev = [SessionEvent(.breakStart, at: at(3, "08:40:00.000")), SessionEvent(.breakEnd, at: at(3, "08:50:00.000"))]
+        let early = Recorded(id: UUID(), projectID: P, start: at(3, "08:40:00.000"), end: at(3, "09:52:00.000"), events: ev,
+                             totals: sessionTotals(start: at(3, "08:40:00.000"), end: at(3, "09:52:00.000"), events: ev))
+        let first = Credit.rows(Credit.parts(early, moves: [mv(3, P, F, "08:40:00.000", "08:50:00.000")])) // a break first joins the row after it
+        #expect(first.count == 1 && first[0].projectID == P && first[0].start == early.start && first[0].totals == early.totals)
     }
 
     @Test func fuzz() { // sums, no negatives, order of moves doesn't matter, moving back restores
         var g = SplitMix(seed: 20261203)
         let day = at(1, "08:00:00.000")
         for _ in 0..<2000 {
-            let t0 = day.addingTimeInterval(Double(g.next(1000)) / 1000) // sub-second start
+            let t0 = g.next(4) == 0 ? day + Double(g.next(1000)) + 0.9996 // sub-ms edges that round up a second
+                                    : day.addingTimeInterval(Double(g.next(1000)) / 1000) // sub-second start
             let len = Double(60 + g.next(7200))
             let ev: [SessionEvent] = (0..<g.next(8)).map { _ in
                 SessionEvent([.breakStart, .breakEnd, .idleStart, .idleEnd, .offtaskStart, .offtaskEnd, .sleep, .wake][g.next(8)],
                              at: t0 + Double(g.next(Int(len * 1000))) / 1000)
             }
-            let s = Recorded(id: UUID(), projectID: P, start: t0, end: t0 + len, events: ev, totals: sessionTotals(start: t0, end: t0 + len, events: ev))
+                + (g.next(3) == 0 ? [SessionEvent(.breakStart, at: t0)] : []) // in the stint's first part-second: counted from its whole-ms start
+            let computed = sessionTotals(start: t0, end: t0 + len, events: ev)
+            let stored = g.next(4) == 0 ? computed + SessionTotals(focusedSec: 1) : computed // one project over all: the stored totals stand
+            let s = Recorded(id: UUID(), projectID: P, start: t0, end: t0 + len, events: ev, totals: stored)
             let moves: [Move] = (0..<g.next(5)).map { _ in
                 let a = t0 + Double(g.next(Int(len * 1000)) - 3) / 1000, b = a + Double(g.next(Int(len * 1000))) / 1000
                 return Move(fromProject: [P, P, Q][g.next(3)], toProject: [P, F, Q][g.next(3)], start: a, end: b,
