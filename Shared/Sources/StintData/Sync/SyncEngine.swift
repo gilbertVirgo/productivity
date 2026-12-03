@@ -204,7 +204,8 @@ public final class SyncEngine {
         // No catch (R6): a server without the table must fail the pull loudly.
         let tms: [TimeMoveRow] = try await fetchAll("time_move", column: "server_updated_at")
         var moves = try byID(TimeMove.self, \.id)
-        for r in tms where moves[r.id] == nil { moves[r.id] = Mapping.insert(r, in: context) } // never edited: insert only
+        // Never edited; one held here takes the server's stamps, as the wire wrote them (rule 1).
+        for r in tms { if let m = moves[r.id] { Mapping.apply(r, to: m) } else { moves[r.id] = Mapping.insert(r, in: context) } }
         advance("time_move", tms.compactMap(\.serverUpdatedAt))
 
         let pes: [Stamped<PointEventRow>] = try await fetchAll("point_event", column: "created_at")

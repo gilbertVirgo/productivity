@@ -178,6 +178,12 @@ public enum Mapping {
         return m
     }
 
+    /// A move this device holds already: the server's stamps (whole ms, as the wire wrote them) replace its own, so it orders as
+    /// everywhere else (rule 1). It is on the server, so it isn't dirty.
+    public static func apply(_ r: TimeMoveRow, to m: TimeMove) {
+        m.createdAt = r.createdAt; m.startedAt = r.startedAt; m.endedAt = r.endedAt; m.syncedAt = m.updatedAt
+    }
+
     /// `period_start` is parsed as UTC midnight.
     public static func insert(_ r: GoalResultRow, in ctx: ModelContext) -> GoalResultRecord {
         let f = ISO8601DateFormatter()

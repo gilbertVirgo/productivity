@@ -516,6 +516,21 @@ struct SyncIntegrationTests {
         try await client.auth.signOut()
     }
 
+    @Test func theMakerTakesTheServersStamps() async throws { // final review I1
+        let (client, uid) = try await signedInClient()
+        let mac = try ctx(), dm = defaults(), p = Project(name: "P"), f = Project(name: "F"); mac.insert(p); mac.insert(f)
+        let t = Date(timeIntervalSince1970: (Date.now.timeIntervalSince1970 * 1000).rounded(.down) / 1000 + 0.0006) // not whole ms
+        let m = TimeMove(fromProject: p.id, toProject: f.id, startedAt: t - 3600.0004, endedAt: t - 0.0003, createdAt: t); mac.insert(m)
+        try mac.save()
+        let engine = SyncEngine(client: client, context: mac, defaults: dm)
+        try await engine.push(userID: uid)
+        try await engine.pull()
+        let server: [TimeMoveRow] = try await client.from("time_move").select().execute().value
+        let r = try #require(server.first)
+        #expect(m.createdAt == r.createdAt && m.startedAt == r.startedAt && m.endedAt == r.endedAt && !m.isDirty)
+        try await client.auth.signOut()
+    }
+
     private struct CreditedRow: Decodable {
         let sessionID: UUID, projectID: UUID, partStart: Date, partEnd: Date
         let focusedSec: Int, offtaskSec: Int, breakSec: Int, idleSec: Int, sleepSec: Int

@@ -95,6 +95,35 @@ import Core
         #expect(checked > 1000, "seed \(seed): only \(checked) moves made")
     }
 
+    /// Final review I1: the wire keeps whole ms (floored); the device that made a move takes the server's stamps on pull, so every
+    /// device and the server order moves alike (rule 1).
+    @Test func aPulledMoveTakesTheServersStamps() throws {
+        let mc = try store(), pc = try store(), mac = mc.mainContext, phone = pc.mainContext
+        let t = Credit.date(Credit.ms(day) + 36_000_000) // 10:00:00.000
+        let s = SessionRecord(projectID: P, firstTaskID: nil, plannedMin: 0, startedAt: t - 3600, allowData: Data("[]".utf8))
+        s.endedAt = t; s.endKind = "stopped"; s.setTotals(sessionTotals(start: t - 3600, end: t, events: [])); mac.insert(s); try mac.save()
+        // A on the Mac at 10:00:00.0006 (counts as .001 here, .000 on the wire); B on the phone at .001; A has the lower id
+        let a = TimeMove(fromProject: P, toProject: F, startedAt: t - 3600, endedAt: t, createdAt: t + 0.0006)
+        a.id = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!; mac.insert(a); try mac.save()
+        func floored(_ m: TimeMove) -> TimeMoveRow {
+            func f(_ d: Date) -> Date { Date(timeIntervalSince1970: (d.timeIntervalSince1970 * 1000).rounded(.down) / 1000) }
+            var r = Mapping.row(m, userID: uid); r.createdAt = f(r.createdAt); r.startedAt = f(r.startedAt); r.endedAt = f(r.endedAt)
+            r.serverUpdatedAt = t; return r
+        }
+        let server = floored(a)
+        a.syncedAt = a.updatedAt // pushed
+        _ = Mapping.insert(server, in: phone)
+        let b = TimeMove(fromProject: P, toProject: Q, startedAt: t - 3600, endedAt: t, createdAt: t + 0.001)
+        b.id = UUID(uuidString: "FFFFFFFF-0000-0000-0000-000000000001")!; phone.insert(b); try phone.save()
+        _ = Mapping.insert(floored(b), in: mac)
+        Mapping.apply(server, to: a) // the Mac pulls A back
+        try mac.save()
+        #expect(a.createdAt == server.createdAt && a.startedAt == server.startedAt && a.endedAt == server.endedAt && !a.isDirty)
+        let onMac = Credit.segments(project: P, start: t - 3600, end: t, moves: Ledger.moves(mac)).map(\.project)
+        let onPhone = Credit.segments(project: P, start: t - 3600, end: t, moves: Ledger.moves(phone)).map(\.project)
+        #expect(onMac == [Q] && onPhone == [Q])
+    }
+
     // MARK: the phone's feed (R1, R20)
 
     func row(_ end: Date?) -> SessionTotalsRow {

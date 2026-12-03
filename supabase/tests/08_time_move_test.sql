@@ -1,5 +1,5 @@
 begin;
-select plan(39);
+select plan(40);
 
 insert into auth.users (id, email) values
   ('00000000-0000-0000-0000-0000000000d1', 'moves@test.local'),
@@ -163,5 +163,7 @@ set local role anon;
 select throws_ok($$ select * from public.credited_parts('00000000-0000-0000-0000-0000000000d1', '40000000-0000-0000-0000-00000000000a', now(), now(), '[]') $$,
                  '42501', null, 'anon cannot call credited_parts');
 reset role;
+select has_index('public', 'time_move', 'time_move_user_from_ended_idx', array['user_id', 'from_project', 'ended_at'],
+  'credited_parts can bound its scan by ended_at (migration 16)');
 select * from finish();
 rollback;
