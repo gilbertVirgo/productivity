@@ -107,6 +107,24 @@ public struct SessionRow: Codable, Sendable, Equatable {
     }
 }
 
+/// A move of recorded time (migration 14). Never updated: pushed with ignoreDuplicates. `created_at` is the client's (rule 1).
+public struct TimeMoveRow: Codable, Sendable, Equatable {
+    public var id: UUID, userID: UUID, fromProject: UUID, toProject: UUID
+    public var startedAt: Date, endedAt: Date, createdAt: Date, updatedAt: Date
+    public var serverUpdatedAt: Date? = nil
+    enum CodingKeys: String, CodingKey {
+        case id, userID = "user_id", fromProject = "from_project", toProject = "to_project", startedAt = "started_at", endedAt = "ended_at"
+        case createdAt = "created_at", updatedAt = "updated_at", serverUpdatedAt = "server_updated_at"
+    }
+    public func encode(to e: Encoder) throws {
+        var c = e.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id); try c.encode(userID, forKey: .userID)
+        try c.encode(fromProject, forKey: .fromProject); try c.encode(toProject, forKey: .toProject)
+        try c.encode(startedAt, forKey: .startedAt); try c.encode(endedAt, forKey: .endedAt)
+        try c.encode(createdAt, forKey: .createdAt); try c.encode(updatedAt, forKey: .updatedAt)
+    }
+}
+
 public struct SessionAllowRow: Codable, Sendable, Equatable {
     public var id: UUID, userID: UUID, sessionID: UUID
     public var kind: String, value: String, label: String

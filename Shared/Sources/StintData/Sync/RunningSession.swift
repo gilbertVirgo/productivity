@@ -63,7 +63,39 @@ public struct SessionFeed: Codable, Sendable {
     public var rows: [SessionTotalsRow] = []
     public var events: [SessionEventRow] = []
     public var running: RunningSession?
+    /// When each listed stint's events were read: only those stints' events are known here (R1).
+    public var fetched: [UUID: Date] = [:]
     public init() {}
+
+    enum CodingKeys: String, CodingKey { case rows, events, running, fetched }
+    public init(from d: Decoder) throws { // a feed saved by an older build has no `fetched`
+        let c = try d.container(keyedBy: CodingKeys.self)
+        rows = try c.decode([SessionTotalsRow].self, forKey: .rows); events = try c.decode([SessionEventRow].self, forKey: .events)
+        running = try c.decodeIfPresent(RunningSession.self, forKey: .running); fetched = try c.decodeIfPresent([UUID: Date].self, forKey: .fetched) ?? [:]
+    }
+
+    /// Read (again): never read, or read before it had been over for 10 minutes. A Mac pushes a row, then its events, so a read
+    /// in between misses the last ones; a cache without an age would keep that (R1, R20).
+    public func wantsEvents(_ r: SessionTotalsRow) -> Bool {
+        guard let end = r.endedAt else { return false }
+        return fetched[r.sessionID].map { $0 < end.addingTimeInterval(600) } ?? true
+    }
+
+    /// Keeps what was just read for `ids`, and what was read before for stints still listed.
+    public mutating func keep(_ read: [SessionEventRow], of ids: [UUID], at now: Date) {
+        let listed = Set(rows.map(\.sessionID)), got = Set(ids)
+        events = events.filter { listed.contains($0.sessionID) && !got.contains($0.sessionID) } + read
+        fetched = fetched.filter { listed.contains($0.key) }
+        for id in ids { fetched[id] = now }
+    }
+
+    /// A finished row as the parts see it; events only if read.
+    public func recorded(_ r: SessionTotalsRow) -> Recorded? {
+        guard let end = r.endedAt else { return nil }
+        return Recorded(id: r.sessionID, projectID: r.projectID, start: r.startedAt, end: end,
+                        events: fetched[r.sessionID] == nil ? nil : SessionEvent.list(events.filter { $0.sessionID == r.sessionID }),
+                        totals: SessionTotals(focusedSec: r.focusedSec, breakSec: r.breakSec))
+    }
 
     /// The running stint, read before the totals, unless they list it closed since: then it would run on to now in `sure`.
     public static func running(_ run: RunningSession?, after rows: [SessionTotalsRow]) -> RunningSession? {

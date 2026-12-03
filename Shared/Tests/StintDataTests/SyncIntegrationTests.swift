@@ -490,4 +490,138 @@ struct SyncIntegrationTests {
         #expect(reads == 5) // nor is what the server hasn't been told yet
         try await client.auth.signOut()
     }
+    // MARK: moves of recorded time (spec 2026-12-01)
+
+    @Test func movesSyncBothWays() async throws {
+        let (client, uid) = try await signedInClient()
+        let mac = try ctx(), phone = try ctx(), dm = defaults(), dp = defaults()
+        let p = Project(name: "P"), f = Project(name: "F"); mac.insert(p); mac.insert(f)
+        let s = SessionRecord(projectID: p.id, firstTaskID: nil, plannedMin: 0, startedAt: .now.addingTimeInterval(-7200), allowData: Data("[]".utf8))
+        s.endedAt = .now.addingTimeInterval(-3600); s.endKind = "stopped"; s.setTotals(sessionTotals(start: s.startedAt, end: s.endedAt!, events: [])); mac.insert(s)
+        try mac.save()
+        let row = Credit.rows(Ledger.parts(mac, since: .distantPast))[0]
+        #expect(try Ledger.whole(mac) { try Ledger.move($0, shown: row, range: DateInterval(start: row.start, end: row.end), to: f.id, fresh: [row], device: Ledger.mac, now: .now) } == .moved)
+        try await SyncEngine(client: client, context: mac, defaults: dm).push(userID: uid)
+        #expect(try mac.fetch(FetchDescriptor<TimeMove>()).allSatisfy { !$0.isDirty })
+        try await SyncEngine(client: client, context: mac, defaults: dm).push(userID: uid) // again: ignored, no error
+        try await SyncEngine(client: client, context: phone, defaults: dp, pushesProfile: false, device: Ledger.phone).pull()
+        #expect(try phone.fetch(FetchDescriptor<TimeMove>()).map(\.toProject) == [f.id])
+        let got = try #require(try phone.fetch(FetchDescriptor<TimeMove>()).first), made = try #require(try mac.fetch(FetchDescriptor<TimeMove>()).first)
+        #expect(got.id == made.id && !got.isDirty && Credit.ms(got.createdAt) == Credit.ms(made.createdAt) && got.move.start == made.move.start)
+        // R9: a store with no moves reads them from the start, whatever its cursor says
+        dp.set(Date.now.timeIntervalSince1970 + 3600, forKey: "sync.watermark.time_move")
+        try phone.delete(model: TimeMove.self); try phone.save()
+        try await SyncEngine(client: client, context: phone, defaults: dp, pushesProfile: false, device: Ledger.phone).pull()
+        #expect(try phone.fetchCount(FetchDescriptor<TimeMove>()) == 1)
+        try await client.auth.signOut()
+    }
+
+    private struct CreditedRow: Decodable {
+        let sessionID: UUID, projectID: UUID, partStart: Date, partEnd: Date
+        let focusedSec: Int, offtaskSec: Int, breakSec: Int, idleSec: Int, sleepSec: Int
+        enum CodingKeys: String, CodingKey {
+            case sessionID = "session_id", projectID = "project_id", partStart = "part_start", partEnd = "part_end"
+            case focusedSec = "focused_sec", offtaskSec = "offtask_sec", breakSec = "break_sec", idleSec = "idle_sec", sleepSec = "sleep_sec"
+        }
+    }
+
+    /// Core and the server give the same parts for the same rows (spec §8 Server). Random stints, events and moves with
+    /// whole-ms times; Core reads them back from the server, so both sides hold the same numbers.
+    @Test func coreAndServerAgree() async throws {
+        struct LCG: RandomNumberGenerator {
+            var s: UInt64
+            mutating func next() -> UInt64 { s = s &* 6364136223846793005 &+ 1442695040888963407; return s }
+        }
+        let seed = UInt64(Date.now.timeIntervalSince1970 * 1000)
+        print("coreAndServerAgree seed \(seed)")
+        var g = LCG(s: seed)
+        let (client, uid) = try await signedInClient()
+        let mac = try ctx(), phone = try ctx(), dp = defaults()
+        let p = Project(name: "P"), f = Project(name: "F"), q = Project(name: "Q")
+        for x in [p, f, q] { mac.insert(x) }
+        func ms(_ m: Int64) -> Date { Credit.date(m) }
+        let today = Credit.ms(Calendar.current.startOfDay(for: .now))
+        let types: [SessionEventType] = [.breakStart, .breakEnd, .offtaskStart, .offtaskEnd, .idleStart, .idleEnd, .sleep, .wake]
+        var cases: [UUID: String] = [:]
+        for i in 0..<40 {
+            let a = today - Int64(40 - i) * 86_400_000 + 9 * 3_600_000 + Int64.random(in: 0...3_600_000, using: &g)
+            let b = a + Int64.random(in: 60_000...7_200_000, using: &g)
+            let ev = (0..<Int.random(in: 0...8, using: &g)).map { _ in Int64.random(in: a...b, using: &g) }.sorted()
+                .map { SessionEvent(types.randomElement(using: &g)!, at: ms($0)) }
+            let s = SessionRecord(projectID: p.id, firstTaskID: nil, plannedMin: 0, startedAt: ms(a), allowData: Data("[]".utf8))
+            s.endedAt = ms(b); s.endKind = "stopped"; s.eventsData = try JSONEncoder().encode(ev)
+            s.setTotals(sessionTotals(start: ms(a), end: ms(b), events: ev)); mac.insert(s)
+            var said = "stint \(a)-\(b) events \(ev.map { "\($0.type.rawValue)@\(Credit.ms($0.at) - a)" })"
+            let created = today - Int64(40 - i) * 86_400_000 + 20 * 3_600_000
+            for _ in 0..<Int.random(in: 0...4, using: &g) {
+                func edge() -> Int64 { // anywhere, or 0-3 ms off one of the stint's edges
+                    Int.random(in: 0..<3, using: &g) == 0 ? [a, b].randomElement(using: &g)! + Int64.random(in: -3...3, using: &g)
+                        : Int64.random(in: a - 600_000...b + 600_000, using: &g)
+                }
+                let x = edge(), y = edge()
+                let from = Int.random(in: 0..<5, using: &g) == 0 ? [f, q].randomElement(using: &g)! : p
+                let to = [p, f, q].randomElement(using: &g)!
+                let m = TimeMove(fromProject: from.id, toProject: to.id, startedAt: ms(min(x, y)), endedAt: ms(max(x, y)),
+                                 createdAt: ms(created + Int64.random(in: 0...2, using: &g))) // ties on purpose
+                mac.insert(m)
+                said += "; move \(m.id) \(from.name)->\(to.name) \(min(x, y) - a)...\(max(x, y) - a) at +\(Credit.ms(m.createdAt) - created)"
+            }
+            cases[s.id] = said
+        }
+        try mac.save()
+        try await SyncEngine(client: client, context: mac, defaults: defaults()).push(userID: uid)
+
+        let engine = SyncEngine(client: client, context: phone, defaults: dp, pushesProfile: false, device: Ledger.phone)
+        try await engine.pull()
+        let moves = Ledger.moves(phone)
+        #expect(moves.count == (try mac.fetchCount(FetchDescriptor<TimeMove>())))
+        let ids = Array(cases.keys)
+        let sessions: [SessionRow] = try await client.from("session").select().in("id", values: ids).execute().value
+        let events = Dictionary(grouping: try await engine.events(of: ids), by: \.sessionID)
+        let server: [CreditedRow] = try await client.from("credited_totals")
+            .select("session_id,project_id,part_start,part_end,focused_sec,offtask_sec,break_sec,idle_sec,sleep_sec")
+            .in("session_id", values: ids).order("part_start").execute().value
+        let name = [p.id: "P", f.id: "F", q.id: "Q"]
+        func line(_ pr: UUID, _ a: Date, _ b: Date, _ t: SessionTotals) -> String {
+            "\(name[pr] ?? "?") \(Credit.ms(a))-\(Credit.ms(b)) \(t.focusedSec)/\(t.offtaskSec)/\(t.breakSec)/\(t.idleSec)/\(t.sleepSec)"
+        }
+        #expect(sessions.count == 40)
+        var parts = 0
+        for s in sessions {
+            let ev = SessionEvent.list(events[s.id] ?? [])
+            let end = try #require(s.endedAt)
+            let core = Credit.parts(Recorded(id: s.id, projectID: s.projectID, start: s.startedAt, end: end, events: ev,
+                                             totals: sessionTotals(start: s.startedAt, end: end, events: ev)), moves: moves)
+                .map { line($0.projectID, $0.start, $0.end, $0.totals) }
+            let sql = server.filter { $0.sessionID == s.id }.map {
+                line($0.projectID, $0.partStart, $0.partEnd, SessionTotals(focusedSec: $0.focusedSec, offtaskSec: $0.offtaskSec,
+                                                                           breakSec: $0.breakSec, idleSec: $0.idleSec, sleepSec: $0.sleepSec))
+            }
+            #expect(core == sql, "seed \(seed): \(cases[s.id] ?? "")")
+            parts += core.count
+        }
+        #expect(parts > 40, "seed \(seed): no stint was split")
+        try await client.auth.signOut()
+    }
+
+    @Test func eventsArePaged() async throws { // R1: past one page, the newest events used to be dropped
+        let (client, uid) = try await signedInClient()
+        let mac = try ctx(), p = Project(name: "P"); mac.insert(p)
+        let start = Date.now.addingTimeInterval(-7200)
+        let ev: [SessionEvent] = (0..<7).map { (i: Int) -> SessionEvent in
+            SessionEvent(i % 2 == 0 ? .breakStart : .breakEnd, at: start.addingTimeInterval(Double(60 * (i + 1))))
+        }
+        let s = SessionRecord(projectID: p.id, firstTaskID: nil, plannedMin: 0, startedAt: start, allowData: Data("[]".utf8))
+        s.endedAt = start.addingTimeInterval(3600); s.endKind = "stopped"; s.eventsData = try JSONEncoder().encode(ev); mac.insert(s)
+        try mac.save()
+        let engine = SyncEngine(client: client, context: mac, defaults: defaults())
+        try await engine.push(userID: uid)
+        let saved = SyncEngine.pageSize
+        SyncEngine.pageSize = 3; defer { SyncEngine.pageSize = saved }
+        let got = try await engine.events(of: [s.id])
+        let at = got.map { $0.at }
+        #expect(got.count == 7 && at == at.sorted())
+        #expect(SessionEvent.list(got).map { $0.type } == ev.map { $0.type })
+        try await client.auth.signOut()
+    }
 }

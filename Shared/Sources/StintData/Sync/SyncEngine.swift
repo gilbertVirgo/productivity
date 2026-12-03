@@ -19,7 +19,7 @@ public final class SyncEngine {
 
     /// Re-read this far behind the watermark: transactions can commit out of `now()` order; re-applying is idempotent.
     private static let lookback: TimeInterval = 300
-    private static let editableTables = ["project", "project_allow", "task", "treat", "session"]
+    private static let editableTables = ["project", "project_allow", "task", "treat", "session", "time_move"]
 
     public init(client: SupabaseClient, context: ModelContext, defaults: UserDefaults = .standard,
                 pushesProfile: Bool = true, device: String = Ledger.mac) {
@@ -42,6 +42,7 @@ public final class SyncEngine {
         try await upsert("session_event", sent.flatMap(\.2.events), ignoreDuplicates: true)
         for (m, row, _) in sent { m.syncedAt = row.updatedAt }
         try context.save()
+        try await pushEditable("time_move", TimeMove.self, ignoreDuplicates: true) { m in (Mapping.row(m, userID: userID), m.updatedAt) } // either device
 
         try await pushEditable("point_event", PointEvent.self, ignoreDuplicates: true) { m in (Mapping.row(m, userID: userID), m.updatedAt) }
 
@@ -136,6 +137,8 @@ public final class SyncEngine {
         if !defaults.bool(forKey: "mirrorsAdded") {
             defaults.removeObject(forKey: "sync.watermark.session"); defaults.set(true, forKey: "mirrorsAdded")
         }
+        // R9: a store without moves (new, reset, or downgraded and back) reads them all.
+        if (try? context.fetchCount(FetchDescriptor<TimeMove>())) == 0 { defaults.removeObject(forKey: "sync.watermark.time_move") }
         // Built after each network await, so edits made meanwhile are seen; deleted models are skipped.
         func byID<M: PersistentModel>(_ type: M.Type, _ id: (M) -> UUID) throws -> [UUID: M] {
             Dictionary(try context.fetch(FetchDescriptor<M>()).filter { !$0.isDeleted }.map { (id($0), $0) }, uniquingKeysWith: { a, _ in a })
@@ -197,6 +200,12 @@ public final class SyncEngine {
         }
         for r in srs where r.device == device { if let s = sessions[r.id] { _ = Mapping.apply(r, to: s) } }
         advance("session", srs.compactMap(\.serverUpdatedAt))
+
+        // No catch (R6): a server without the table must fail the pull loudly.
+        let tms: [TimeMoveRow] = try await fetchAll("time_move", column: "server_updated_at")
+        var moves = try byID(TimeMove.self, \.id)
+        for r in tms where moves[r.id] == nil { moves[r.id] = Mapping.insert(r, in: context) } // never edited: insert only
+        advance("time_move", tms.compactMap(\.serverUpdatedAt))
 
         let pes: [Stamped<PointEventRow>] = try await fetchAll("point_event", column: "created_at")
         var events = try byID(PointEvent.self, \.id)
@@ -310,11 +319,10 @@ public final class SyncEngine {
 
     /// Every event of the given sessions (the day line's stretches).
     public func events(of sessions: [UUID]) async throws -> [SessionEventRow] {
-        // ponytail: one page (1000 rows) per 50 sessions; a day has tens of events. Page it if a line ever comes up short.
         var all: [SessionEventRow] = []
         for i in stride(from: 0, to: sessions.count, by: 50) {
-            all += try await client.from("session_event").select().in("session_id", values: Array(sessions[i..<min(i + 50, sessions.count)]))
-                .order("at", ascending: true).execute().value as [SessionEventRow]
+            let ids = Array(sessions[i..<min(i + 50, sessions.count)])
+            all += try await pages { self.client.from("session_event").select().in("session_id", values: ids).order("at", ascending: true) } as [SessionEventRow]
         }
         return all
     }

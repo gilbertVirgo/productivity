@@ -41,6 +41,11 @@ public enum Mapping {
         PointEventRow(id: e.id, userID: userID, at: e.at, delta: e.delta, kind: e.kind, refID: e.refID, note: e.note)
     }
 
+    public static func row(_ m: TimeMove, userID: UUID) -> TimeMoveRow {
+        TimeMoveRow(id: m.id, userID: userID, fromProject: m.fromProject, toProject: m.toProject, startedAt: m.startedAt, endedAt: m.endedAt,
+                    createdAt: m.createdAt, updatedAt: m.updatedAt)
+    }
+
     public static func sessionChildren(_ s: SessionRecord, userID: UUID) -> (allow: [SessionAllowRow], events: [SessionEventRow]) {
         let snapshot = (try? JSONDecoder().decode([AllowEntry].self, from: s.allowData)) ?? []
         let added = (try? JSONDecoder().decode([AllowEntry].self, from: s.allowAddedData)) ?? []
@@ -163,6 +168,14 @@ public enum Mapping {
         e.id = r.id; e.syncedAt = r.at
         ctx.insert(e)
         return e
+    }
+
+    /// Kept even when its projects aren't local yet: the cursor moves past it.
+    public static func insert(_ r: TimeMoveRow, in ctx: ModelContext) -> TimeMove {
+        let m = TimeMove(fromProject: r.fromProject, toProject: r.toProject, startedAt: r.startedAt, endedAt: r.endedAt, createdAt: r.createdAt)
+        m.id = r.id; m.updatedAt = r.updatedAt; m.syncedAt = r.updatedAt
+        ctx.insert(m)
+        return m
     }
 
     /// `period_start` is parsed as UTC midnight.
