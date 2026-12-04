@@ -74,6 +74,45 @@ struct AddTimeCheck: Equatable {
     }
 }
 
+extension AddTimeCheck {
+    /// A spoken past range (spec 2026-12-03): up to now, then as Add time checks it.
+    static func spoken(_ span: DateInterval, taken: [Taken], now: Date, name: (UUID) -> String) -> AddTimeCheck {
+        guard span.start < now else { return .init(problem: "That time is still to come") }
+        return make(from: span.start, to: min(span.end, now), taken: taken, now: now, name: name)
+    }
+
+    /// Each ticked past row, in order: a row can't count time an earlier one will add.
+    static func spoken(_ rows: [DraftTask], taken: [Taken], now: Date, name: (UUID) -> String) -> [UUID: AddTimeCheck] {
+        var taken = taken, out: [UUID: AddTimeCheck] = [:]
+        for d in rows where d.checked {
+            guard let span = d.past else { continue }
+            let c = spoken(span, taken: taken, now: now, name: name)
+            out[d.id] = c
+            taken += c.free.map { Taken(projectID: d.projectID ?? UUID(), span: $0) }
+        }
+        return out
+    }
+}
+
+/// The range a past row's pickers give.
+enum PastRange {
+    /// `from` and `to` give only their hour and minute, on `day`.
+    static func make(day: Date, from: Date, to: Date, calendar cal: Calendar = .current) -> DateInterval? {
+        func on(_ t: Date) -> Date? {
+            let c = cal.dateComponents([.hour, .minute], from: t)
+            return cal.date(bySettingHour: c.hour!, minute: c.minute!, second: 0, of: day)
+        }
+        guard let a = on(from), let b = on(to), b > a else { return nil }
+        return DateInterval(start: a, end: b)
+    }
+
+    /// "13:30 to 14:10", with "Yesterday" before it when it was.
+    static func text(_ r: DateInterval, now: Date, calendar cal: Calendar = .current) -> String {
+        let t = "\(clockText(r.start)) to \(clockText(r.end))"
+        return cal.isDate(r.start, inSameDayAs: now) ? t : "Yesterday \(t)"
+    }
+}
+
 /// How far back a running stint's start can go, and what going back to `at` would add.
 struct EarlierCheck {
     /// What ended last before it that day. Not the stint itself, or added time of its own.
@@ -103,10 +142,15 @@ enum AddPress {
     case saved, failed, changed
 
     static func make(shown: [DateInterval], fresh: [DateInterval], save: () -> Bool) -> AddPress {
-        guard !fresh.isEmpty, fresh.count == shown.count, spentText(fresh.sec) == spentText(shown.sec), zip(fresh, shown).allSatisfy({
-            abs($0.start.timeIntervalSince($1.start)) <= Stint.tie && abs($0.end.timeIntervalSince($1.end)) <= Stint.tie
-        }) else { return .changed }
+        guard !fresh.isEmpty, same(shown, fresh) else { return .changed }
         return save() ? .saved : .failed
+    }
+
+    /// The same pieces, reading the same amount, edges within what the wire moves them.
+    static func same(_ shown: [DateInterval], _ fresh: [DateInterval]) -> Bool {
+        fresh.count == shown.count && spentText(fresh.sec) == spentText(shown.sec) && zip(fresh, shown).allSatisfy {
+            abs($0.start.timeIntervalSince($1.start)) <= Stint.tie && abs($0.end.timeIntervalSince($1.end)) <= Stint.tie
+        }
     }
 }
 
