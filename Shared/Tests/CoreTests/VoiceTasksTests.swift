@@ -60,4 +60,31 @@ import Foundation
         d[0].newProject = "  "
         #expect(!VoiceTasks.canSave(d))
     }
+
+    func london() -> Calendar { var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "Europe/London")!; return c }
+
+    @Test func readsPastRangesInTheDevicesZone() throws {
+        let cal = london()
+        let json = #"[{"title":"Pick up gazebo","project_id":null,"estimate_min":null,"estimate_guessed":false,"past_from":"2026-12-03 13:30","past_to":"2026-12-03 14:10","past_guessed":true}]"#
+        let p = try JSONDecoder().decode([ParsedTask].self, from: Data(json.utf8))
+        let d = VoiceTasks.drafts(p, projectIDs: [], calendar: cal)[0]
+        let from = cal.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 13, minute: 30))!
+        #expect(d.past == DateInterval(start: from, duration: 40 * 60) && d.pastGuessed && d.estimateMin == nil)
+        #expect(VoiceTasks.wireNow(from, calendar: cal) == "2026-12-03 13:30")
+    }
+
+    @Test func badOrMissingPastIsNil() throws {
+        let cal = london()
+        #expect(VoiceTasks.past(nil, "2026-12-03 14:10", calendar: cal) == nil)
+        #expect(VoiceTasks.past("2026-12-03 14:10", "2026-12-03 13:30", calendar: cal) == nil)
+        #expect(VoiceTasks.past("1:30", "2:10", calendar: cal) == nil)
+        let old = try JSONDecoder().decode(ParsedTask.self, from: Data(#"{"title":"A","project_id":null,"estimate_min":5,"estimate_guessed":false}"#.utf8))
+        let d = VoiceTasks.drafts([old], projectIDs: [])[0]
+        #expect(d.past == nil && !d.pastGuessed && d.estimateMin == 5)
+    }
+
+    @Test func clockChangeDayStillReadsLocalTime() {
+        // Clocks go back at 02:00 BST on 2026-10-25: 00:30 to 02:30 local is three hours.
+        #expect(VoiceTasks.past("2026-10-25 00:30", "2026-10-25 02:30", calendar: london())?.duration == TimeInterval(3 * 3600))
+    }
 }

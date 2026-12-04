@@ -16,12 +16,19 @@ public struct ParsedTask: Codable, Equatable, Sendable {
     public var estimateGuessed: Bool
     /// The board card the speaker meant. Only when the request sent a board (spec 2026-11-30 §4).
     public var taskID: UUID?
-    public init(title: String, projectID: UUID?, newProject: String? = nil, estimateMin: Int?, estimateGuessed: Bool, taskID: UUID? = nil) {
+    /// A spoken past range, device-local "YYYY-MM-DD HH:mm" (spec 2026-12-03). Only when the request sent `now`.
+    public var pastFrom: String?
+    public var pastTo: String?
+    public var pastGuessed: Bool?
+    public init(title: String, projectID: UUID?, newProject: String? = nil, estimateMin: Int?, estimateGuessed: Bool, taskID: UUID? = nil,
+                pastFrom: String? = nil, pastTo: String? = nil, pastGuessed: Bool? = nil) {
         self.taskID = taskID; self.title = title; self.projectID = projectID; self.newProject = newProject
         self.estimateMin = estimateMin; self.estimateGuessed = estimateGuessed
+        self.pastFrom = pastFrom; self.pastTo = pastTo; self.pastGuessed = pastGuessed
     }
     enum CodingKeys: String, CodingKey {
         case title, projectID = "project_id", newProject = "new_project", estimateMin = "estimate_min", estimateGuessed = "estimate_guessed", taskID = "task_id"
+        case pastFrom = "past_from", pastTo = "past_to", pastGuessed = "past_guessed"
     }
 }
 
@@ -37,9 +44,15 @@ public struct DraftTask: Identifiable, Equatable, Sendable {
     public var checked: Bool
     /// An existing card this row stands for; nil creates a new one.
     public var taskID: UUID?
-    public init(title: String, projectID: UUID?, newProject: String? = nil, estimateMin: Int?, estimateGuessed: Bool, checked: Bool = true, taskID: UUID? = nil) {
+    /// Work already done: saved as a done task, its time added (spec 2026-12-03).
+    public var past: DateInterval?
+    /// The speaker gave no clear range.
+    public var pastGuessed: Bool
+    public init(title: String, projectID: UUID?, newProject: String? = nil, estimateMin: Int?, estimateGuessed: Bool, checked: Bool = true, taskID: UUID? = nil,
+                past: DateInterval? = nil, pastGuessed: Bool = false) {
         id = UUID(); self.taskID = taskID; self.title = title; self.projectID = projectID; self.newProject = newProject
         self.estimateMin = estimateMin; self.estimateGuessed = estimateGuessed; self.checked = checked
+        self.past = past; self.pastGuessed = past != nil && pastGuessed
     }
 }
 
@@ -56,15 +69,34 @@ public enum VoiceTasks {
     }
 
     /// Projects the phone or Mac doesn't know become "Choose project", or the suggested new project.
-    public static func drafts(_ parsed: [ParsedTask], projectIDs: Set<UUID>) -> [DraftTask] {
+    public static func drafts(_ parsed: [ParsedTask], projectIDs: Set<UUID>, calendar: Calendar = .current) -> [DraftTask] {
         parsed.compactMap { p in
+            let range = past(p.pastFrom, p.pastTo, calendar: calendar)
             let title = p.title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !title.isEmpty else { return nil }
             let pid = p.projectID.flatMap { projectIDs.contains($0) ? $0 : nil }
             let np = p.newProject?.trimmingCharacters(in: .whitespacesAndNewlines)
             return DraftTask(title: title, projectID: pid, newProject: pid == nil && np?.isEmpty == false ? np : nil,
-                             estimateMin: p.estimateMin, estimateGuessed: p.estimateMin != nil && p.estimateGuessed, taskID: p.taskID)
+                             estimateMin: range == nil ? p.estimateMin : nil, estimateGuessed: range == nil && p.estimateMin != nil && p.estimateGuessed,
+                             taskID: p.taskID, past: range, pastGuessed: p.pastGuessed == true)
         }
+    }
+
+    private static func wireFormat(_ cal: Calendar) -> DateFormatter {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX"); f.calendar = Calendar(identifier: .gregorian); f.timeZone = cal.timeZone
+        f.dateFormat = "yyyy-MM-dd HH:mm"; f.isLenient = false
+        return f
+    }
+
+    /// The device's local time, as `parse-tasks` reads spoken times against it.
+    public static func wireNow(_ d: Date, calendar: Calendar = .current) -> String { wireFormat(calendar).string(from: d) }
+
+    /// A spoken past range, or nil unless both ends read and the end is later.
+    public static func past(_ from: String?, _ to: String?, calendar: Calendar = .current) -> DateInterval? {
+        let f = wireFormat(calendar)
+        guard let a = from.flatMap(f.date(from:)), let b = to.flatMap(f.date(from:)), b > a else { return nil }
+        return DateInterval(start: a, end: b)
     }
 
     /// The new project a row will create on save, or nil.
