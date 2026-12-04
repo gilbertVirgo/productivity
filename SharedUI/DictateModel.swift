@@ -70,6 +70,12 @@ final class DictateModel {
         return try DayPlanning.save(rows, added: added, projects: projects, in: ctx, now: .now)
     }
 
+    /// Past rows as done tasks; their time is for Add time to save.
+    func savePast(in ctx: ModelContext) throws -> [PastTime] {
+        createNewProjects(in: ctx)
+        return try DayPlanning.savePast(rows, projects: projects, in: ctx, now: .now)
+    }
+
     /// Turns each checked row's new-project name into a project (reusing one with the same name) before saving.
     private func createNewProjects(in ctx: ModelContext) {
         for i in rows.indices where rows[i].checked {

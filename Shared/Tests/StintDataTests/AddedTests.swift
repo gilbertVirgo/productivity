@@ -464,4 +464,14 @@ import Core
         #expect(try Ledger.trimAdded(c, recorded: [iv(-1, 1)], device: Ledger.mac, now: at(100)))
         #expect(spans(c).isEmpty)
     }
+
+    @Test func addedRowsNameTheirTaskAndPiecesKeepIt() throws {
+        let c = try ctx(), task = UUID()
+        let rows = try Ledger.addTime(c, projectID: a, in: iv(10, 50), taken: [iv(20, 30)], device: Ledger.phone, now: at(60), taskID: task)
+        #expect(rows.count == 2 && rows.allSatisfy { $0.firstTaskID == task })
+        #expect(try Ledger.trimAdded(c, recorded: [iv(35, 40)], device: Ledger.phone, now: at(70)))
+        #expect(spans(c).count == 3 && Ledger.addedRows(c).allSatisfy { $0.firstTaskID == task })
+        _ = try Ledger.addTime(c, projectID: a, in: iv(60, 70), taken: [], device: Ledger.phone, now: at(80))
+        #expect(Ledger.addedRows(c).filter { $0.firstTaskID == nil }.count == 1)
+    }
 }

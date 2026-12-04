@@ -612,9 +612,9 @@ extension PhoneSync {
     var addedRows: [SessionRecord] { Ledger.addedRows(ctx) }
 
     /// False if it couldn't be saved; then nothing has changed.
-    func addTime(_ projectID: UUID, _ span: DateInterval) -> Bool {
+    func addTime(_ projectID: UUID, _ span: DateInterval, taskID: UUID? = nil) -> Bool {
         let now = Date.now
-        return edit { _ = try Ledger.addTime($0, projectID: projectID, in: span, taken: recorded(now: now).map(\.span), device: Ledger.phone, now: now) }
+        return edit { _ = try Ledger.addTime($0, projectID: projectID, in: span, taken: recorded(now: now).map(\.span), device: Ledger.phone, now: now, taskID: taskID) }
     }
     func removeAdded(_ r: SessionRecord) -> Bool { edit { try Ledger.removeAdded($0, r, device: Ledger.phone, now: .now) } }
 

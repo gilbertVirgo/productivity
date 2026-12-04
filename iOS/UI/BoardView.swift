@@ -367,12 +367,12 @@ private func projectName(in projects: [Project]) -> (UUID) -> String { { id in p
 extension AddTimeForm {
     init(_ sync: PhoneSync, projects: [Project], close: @escaping () -> Void) {
         self.init(projects: projects.filter { $0.archivedAt == nil }, trackedID: sync.running?.projectID, taken: { sync.taken(now: .now) },
-                  added: { sync.addedRows }, name: projectName(in: projects), add: sync.addTime, remove: sync.removeAdded, close: close,
+                  added: { sync.addedRows }, name: projectName(in: projects), add: { sync.addTime($0, $1) }, remove: sync.removeAdded, close: close,
                   projectsOf: sync.addedProjects)
     }
 }
 extension StartedEarlierForm {
     init(_ sync: PhoneSync, _ e: Earlier, projects: [Project], close: @escaping () -> Void) {
-        self.init(projectID: e.projectID, start: e.start, taken: { sync.taken(now: .now) }, name: projectName(in: projects), add: sync.addTime, close: close)
+        self.init(projectID: e.projectID, start: e.start, taken: { sync.taken(now: .now) }, name: projectName(in: projects), add: { sync.addTime($0, $1) }, close: close)
     }
 }

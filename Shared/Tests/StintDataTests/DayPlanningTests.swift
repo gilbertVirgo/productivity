@@ -117,4 +117,19 @@ import Core
         #expect(r.stretches(at: t0.addingTimeInterval(660), colorHex: "#FFFFFF").map(\.end) == [t0.addingTimeInterval(660)])
         #expect(r.stretches(at: t0.addingTimeInterval(3600), colorHex: "#FFFFFF").map(\.end) == [t0.addingTimeInterval(600)])
     }
+
+    @Test func pastRowsAreDoneAndStayOutOfThePlan() throws {
+        let (ctx, a, _) = try setup()
+        let c = card(ctx, a, "Invoice")
+        let span = DateInterval(start: t0 - 3600, duration: 2400)
+        var rows = VoiceTasks.drafts([parsed("Gazebo", nil, project: a.id), parsed("Invoice", c.id), parsed("Plan", nil, project: a.id)], projectIDs: [a.id])
+        rows[0].past = span; rows[1].past = span
+        let plan = try DayPlanning.save(rows, added: [], projects: [a], in: ctx, now: t0)
+        #expect(try all(ctx).filter { plan.contains($0.id) }.map(\.title) == ["Plan"])
+        let past = try DayPlanning.savePast(rows, projects: [a], in: ctx, now: t0)
+        let gazebo = try #require(try all(ctx).first { $0.title == "Gazebo" })
+        #expect(past == [PastTime(taskID: gazebo.id, projectID: a.id, span: span), PastTime(taskID: c.id, projectID: a.id, span: span)])
+        #expect(gazebo.doneAt == span.end && c.doneAt == span.end && gazebo.source == "voice" && c.updatedAt == t0)
+        #expect(try DayPlanning.savePast(rows.map { var r = $0; r.past = nil; return r }, projects: [a], in: ctx, now: t0).isEmpty)
+    }
 }

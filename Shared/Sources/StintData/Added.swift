@@ -131,8 +131,10 @@ public extension Ledger {
     }
 
     @discardableResult
-    static func addTime(_ ctx: ModelContext, projectID: UUID, in asked: DateInterval, taken: [DateInterval], device: String, now: Date) throws -> [SessionRecord] {
-        let rows = freeTime(in: asked, occupied: taken + addedRows(ctx).map(span)).map { insert(ctx, projectID, $0, createdAt: now, device: device, now: now) }
+    /// - taskID: the task the time was spent on (a spoken past task), kept in `first_task_id` by every piece.
+    static func addTime(_ ctx: ModelContext, projectID: UUID, in asked: DateInterval, taken: [DateInterval], device: String, now: Date,
+                        taskID: UUID? = nil) throws -> [SessionRecord] {
+        let rows = freeTime(in: asked, occupied: taken + addedRows(ctx).map(span)).map { insert(ctx, projectID, $0, taskID: taskID, createdAt: now, device: device, now: now) }
         // A move laid over this time before (moved, removed and added again; or the stint it moved was cut away) would catch it:
         // a move back in the same save keeps it on the project it was added to (R2). Only over the pieces caught: moves apply by time
         // to every row of the project, so a wider one would undo a move of a stint not heard of yet (review I1). Rows and pieces are
@@ -149,8 +151,8 @@ public extension Ledger {
         return rows
     }
 
-    private static func insert(_ ctx: ModelContext, _ projectID: UUID, _ s: DateInterval, createdAt: Date, device: String, now: Date) -> SessionRecord {
-        let r = SessionRecord(projectID: projectID, firstTaskID: nil, plannedMin: 0, startedAt: s.start, allowData: Data("[]".utf8))
+    private static func insert(_ ctx: ModelContext, _ projectID: UUID, _ s: DateInterval, taskID: UUID?, createdAt: Date, device: String, now: Date) -> SessionRecord {
+        let r = SessionRecord(projectID: projectID, firstTaskID: taskID, plannedMin: 0, startedAt: s.start, allowData: Data("[]".utf8))
         r.device = added; r.endKind = StretchEnd.stopped.rawValue; r.createdAt = createdAt
         set(r, s, device: device, now: now)
         ctx.insert(r)
@@ -202,7 +204,7 @@ public extension Ledger {
             for p in free.dropFirst() {
                 let id = SyncIDs.derived(r.id, "added", Int((p.start.timeIntervalSince1970 * 1000).rounded()))
                 guard try ctx.fetchCount(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })) == 0 else { continue }
-                insert(ctx, r.projectID, p, createdAt: r.createdAt, device: device, now: r.updatedAt).id = id
+                insert(ctx, r.projectID, p, taskID: r.firstTaskID, createdAt: r.createdAt, device: device, now: r.updatedAt).id = id
                 kept.append(p)
             }
         }

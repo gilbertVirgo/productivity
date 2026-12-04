@@ -2,6 +2,12 @@ import Foundation
 import SwiftData
 import Core
 
+/// A past row's task and the range to add for it (spec 2026-12-03).
+public struct PastTime: Equatable, Sendable {
+    public let taskID: UUID, projectID: UUID, span: DateInterval
+    public init(taskID: UUID, projectID: UUID, span: DateInterval) { self.taskID = taskID; self.projectID = projectID; self.span = span }
+}
+
 /// Turning a ramble into today's plan (spec 2026-11-30 §4).
 @MainActor
 public enum DayPlanning {
@@ -37,7 +43,7 @@ public enum DayPlanning {
         let byID = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var plan: [TaskItem] = []
         func include(_ t: TaskItem) { if !plan.contains(where: { $0.id == t.id }) { plan.append(t) } }
-        for d in rows where d.checked {
+        for d in rows where d.checked && d.past == nil {
             if let id = d.taskID {
                 if let t = cards[id] { include(t) } // finished or deleted elsewhere meanwhile: leave it out
                 continue
@@ -56,6 +62,30 @@ public enum DayPlanning {
         for (i, t) in pending.enumerated() { t.sort = base + i; t.updatedAt = now }
         try ctx.save()
         return plan.map(\.id)
+    }
+
+    /// Past rows become done tasks, or mark their matched card done. Their time is added afterwards, by Add time (spec 2026-12-03).
+    public static func savePast(_ rows: [DraftTask], projects: [Project], in ctx: ModelContext, now: Date) throws -> [PastTime] {
+        let cards = Dictionary(open(try ctx.fetch(FetchDescriptor<TaskItem>())).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let byID = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var out: [PastTime] = []
+        for d in rows where d.checked {
+            guard let span = d.past else { continue }
+            let t: TaskItem
+            if let id = d.taskID {
+                guard let c = cards[id] else { continue } // finished or deleted elsewhere meanwhile
+                t = c
+            } else {
+                let title = d.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty, let p = d.projectID.flatMap({ byID[$0] }) else { continue }
+                t = TaskItem(title: title, source: "voice", now: now)
+                ctx.insert(t); t.project = p
+            }
+            t.doneAt = span.end; t.updatedAt = now
+            if let pid = t.project?.id { out.append(PastTime(taskID: t.id, projectID: pid, span: span)) }
+        }
+        try ctx.save()
+        return out
     }
 
     /// The plan's live cards, in plan order.
