@@ -33,7 +33,7 @@ export const validNow = (s: unknown): s is string => wire(s) !== null;
 /** Kept only when both ends are on `now`'s date or the day before, the same date, end after start, at most 12 h. */
 function past(o: Record<string, unknown>, now: string) {
   const f = wire(o.past_from), t = wire(o.past_to), n = wire(now)!;
-  const ok = f && t && f.day === t.day && (f.day === n.day || f.day === n.day - 1) && t.min > f.min && t.min - f.min <= 720;
+  const ok = f && t && f.day === t.day && (f.day === n.day ? f.min < n.min : f.day === n.day - 1) && t.min > f.min && t.min - f.min <= 720;
   return ok ? { past_from: o.past_from as string, past_to: o.past_to as string, past_guessed: o.past_guessed === true }
     : { past_from: null, past_to: null, past_guessed: false };
 }

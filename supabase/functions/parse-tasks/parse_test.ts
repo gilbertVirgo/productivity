@@ -125,6 +125,7 @@ Deno.test("past: bad ranges dropped, task kept", () => {
     pastTask("1:30pm", "2:10pm"), // malformed
     pastTask("2026-12-03 25:00", "2026-12-03 26:00"), // not a time
     pastTask("2026-02-30 10:00", "2026-02-30 11:00"), // not a date
+    pastTask("2026-12-03 16:00", "2026-12-03 17:00"), // still to come
   ];
   const out = clean({ tasks: bad }, P, undefined, NOW);
   assertEquals(out.length, bad.length);

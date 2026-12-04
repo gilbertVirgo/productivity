@@ -250,35 +250,38 @@ struct PlanDayView: View {
 
     /// Tasks first, then the time of past rows, through Add time (spec 2026-12-03 §4). Amounts that changed since shown save nothing.
     private func save(_ m: DictateModel, shown: [UUID: AddTimeCheck]) {
-        let now = Date.now
-        let fresh = AddTimeCheck.spoken(m.rows, taken: sync.taken(now: now), now: now, name: projectTitle)
+        let now = Date.now, taken = sync.taken(now: now)
+        let fresh = AddTimeCheck.spoken(m.rows, taken: taken, now: now, name: projectTitle)
         guard Set(fresh.keys) == Set(shown.keys), fresh.allSatisfy({ id, f in shown[id].map { AddPress.same($0.free, f.free) } ?? false }) else {
             m.message = "Some times changed. Check them and press again."; return // the next render shows the new amounts
         }
-        // A Mac stint that isn't responding will cover this time when it wakes: the task only.
-        let refused = Set(m.rows.filter { fresh[$0.id]?.problem != nil }.compactMap(\.past))
+        // A Mac stint that isn't responding covers its sleep when it wakes: time after it was last seen is the task's only.
+        let seen = taken.compactMap(\.seen).min()
         do {
+            let planned = Set(m.rows.filter { $0.checked && $0.past == nil }.map(\.id))
             let ids = try m.savePlan(added: added, in: ctx)
+            m.rows.removeAll { planned.contains($0.id) } // saved: a second press mustn't save them again
             let pasts = try m.savePast(in: ctx)
             guard !ids.isEmpty || !pasts.isEmpty else { m.message = "Those tasks are already done. Say or add another."; return }
             var lost = false
-            for p in pasts where p.span.start < now && !refused.contains(p.span) {
-                if !sync.addTime(p.projectID, DateInterval(start: p.span.start, end: min(p.span.end, now)), taskID: p.taskID) { lost = true }
+            for p in pasts where p.span.start < now {
+                let span = DateInterval(start: p.span.start, end: min(p.span.end, now))
+                if let seen, span.end > seen { continue }
+                if !sync.addTime(p.projectID, span, taskID: p.taskID) { lost = true }
             }
-            // The tasks are saved: leave them off the screen so they aren't saved twice.
-            if lost { m.rows.removeAll(where: \.checked); sync.boardChanged(); m.message = "Couldn't add the time. Use Add time."; return }
+            if !adding && !ids.isEmpty { sync.setPlan { $0.taskIDs = ids; $0.skipped = false } }
+            // With no plan yet these are just tasks: they mustn't stop the morning question.
+            if adding && sync.today.isPlanned && !ids.isEmpty { sync.setPlan { p in p.taskIDs += ids.filter { !p.taskIDs.contains($0) } } }
+            sync.boardChanged()
+            if lost {
+                // The tasks are saved: leave them off the screen so they aren't saved twice.
+                m.rows.removeAll(where: \.checked); m.message = "Couldn't add the time. Use Add time."; speak("Couldn't add the time. Use Add time.")
+                return
+            }
             pings.busy = false
-            if adding {
-                // With no plan yet these are just tasks: they mustn't stop the morning question.
-                if sync.today.isPlanned && !ids.isEmpty { sync.setPlan { p in p.taskIDs += ids.filter { !p.taskIDs.contains($0) } } }
-                sync.boardChanged()
-                close()
-            } else if ids.isEmpty {
-                sync.boardChanged(); m.startOver() // only past rows: still unplanned, so the question stays
-            } else {
-                sync.setPlan { $0.taskIDs = ids; $0.skipped = false }
-                sync.syncSoon()
-            }
+            if adding { close() }
+            else if ids.isEmpty { m.startOver() } // only past rows: still unplanned, so the question stays
+            else { sync.syncSoon() }
         } catch { m.message = "Couldn't save: \(error.localizedDescription)" }
     }
 }

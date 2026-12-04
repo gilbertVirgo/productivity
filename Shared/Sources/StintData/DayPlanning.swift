@@ -81,7 +81,7 @@ public enum DayPlanning {
                 t = TaskItem(title: title, source: "voice", now: now)
                 ctx.insert(t); t.project = p
             }
-            t.doneAt = span.end; t.updatedAt = now
+            t.doneAt = min(span.end, now); t.updatedAt = now
             if let pid = t.project?.id { out.append(PastTime(taskID: t.id, projectID: pid, span: span)) }
         }
         try ctx.save()
