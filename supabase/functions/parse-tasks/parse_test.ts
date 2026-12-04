@@ -103,3 +103,42 @@ Deno.test("no board: nothing extra is passed or returned", async () => {
   assertEquals(seen, undefined);
   assertEquals("task_id" in (await r.json()).tasks[0], false);
 });
+
+const NOW = "2026-12-03 15:20";
+const pastTask = (past_from: unknown, past_to: unknown, past_guessed: unknown = false) =>
+  ({ title: "Pick up gazebo", project_id: null, new_project: null, estimate_min: 40, estimate_guessed: false, past_from, past_to, past_guessed });
+
+Deno.test("past: today and yesterday ranges kept, estimate cleared", () => {
+  const out = clean({ tasks: [pastTask("2026-12-03 13:30", "2026-12-03 14:10"), pastTask("2026-12-02 16:00", "2026-12-02 17:00", true)] }, P, undefined, NOW);
+  assertEquals(out.map((t) => [t.past_from, t.past_to, t.past_guessed, t.estimate_min]), [
+    ["2026-12-03 13:30", "2026-12-03 14:10", false, null],
+    ["2026-12-02 16:00", "2026-12-02 17:00", true, null],
+  ]);
+});
+
+Deno.test("past: bad ranges dropped, task kept", () => {
+  const bad = [
+    pastTask("2026-12-03 14:10", "2026-12-03 13:30"), // end before start
+    pastTask("2026-12-02 23:30", "2026-12-03 00:30"), // across midnight
+    pastTask("2026-12-01 10:00", "2026-12-01 11:00"), // two days back
+    pastTask("2026-12-03 00:10", "2026-12-03 12:40"), // over 12 h
+    pastTask("1:30pm", "2:10pm"), // malformed
+    pastTask("2026-12-03 25:00", "2026-12-03 26:00"), // not a time
+    pastTask("2026-02-30 10:00", "2026-02-30 11:00"), // not a date
+  ];
+  const out = clean({ tasks: bad }, P, undefined, NOW);
+  assertEquals(out.length, bad.length);
+  for (const t of out) assertEquals([t.past_from, t.past_to, t.past_guessed, t.estimate_min], [null, null, false, 40]);
+});
+
+Deno.test("past: no now, no past fields; a valid now reaches the caller", async () => {
+  assertEquals("past_from" in clean({ tasks: [pastTask("2026-12-03 13:30", "2026-12-03 14:10")] }, P)[0], false);
+  let seen: unknown = "unset";
+  const call: Caller = async (_t, _p, _b, now) => { seen = now; return { tasks: [pastTask("2026-12-03 13:30", "2026-12-03 14:10")] }; };
+  const r = await handle(req({ transcript: "hi", projects: P, now: NOW }), call);
+  assertEquals(seen, NOW);
+  assertEquals((await r.json()).tasks[0].past_from, "2026-12-03 13:30");
+  const r2 = await handle(req({ transcript: "hi", projects: P, now: "yesterday" }), call);
+  assertEquals(seen, undefined);
+  assertEquals("past_from" in (await r2.json()).tasks[0], false);
+});
