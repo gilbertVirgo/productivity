@@ -17,6 +17,7 @@ struct PlanDayView: View {
     @State private var added: [UUID] = []
     @State private var newName = ""
     @State private var naming: UUID?
+    @State private var editing: EditedRange?
 
     var body: some View {
         Group {
@@ -57,6 +58,12 @@ struct PlanDayView: View {
         }
         .background(Theme.paper.ignoresSafeArea())
         .onChange(of: projects) { _, p in m.projects = p }
+        .sheet(item: $editing) { e in
+            PastRangeSheet(range: e.range) { r in
+                if let i = m.rows.firstIndex(where: { $0.id == e.id }) { m.rows[i].past = r; m.rows[i].pastGuessed = false }
+            }
+            .presentationDetents([.medium])
+        }
         .alert("New project", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
             TextField("Project name", text: $newName)
             Button("Cancel", role: .cancel) {}
@@ -95,7 +102,9 @@ struct PlanDayView: View {
                         .font(.stint(26, .semibold))
                         VStack(spacing: 0) {
                             ForEach(Array(m.rows.enumerated()), id: \.element.id) { i, d in
-                                Row(i == 0 ? "Heard" : "", opens: i == 0) { Text(d.title) } value: { Text(projectName(d) ?? "") }
+                                Row(i == 0 ? "Heard" : "", opens: i == 0) { Text(d.title) } value: {
+                                    Text([projectName(d), d.past.map { PastRange.text($0, now: .now) }].compactMap { $0 }.joined(separator: ", "))
+                                }
                             }
                         }
                         Color.clear.frame(height: 1).id("end")
@@ -130,6 +139,8 @@ struct PlanDayView: View {
         projects.first { $0.id == d.projectID }?.name ?? VoiceTasks.newProjectName(d)
     }
 
+    private func projectTitle(_ id: UUID) -> String { projects.first { $0.id == id }?.name ?? "A project" }
+
     // MARK: check
 
     @ViewBuilder private func check(_ m: DictateModel) -> some View {
@@ -141,6 +152,7 @@ struct PlanDayView: View {
         let n = VoiceTasks.checkedCount(m.rows) + extras.count
         let missing = m.rows.filter { $0.checked && projectName($0) == nil }.count
         let things = "\(n) \(n == 1 ? "task" : "tasks")"
+        let past = AddTimeCheck.spoken(m.rows, taken: sync.taken(now: .now), now: .now, name: projectTitle)
         VStack(spacing: 0) {
             TopRow(title: adding ? "New tasks" : "Today’s plan", leave: "Cancel", close: close) {
                 Button("Say more") { Task { await m.record() } }.buttonStyle(WordStyle(weight: .regular))
@@ -149,7 +161,7 @@ struct PlanDayView: View {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(spacing: 0) {
                         Rule()
-                        ForEach($model.rows) { $d in row($d); hair }
+                        ForEach($model.rows) { $d in row($d, past[d.id]); hair }
                         ForEach(extras) { t in pick(t, note: "Added", action: "Remove") { added.removeAll { $0 == t.id } }; hair }
                     }
                     if let msg = m.message { Text(msg).font(.stint(15)).foregroundStyle(Theme.error) }
@@ -167,7 +179,7 @@ struct PlanDayView: View {
             .scrollDismissesKeyboard(.interactively)
             VStack(alignment: .leading, spacing: 10) {
                 if missing > 0 { Text(missing == 1 ? "1 task needs a project" : "\(missing) tasks need a project").font(.stint(15)).foregroundStyle(Theme.error) }
-                Button(adding ? "Add \(things)" : "Start the day with \(things)") { save(m) }
+                Button(adding ? "Add \(things)" : "Start the day with \(things)") { save(m, shown: past) }
                     .buttonStyle(BlockStyle(filled: true, height: 56))
                     .disabled(m.sorting || !VoiceTasks.canSave(m.rows))
             }
@@ -190,7 +202,7 @@ struct PlanDayView: View {
         .padding(.vertical, 10)
     }
 
-    private func row(_ d: Binding<DraftTask>) -> some View {
+    private func row(_ d: Binding<DraftTask>, _ check: AddTimeCheck?) -> some View {
         let v = d.wrappedValue
         return HStack(alignment: .top, spacing: 0) {
             Button { d.wrappedValue.checked.toggle() } label: {
@@ -221,27 +233,88 @@ struct PlanDayView: View {
                         .frame(minHeight: 28, alignment: .leading).contentShape(Rectangle())
                     }
                 }
+                if v.checked, let r = v.past {
+                    Button(PastRange.text(r, now: .now)) { editing = EditedRange(id: v.id, range: r) }
+                        .buttonStyle(WordStyle(weight: .regular, size: 15, color: v.pastGuessed ? Theme.soft : Theme.ink))
+                        .accessibilityHint(v.pastGuessed ? "A guess. Change the times" : "Change the times")
+                    if let c = check {
+                        Text(c.problem ?? c.note ?? "Adds \(spentText(c.sec))").font(.stint(15))
+                            .foregroundStyle(c.problem == nil ? Theme.soft : Theme.error)
+                    }
+                }
             }
             .padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 2)
     }
 
-    private func save(_ m: DictateModel) {
+    /// Tasks first, then the time of past rows, through Add time (spec 2026-12-03 §4). Amounts that changed since shown save nothing.
+    private func save(_ m: DictateModel, shown: [UUID: AddTimeCheck]) {
+        let now = Date.now
+        let fresh = AddTimeCheck.spoken(m.rows, taken: sync.taken(now: now), now: now, name: projectTitle)
+        guard Set(fresh.keys) == Set(shown.keys), fresh.allSatisfy({ id, f in shown[id].map { AddPress.same($0.free, f.free) } ?? false }) else {
+            m.message = "Some times changed. Check them and press again."; return // the next render shows the new amounts
+        }
+        // A Mac stint that isn't responding will cover this time when it wakes: the task only.
+        let refused = Set(m.rows.filter { fresh[$0.id]?.problem != nil }.compactMap(\.past))
         do {
             let ids = try m.savePlan(added: added, in: ctx)
-            guard !ids.isEmpty else { m.message = "Those tasks are already done. Say or add another."; return }
+            let pasts = try m.savePast(in: ctx)
+            guard !ids.isEmpty || !pasts.isEmpty else { m.message = "Those tasks are already done. Say or add another."; return }
+            var lost = false
+            for p in pasts where p.span.start < now && !refused.contains(p.span) {
+                if !sync.addTime(p.projectID, DateInterval(start: p.span.start, end: min(p.span.end, now)), taskID: p.taskID) { lost = true }
+            }
+            // The tasks are saved: leave them off the screen so they aren't saved twice.
+            if lost { m.rows.removeAll(where: \.checked); sync.boardChanged(); m.message = "Couldn't add the time. Use Add time."; return }
             pings.busy = false
             if adding {
                 // With no plan yet these are just tasks: they mustn't stop the morning question.
-                if sync.today.isPlanned { sync.setPlan { p in p.taskIDs += ids.filter { !p.taskIDs.contains($0) } } }
+                if sync.today.isPlanned && !ids.isEmpty { sync.setPlan { p in p.taskIDs += ids.filter { !p.taskIDs.contains($0) } } }
                 sync.boardChanged()
                 close()
+            } else if ids.isEmpty {
+                sync.boardChanged(); m.startOver() // only past rows: still unplanned, so the question stays
             } else {
                 sync.setPlan { $0.taskIDs = ids; $0.skipped = false }
                 sync.syncSoon()
             }
         } catch { m.message = "Couldn't save: \(error.localizedDescription)" }
+    }
+}
+
+/// The row whose spoken range is being changed.
+private struct EditedRange: Identifiable { let id: UUID, range: DateInterval }
+
+/// Day, From and To for a spoken past range. Today or yesterday, never across midnight.
+private struct PastRangeSheet: View {
+    let range: DateInterval
+    let done: (DateInterval) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var yesterday = false
+    @State private var from = Date.now
+    @State private var to = Date.now
+
+    var body: some View {
+        let cal = Calendar.current
+        let day = cal.startOfDay(for: yesterday ? cal.date(byAdding: .day, value: -1, to: .now)! : .now)
+        let made = PastRange.make(day: day, from: from, to: to)
+        VStack(alignment: .leading, spacing: 0) {
+            TopRow(title: "Times", leave: "Cancel", close: { dismiss() }) {
+                Button("Done") { if let made { done(made); dismiss() } }.buttonStyle(WordStyle()).disabled(made == nil)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                Picker("Day", selection: $yesterday) { Text("Today").tag(false); Text("Yesterday").tag(true) }
+                    .pickerStyle(.segmented).padding(.vertical, 10)
+                Row("From") { DatePicker("From", selection: $from, displayedComponents: .hourAndMinute).labelsHidden().onTheLine() }
+                Row("To") { DatePicker("To", selection: $to, displayedComponents: .hourAndMinute).labelsHidden().onTheLine() }
+                if made == nil { Text("To must be after From").font(.stint(15)).foregroundStyle(Theme.error).padding(.top, 8) }
+            }
+            .padding(16)
+            Spacer(minLength: 0)
+        }
+        .background(Theme.paper.ignoresSafeArea())
+        .onAppear { yesterday = !cal.isDateInToday(range.start); from = range.start; to = range.end }
     }
 }
 
