@@ -165,7 +165,6 @@ struct PlanDayView: View {
                         ForEach(extras) { t in pick(t, note: "Added", action: "Remove") { added.removeAll { $0 == t.id } }; hair }
                     }
                     if let msg = m.message { Text(msg).font(.stint(15)).foregroundStyle(Theme.error) }
-                    else if m.edited { Text("Saying more will sort your tasks again.").font(.stint(15)).foregroundStyle(Theme.soft) }
                     if !left.isEmpty {
                         VStack(alignment: .leading, spacing: 0) {
                             Text("Left over, not mentioned").font(.stint(17, .bold)).padding(.bottom, 6).accessibilityAddTraits(.isHeader)

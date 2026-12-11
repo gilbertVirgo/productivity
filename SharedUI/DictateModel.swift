@@ -16,9 +16,7 @@ final class DictateModel {
     var message: String?
     var projects: [Project] = []
     let speech = SpeechCapture()
-    /// Rows changed by hand since the last sort. Recording again re-sorts and drops those edits.
-    var edited: Bool { phase == .review && rows != sorted }
-
+    /// The last sort's rows as parsed: a row that differs from its twin here was changed by hand.
     private var sorted: [DraftTask] = []
     @ObservationIgnored private let parse: @MainActor (String, [Project]) async throws -> [ParsedTask]
     @ObservationIgnored private let pause: Duration
@@ -152,9 +150,18 @@ final class DictateModel {
     }
 
     /// Keeps row ids by position so a re-sort updates rows in place instead of replacing them.
+    /// A row changed by hand survives: it takes the place of the new row with its old parsed title (else the same place).
     private func show(_ next: [DraftTask]) {
-        var next = next
-        for i in next.indices where i < rows.count { next[i].id = rows[i].id }
-        rows = next; sorted = next
+        var merged = next
+        for i in merged.indices where i < rows.count { merged[i].id = rows[i].id }
+        var taken = Set<Int>()
+        for i in rows.indices where i < sorted.count && rows[i] != sorted[i] {
+            let free = merged.indices.filter { !taken.contains($0) }
+            let j = free.first { next[$0].title.localizedCaseInsensitiveCompare(sorted[i].title) == .orderedSame }
+                ?? (free.contains(i) ? i : nil)
+            var kept = rows[i]
+            if let j { kept.id = merged[j].id; merged[j] = kept; taken.insert(j) } else { merged.append(kept) }
+        }
+        rows = merged; sorted = next
     }
 }

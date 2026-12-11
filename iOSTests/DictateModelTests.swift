@@ -95,12 +95,18 @@ import StintData
         #expect(titles() == ["A. B"]) // fallback row
     }
 
-    @Test func editingInReviewSetsEdited() async {
-        model.heard("A"); await model.settled()
+    @Test func sayingMoreKeepsHandEdits() async {
+        model.heard("A. B"); await model.settled()
         model.speechEnded(); await model.settled()
-        #expect(!model.edited)
-        model.rows[0].title = "Changed"
-        #expect(model.edited)
+        let p = UUID()
+        model.rows[0].title = "A changed"; model.rows[1].projectID = p; model.rows[1].checked = false
+        model.phase = .listening
+        model.heard("Z. A. B. C"); await model.settled() // a re-sort that moves A and B
+        #expect(titles() == ["Z", "A changed", "B", "C"])
+        #expect(model.rows[2].projectID == p && !model.rows[2].checked)
+        #expect(Set(model.rows.map(\.id)).count == 4)
+        model.speechEnded(); await model.settled() // edits survive a second sort too
+        #expect(titles() == ["Z", "A changed", "B", "C"])
     }
 
     @Test func saveCreatesSuggestedProjectsOnceAndReusesSameName() throws {
