@@ -5,8 +5,9 @@ import Core
 struct DayLineBar: View {
     let line: DayLine
     var height: CGFloat = 14
-    /// The newest stretch is still growing: yellow, outlined.
+    /// The newest stretch is still growing: yellow, outlined unless `outlined` is off (the phone).
     var running = false
+    var outlined = true
     var ink = Theme.ink
     var ticks = true
     /// Set by the Live Activity: the stretch running since then grows by itself, over this ground.
@@ -48,7 +49,7 @@ struct DayLineBar: View {
     }
 
     @ViewBuilder private func bar(_ now: Bool) -> some View {
-        if now { Theme.signal.overlay(Rectangle().strokeBorder(ink, lineWidth: 2)) } else { ink }
+        if now { Theme.signal.overlay(Rectangle().strokeBorder(outlined ? ink : .clear, lineWidth: 2)) } else { ink }
     }
 
     private var hours: [Date] {

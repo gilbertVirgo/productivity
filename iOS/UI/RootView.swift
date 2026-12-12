@@ -62,7 +62,7 @@ struct RootView: View {
                 case .week:
                     WeekView(windDown: { cover = .windDown })
                         .safeAreaInset(edge: .bottom, spacing: 0) {
-                            nav.padding(.horizontal, 16).background(Theme.paper).overlay(alignment: .top) { Rule() }
+                            nav.background(Theme.paper).overlay(alignment: .top) { Theme.line.frame(height: 1) }
                         }
                 }
             }
@@ -92,24 +92,32 @@ struct RootView: View {
     private var nav: NavRow { NavRow(screen: $screen) { sheet = .settings } }
 }
 
-/// The last row of both screens.
+/// The last row of both screens: a tab bar. Day and Week switch screens; Settings opens its sheet.
+/// The current tab: filled icon, ink, bold. The others: outline icon, soft.
 struct NavRow: View {
     @Binding var screen: Screen
     let settings: () -> Void
     var body: some View {
         HStack(spacing: 0) {
-            tab("Day", .day)
-            tab("Week", .week)
-            Spacer(minLength: 0)
-            Button("Settings", action: settings).buttonStyle(WordStyle(weight: .regular, cue: .opens))
+            tab("Day", "list.bullet.rectangle", on: screen == .day) { screen = .day }
+            tab("Week", "chart.bar", on: screen == .week) { screen = .week }
+            tab("Settings", "gearshape", on: false, action: settings)
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
-    private func tab(_ title: String, _ s: Screen) -> some View {
-        Button { screen = s } label: { Text(title).frame(minWidth: Theme.labelWidth, alignment: .leading) }
-            .buttonStyle(WordStyle(weight: screen == s ? .bold : .regular, cue: .none))
-            .accessibilityAddTraits(screen == s ? .isSelected : [])
+    private func tab(_ title: String, _ symbol: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: on ? symbol + ".fill" : symbol).font(.system(size: 20, weight: on ? .semibold : .regular)).frame(height: 24)
+                Text(title).font(.stint(13, on ? .bold : .regular))
+            }
+            .foregroundStyle(on ? Theme.ink : Theme.soft)
+            .frame(maxWidth: .infinity, minHeight: 49)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 

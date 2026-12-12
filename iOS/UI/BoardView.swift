@@ -56,11 +56,11 @@ struct BoardView: View {
             QuickAddBar(projects: projects, defaultProjectID: board.current?.project?.id ?? sync.running?.projectID,
                         newProject: newProject, speak: { cover = .speak })
             Theme.line.frame(height: 1)
-            nav
+            nav.padding(.horizontal, -16)
         }
         .padding(.horizontal, 16)
         .background(Theme.paper.ignoresSafeArea())
-        .overlay(alignment: .top) { Rule() }
+        .overlay(alignment: .top) { Theme.line.frame(height: 1) }
     }
 
     private func list(_ board: Board) -> some View {
@@ -70,7 +70,7 @@ struct BoardView: View {
                 dayLine.padding(.top, 12).padding(.bottom, 14)
                 prompts
                 if board.active.isEmpty && board.pending.isEmpty && board.doneToday.isEmpty {
-                    Row(opens: true) {
+                    Row(opens: true, thin: true) {
                         Text(projects.isEmpty ? "Add a project in Settings, then add your first task below."
                                               : "Add a task below. Tap a task to start working on it.")
                     }
@@ -84,7 +84,7 @@ struct BoardView: View {
                 .onMove { Board.reorder(board.pending, from: $0, to: $1, now: .now); sync.boardChanged() }
             if !board.doneToday.isEmpty {
                 Button { withAnimation(.easeOut(duration: 0.12)) { showDone.toggle() } } label: {
-                    Row("Done \(board.doneToday.count)", opens: true) {
+                    Row("Done \(board.doneToday.count)", opens: true, thin: true) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) { Text(showDone ? "Hide" : "Show"); Chevron.more(showDone, size: 17) }
                     }
                     .contentShape(Rectangle())
@@ -92,8 +92,8 @@ struct BoardView: View {
                 .buttonStyle(.plain).plainRow()
                 if showDone { ForEach(board.doneToday) { task($0, "") } }
             }
-            StintsRow { openForm(.stints) }.disabled(projects.isEmpty).plainRow()
-            AddTimeRow { openForm(.add) }.disabled(projects.isEmpty).plainRow()
+            // Stints opens from the day line.
+            AddTimeRow(thin: true) { openForm(.add) }.disabled(projects.isEmpty).plainRow()
         }
         .listStyle(.plain)
         .listRowSpacing(0)
@@ -108,23 +108,28 @@ struct BoardView: View {
         // Its own timer, so a tick redraws the line and never the list (see `body` above).
         TimelineView(.everyMinute) { tl in
             let now = max(tl.date, .now), r = sync.running
-            let line = DayLineView(line: sync.dayLine(tasks, now: now), now: now,
-                                   running: r.map { !$0.onBreak && !$0.offTask && !$0.paused && !$0.isStale(at: now) } ?? false, opens: sync.today.isPlanned)
-            if sync.today.isPlanned {
-                Button { cover = .plan } label: { line }.buttonStyle(.plain).accessibilityHint("Shows the picture of today’s plan")
-            } else { line }
+            PhoneDayLine(line: sync.dayLine(tasks, now: now), now: now,
+                         running: r.map { !$0.onBreak && !$0.offTask && !$0.paused && !$0.isStale(at: now) } ?? false,
+                         plan: sync.today.isPlanned ? { cover = .plan } : nil,
+                         stints: projects.isEmpty ? nil : { openForm(.stints) })
         }
     }
 
     /// The plan, once tracking has taken the dial, and the one-time question about reminders.
     @ViewBuilder private var prompts: some View {
         if sync.today.asks, sync.running != nil {
-            Row("Plan", opens: true) { Text("What do you want to get done today?") }
+            Row("Plan", opens: true, thin: true) { Text("What do you want to get done today?") }
             buttons { Button("Plan my day") { cover = .plan }; Button("Skip") { sync.setPlan { $0.skipped = true } } }
         } else if pings.shouldAsk, !sync.today.asks {
-            Row("Reminders", opens: true) {
+            // Its title on top and the words full width under it: too long for the label column.
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Reminders").font(.stint(17, .bold)).accessibilityAddTraits(.isHeader)
                 Text("On weekdays, Stint can remind you to plan your day at \(clock(.morning)) and to wind down at \(clock(.evening)). It also asks if you’re still working after 2 hours on your iPhone.")
+                    .font(.stint(17)).fixedSize(horizontal: false, vertical: true)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 10)
+            .overlay(alignment: .top) { Theme.line.frame(height: 1) }
             buttons { Button("Turn on") { Task { await pings.requestPermission() } }; Button("Not now") { pings.dismissAsk() } }
         }
     }
@@ -178,12 +183,59 @@ struct TaskRow: View {
     let label: String
     var body: some View {
         let done = task.state == .done
-        Row(label, opens: !label.isEmpty) {
+        Row(label, opens: !label.isEmpty, thin: true) {
             Text(task.title).strikethrough(done).foregroundStyle(done ? Theme.soft : Theme.ink)
         } value: {
             Text(task.project?.menuTitle ?? "")
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Total and done, what's left of the day, then the line. The done count opens the plan's picture once there is a plan;
+/// the line opens Stints, with a chevron at its end.
+struct PhoneDayLine: View {
+    let line: DayLine
+    let now: Date
+    let running: Bool
+    let plan: (() -> Void)?
+    let stints: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(spentText(line.focusedSec)).font(.stint(26, .bold)).lineLimit(1).minimumScaleFactor(0.5)
+                Spacer(minLength: 12)
+                VStack(alignment: .trailing, spacing: 0) {
+                    Group {
+                        if let plan {
+                            Button(action: plan) {
+                                HStack(alignment: .firstTextBaseline, spacing: 4) { Text(doneText(line)); Chevron.opens(size: 17) }
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).accessibilityHint("Shows the picture of today’s plan")
+                        } else { Text(doneText(line)) }
+                    }
+                    .font(.stint(17)).lineLimit(1).minimumScaleFactor(0.5)
+                    Text(timeLeft(line, at: now)).font(.stint(15)).foregroundStyle(Theme.soft).lineLimit(1).minimumScaleFactor(0.5)
+                }
+            }
+            Button { stints?() } label: {
+                VStack(spacing: 4) {
+                    HStack(alignment: .bottom, spacing: 6) { DayLineBar(line: line, running: running, outlined: false); Chevron.opens(size: 17).opacity(stints == nil ? 0.4 : 1) }
+                    HStack { Text(clockText(line.from)); Spacer(minLength: 4); Text(clockText(line.to)) }
+                        .font(.stint(15)).lineLimit(1).minimumScaleFactor(0.5).padding(.trailing, 16)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(stints == nil)
+            .accessibilityLabel("Stints")
+            .accessibilityHint("Shows today’s stints, to change their projects")
+        }
+        .foregroundStyle(Theme.ink)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Today: \(spentText(line.focusedSec)) focused, \(doneText(line)), \(timeLeft(line, at: now))")
     }
 }
 

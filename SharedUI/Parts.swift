@@ -183,10 +183,12 @@ struct Heading: View {
 }
 
 /// The two columns everything shares: a 92 pt label, then content, then an optional value on the right.
-/// `opens` draws the group's 2 pt line; other rows get a 1 pt line under the content column only.
+/// `opens` draws the group's 2 pt line, or with `thin` a full-width 1 pt line (the phone's Day list);
+/// other rows get a 1 pt line under the content column only.
 struct Row<Content: View, Value: View>: View {
     let label: String
     var opens = false
+    var thin = false
     var bold: Bool
     #if os(macOS)
     var size: CGFloat = 15
@@ -199,9 +201,9 @@ struct Row<Content: View, Value: View>: View {
     @ViewBuilder var value: Value
     @Environment(\.dynamicTypeSize) private var type
 
-    init(_ label: String = "", opens: Bool = false, bold: Bool? = nil, size: CGFloat? = nil,
+    init(_ label: String = "", opens: Bool = false, thin: Bool = false, bold: Bool? = nil, size: CGFloat? = nil,
          @ViewBuilder content: () -> Content, @ViewBuilder value: () -> Value) {
-        self.label = label; self.opens = opens; self.bold = bold ?? opens
+        self.label = label; self.opens = opens; self.thin = thin; self.bold = bold ?? opens
         self.content = content(); self.value = value()
         if let size { self.size = size }
     }
@@ -220,14 +222,14 @@ struct Row<Content: View, Value: View>: View {
         .foregroundStyle(Theme.ink)
         .padding(.vertical, pad)
         .overlay(alignment: .top) {
-            if opens { Rule() } else { Theme.line.frame(height: 1).padding(.leading, wide ? 0 : Theme.labelWidth) }
+            if opens { if thin { Theme.line.frame(height: 1) } else { Rule() } } else { Theme.line.frame(height: 1).padding(.leading, wide ? 0 : Theme.labelWidth) }
         }
     }
 }
 
 extension Row where Value == EmptyView {
-    init(_ label: String = "", opens: Bool = false, bold: Bool? = nil, size: CGFloat? = nil, @ViewBuilder content: () -> Content) {
-        self.init(label, opens: opens, bold: bold, size: size, content: content) { EmptyView() }
+    init(_ label: String = "", opens: Bool = false, thin: Bool = false, bold: Bool? = nil, size: CGFloat? = nil, @ViewBuilder content: () -> Content) {
+        self.init(label, opens: opens, thin: thin, bold: bold, size: size, content: content) { EmptyView() }
     }
 }
 

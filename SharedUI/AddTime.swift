@@ -181,6 +181,7 @@ extension RunningSession {
 
 /// Opens Add time, at the end of the Day list.
 struct AddTimeRow: View {
+    var thin = false
     let open: () -> Void
     #if os(macOS)
     private let touch: CGFloat = 32
@@ -190,7 +191,7 @@ struct AddTimeRow: View {
     var body: some View {
         Button(action: open) {
             // Over the row, not its value: at accessibility sizes a value goes on its own line.
-            Row(opens: true, bold: false) { Text("Add time").fontWeight(.semibold) }
+            Row(opens: true, thin: thin, bold: false) { Text("Add time").fontWeight(.semibold) }
                 .overlay(alignment: .trailing) {
                     Image(systemName: "chevron.right").font(.stint(15)).foregroundStyle(Theme.ink).accessibilityHidden(true)
                 }
