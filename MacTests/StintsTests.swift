@@ -224,13 +224,13 @@ import StintData
 
     // MARK: in the Day list (T8)
 
-    /// Stints sits just above Add time, on the panel and in the window, and opens the list in place of the tasks.
+    /// The day line opens Stints, on the panel and in the window, in place of the tasks; the line itself stays.
     @Test(arguments: [true, false]) func stintsOpensFromTheDayList(inPanel: Bool) throws {
         let t = AddTimeTests(), (app, _, _, keep) = try t.appState(), s = inPanel ? t.panel(app, keep) : t.window(app, keep)
         let b = s.buttons
-        #expect(b.filter { $0 == "Stints" }.count == 1 && b.firstIndex(of: "Stints")! + 1 == b.firstIndex(of: "Add time"))
+        #expect(b.filter { $0 == "Stints" }.count == 1 && b.firstIndex(of: "Stints")! < b.firstIndex(of: "Add time")!)
         #expect(s.press("Stints") && s.says.contains("Nothing recorded on this day.") && s.buttons.contains("Close"))
-        #expect(!s.buttons.contains("Add time") && !s.buttons.contains("Stints"))
+        #expect(!s.buttons.contains("Add time") && s.buttons.contains("Stints"))
         #expect(s.press("Close") && s.buttons.contains("Stints") && !s.says.contains("Nothing recorded on this day."))
     }
 
