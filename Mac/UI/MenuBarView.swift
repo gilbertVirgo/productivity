@@ -293,11 +293,15 @@ private struct MacTaskRow: View {
                     .underline(hover && !done, color: Theme.ink)
             }
         } value: {
-            if hover && !done && !editing {
-                Button("Done") { Board.complete(task, now: .now); app.tasksChanged() }
-                    .buttonStyle(WordStyle(size: 13, height: 20)).accessibilityLabel("Mark \(task.title) done")
-            } else {
-                Text(task.project?.menuTitle ?? "").frame(minHeight: 20)
+            // Both always laid out, one shown: the column keeps the wider one's width, so hover never rewraps the title.
+            let doneShown = hover && !done && !editing
+            ZStack(alignment: .trailing) {
+                Text(task.project?.menuTitle ?? "").frame(minHeight: 20).opacity(doneShown ? 0 : 1)
+                if !done {
+                    Button("Done") { Board.complete(task, now: .now); app.tasksChanged() }
+                        .buttonStyle(WordStyle(size: 13, height: 20)).accessibilityLabel("Mark \(task.title) done")
+                        .opacity(doneShown ? 1 : 0).disabled(!doneShown).accessibilityHidden(!doneShown)
+                }
             }
         }
         .contentShape(Rectangle())
