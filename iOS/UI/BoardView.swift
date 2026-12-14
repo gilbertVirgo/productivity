@@ -54,7 +54,7 @@ struct BoardView: View {
     private func footer(_ board: Board) -> some View {
         VStack(spacing: 0) {
             QuickAddBar(projects: projects, defaultProjectID: board.current?.project?.id ?? sync.running?.projectID,
-                        newProject: newProject, speak: { cover = .speak })
+                        newProject: newProject)
             Theme.line.frame(height: 1)
             nav.padding(.horizontal, -16)
         }
@@ -327,12 +327,11 @@ struct NowDial: View {
     private func send(_ c: SessionCommand) { Task { await sync.send(c) } }
 }
 
-/// Project, title field, then Speak (or Add while typing). Return adds to the top of Later.
+/// Project, title field, then Add while typing. Return adds to the top of Later. Speak is in the tab bar.
 struct QuickAddBar: View {
     let projects: [Project]
     let defaultProjectID: UUID?
     let newProject: () -> Void
-    let speak: () -> Void
     @Environment(PhoneSync.self) private var sync
     @Environment(\.modelContext) private var ctx
     @State private var title = ""
@@ -367,10 +366,12 @@ struct QuickAddBar: View {
             if focused || !title.isEmpty {
                 Button("Hide") { focused = false }.buttonStyle(WordStyle(weight: .regular)).padding(.leading, 12).opacity(focused ? 1 : 0).disabled(!focused)
             }
-            Button(title.isEmpty ? "Speak" : "Add") { title.isEmpty ? speak() : add() }
-                .buttonStyle(WordStyle()).padding(.leading, 12)
-                .accessibilityLabel(title.isEmpty ? "Speak tasks" : "Add task")
-                .disabled(project == nil && !title.isEmpty)
+            if !title.isEmpty {
+                Button("Add", action: add)
+                    .buttonStyle(WordStyle()).padding(.leading, 12)
+                    .accessibilityLabel("Add task")
+                    .disabled(project == nil)
+            }
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }

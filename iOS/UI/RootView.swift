@@ -89,21 +89,42 @@ struct RootView: View {
         } else { SignInView() }
     }
 
-    private var nav: NavRow { NavRow(screen: $screen) { sheet = .settings } }
+    private var nav: NavRow { NavRow(screen: $screen, speak: { cover = .speak }) { sheet = .settings } }
 }
 
 /// The last row of both screens: a tab bar. Day and Week switch screens; Settings opens its sheet.
 /// The current tab: filled icon, ink, bold. The others: outline icon, soft.
+/// Speak sits between them as an ink key, standing a little proud of the bar: it acts, it doesn't switch.
 struct NavRow: View {
     @Binding var screen: Screen
+    let speak: () -> Void
     let settings: () -> Void
     var body: some View {
         HStack(spacing: 0) {
             tab("Day", "list.bullet.rectangle", on: screen == .day) { screen = .day }
             tab("Week", "chart.bar", on: screen == .week) { screen = .week }
+            speakKey
             tab("Settings", "gearshape", on: false, action: settings)
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+
+    private var speakKey: some View {
+        Button(action: speak) {
+            VStack(spacing: 2) {
+                Image(systemName: "mic.fill").font(.system(size: 22, weight: .semibold)).frame(height: 26)
+                Text("Speak").font(.stint(13, .semibold))
+            }
+            .foregroundStyle(Theme.paper)
+            .frame(width: 64, height: 64)
+            .background(Theme.ink)
+            .offset(y: -10)
+            .frame(maxWidth: .infinity, minHeight: 49)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Speak")
+        .accessibilityHint("Say tasks, or time you’ve already spent")
     }
 
     private func tab(_ title: String, _ symbol: String, on: Bool, action: @escaping () -> Void) -> some View {

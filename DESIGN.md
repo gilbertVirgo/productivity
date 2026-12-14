@@ -40,13 +40,14 @@ No box needed: an underline or a chevron is enough.
 
 | What it does | How it looks |
 |---|---|
-| Does something (Speak, Add, Remove, Sign out, Choose, "since 09:52", Open Stint) | underlined word, in its own colour |
+| Does something (Add, Remove, Sign out, Choose, "since 09:52", Open Stint) | underlined word, in its own colour |
 | Offers a choice (project menu, Yes/No, Turn on/off) | up and down chevrons after the value |
 | Opens a screen or pane (Settings, Friends, Account, project rows, the day line, Stints, Add time) | right chevron |
 | Shows or hides rows (Done 3) | down chevron, up when open |
 | Block buttons, native pickers, toggles, sheets, context and swipe menus, text fields | as the system or the block draws them |
 
 Exceptions: the Day and Week switches (and the Mac's sections) show the current one in bold, no underline; task rows stay plain.
+Speak is the phone's main way in: an ink key with a mic in the middle of the tab bar, on Day and Week. Typing is the field above it.
 A cue never goes where a value already has one. Cues are decoration: VoiceOver reads the control, not them. Chevrons are ink, or
 the colour of the text they follow; on the dial the dial's figure colour; never yellow. Disabled stays at 0.4.
 Share pictures, widgets and the Live Activity have no cues: nothing there is a button.
