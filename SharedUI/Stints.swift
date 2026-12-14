@@ -36,24 +36,6 @@ struct MoveCheck: Equatable {
     }
 }
 
-/// Opens Stints, just above Add time at the end of the Day list.
-struct StintsRow: View {
-    let open: () -> Void
-    #if os(macOS)
-    private let touch: CGFloat = 32
-    #else
-    private let touch: CGFloat = 44
-    #endif
-    var body: some View {
-        Button(action: open) {
-            Row(opens: true, bold: false) { Text("Stints").fontWeight(.semibold) }
-                .overlay(alignment: .trailing) { Chevron.opens().accessibilityHidden(true) }
-                .frame(minHeight: touch, alignment: .top).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
 /// One row per finished stint and added time of a day; each project is a menu (spec §2).
 struct StintsForm: View {
     let projects: [Project]

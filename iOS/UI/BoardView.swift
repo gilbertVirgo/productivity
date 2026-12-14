@@ -108,10 +108,10 @@ struct BoardView: View {
         // Its own timer, so a tick redraws the line and never the list (see `body` above).
         TimelineView(.everyMinute) { tl in
             let now = max(tl.date, .now), r = sync.running
-            PhoneDayLine(line: sync.dayLine(tasks, now: now), now: now,
-                         running: r.map { !$0.onBreak && !$0.offTask && !$0.paused && !$0.isStale(at: now) } ?? false,
-                         plan: sync.today.isPlanned ? { cover = .plan } : nil,
-                         stints: projects.isEmpty ? nil : { openForm(.stints) })
+            DayLineView(line: sync.dayLine(tasks, now: now), now: now,
+                        running: r.map { !$0.onBreak && !$0.offTask && !$0.paused && !$0.isStale(at: now) } ?? false,
+                        plan: sync.today.isPlanned ? { cover = .plan } : nil,
+                        stints: projects.isEmpty ? nil : { openForm(.stints) })
         }
     }
 
@@ -189,53 +189,6 @@ struct TaskRow: View {
             Text(task.project?.menuTitle ?? "")
         }
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// Total and done, what's left of the day, then the line. The done count opens the plan's picture once there is a plan;
-/// the line opens Stints, with a chevron at its end.
-struct PhoneDayLine: View {
-    let line: DayLine
-    let now: Date
-    let running: Bool
-    let plan: (() -> Void)?
-    let stints: (() -> Void)?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(spentText(line.focusedSec)).font(.stint(26, .bold)).lineLimit(1).minimumScaleFactor(0.5)
-                Spacer(minLength: 12)
-                VStack(alignment: .trailing, spacing: 0) {
-                    Group {
-                        if let plan {
-                            Button(action: plan) {
-                                HStack(alignment: .firstTextBaseline, spacing: 4) { Text(doneText(line)); Chevron.opens(size: 17) }
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain).accessibilityHint("Shows the picture of today’s plan")
-                        } else { Text(doneText(line)) }
-                    }
-                    .font(.stint(17)).lineLimit(1).minimumScaleFactor(0.5)
-                    Text(timeLeft(line, at: now)).font(.stint(15)).foregroundStyle(Theme.soft).lineLimit(1).minimumScaleFactor(0.5)
-                }
-            }
-            Button { stints?() } label: {
-                VStack(spacing: 4) {
-                    HStack(alignment: .bottom, spacing: 6) { DayLineBar(line: line, running: running, outlined: false); Chevron.opens(size: 17).opacity(stints == nil ? 0.4 : 1) }
-                    HStack { Text(clockText(line.from)); Spacer(minLength: 4); Text(clockText(line.to)) }
-                        .font(.stint(15)).lineLimit(1).minimumScaleFactor(0.5).padding(.trailing, 16)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(stints == nil)
-            .accessibilityLabel("Stints")
-            .accessibilityHint("Shows today’s stints, to change their projects")
-        }
-        .foregroundStyle(Theme.ink)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Today: \(spentText(line.focusedSec)) focused, \(doneText(line)), \(timeLeft(line, at: now))")
     }
 }
 

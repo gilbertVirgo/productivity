@@ -48,15 +48,15 @@ struct MenuBarView: View {
                     .font(.stint(13)).foregroundStyle(Theme.error).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 12)
             }
-            MacDayLine(tasks: tasks, drawn: drawn).padding(.horizontal, 16).padding(.vertical, 12)
+            MacDayLine(tasks: tasks, drawn: drawn, stints: projects.isEmpty ? nil : { form = .stints }).padding(.horizontal, 16).padding(.vertical, 12)
             // The panel sizes to its content; a ScrollView has no ideal height, so measure what is in it and cap that.
             VStack(spacing: 0) {
                 ScrollView {
-                    MacTaskList(board: board, projects: projects, stints: { form = .stints }) { form = .add }.padding(.horizontal, 16)
+                    MacTaskList(board: board, projects: projects) { form = .add }.padding(.horizontal, 16)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
                 }
                 .frame(height: min(300, max(36, listHeight)))
-                Rule()
+                Theme.line.frame(height: 1)
                 MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.running?.projectID)
                     .padding(.horizontal, 16).frame(height: 44)
             }
@@ -92,17 +92,18 @@ extension View {
     func away(_ on: Bool) -> some View { opacity(on ? 0 : 1).disabled(on).accessibilityHidden(on) }
 }
 
-/// The day line. Its own timer, so a tick of the dial draws neither it nor the list.
+/// The day line; it opens Stints. Its own timer, so a tick of the dial draws neither it nor the list.
 struct MacDayLine: View {
     @Environment(AppState.self) private var app
     let tasks: [TaskItem]
     /// Drawn again when this changes.
     let drawn: Date
+    let stints: (() -> Void)?
     var body: some View {
         TimelineView(.everyMinute) { tl in
             let _ = app.drew("line")
             let now = max(tl.date, drawn, .now)
-            DayLineView(line: app.dayLine(tasks, now: now), now: now, running: app.isFocusing)
+            DayLineView(line: app.dayLine(tasks, now: now), now: now, running: app.isFocusing, stints: stints)
         }
     }
 }
@@ -226,7 +227,6 @@ struct MacTaskList: View {
     @Environment(AppState.self) private var app
     let board: Board
     let projects: [Project]
-    let stints: () -> Void
     let addTime: () -> Void
     @State private var showDone = false
 
@@ -235,13 +235,13 @@ struct MacTaskList: View {
         let next = board.active.filter { $0.id != board.current?.id }
         VStack(spacing: 0) {
             if board.active.isEmpty && board.pending.isEmpty && board.doneToday.isEmpty {
-                Row(opens: true) { Text(projects.isEmpty ? "Add a project in Stint, then add a task below." : "Add a task below. Click a task to work on it.") }
+                Row(opens: true, thin: true) { Text(projects.isEmpty ? "Add a project in Stint, then add a task below." : "Add a task below. Click a task to work on it.") }
             }
             group("Next", next)
             group("Later", board.pending)
             if !board.doneToday.isEmpty {
                 Button { showDone.toggle() } label: {
-                    Row("Done \(board.doneToday.count)", opens: true) {
+                    Row("Done \(board.doneToday.count)", opens: true, thin: true) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) { Text(showDone ? "Hide" : "Show"); Chevron.more(showDone) }
                     }
                     .contentShape(Rectangle())
@@ -249,8 +249,8 @@ struct MacTaskList: View {
                 .buttonStyle(.plain)
                 if showDone { group("", board.doneToday) }
             }
-            StintsRow(open: stints).disabled(projects.isEmpty)
-            AddTimeRow(open: addTime).disabled(projects.isEmpty)
+            // Stints opens from the day line.
+            AddTimeRow(thin: true, open: addTime).disabled(projects.isEmpty)
         }
     }
 
@@ -272,7 +272,7 @@ private struct MacTaskRow: View {
 
     var body: some View {
         let done = task.state == .done
-        Row(label, opens: !label.isEmpty) {
+        Row(label, opens: !label.isEmpty, thin: true) {
             if editing {
                 TextField("Task", text: $title).focused($focused)
                     .onSubmit { Board.retitle(task, title, now: .now); app.tasksChanged(); editing = false }

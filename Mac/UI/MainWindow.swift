@@ -13,16 +13,14 @@ struct MainWindow: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
                 ForEach(MainSection.allCases) { s in
-                    Button { section = s } label: { Text(s.rawValue).frame(maxWidth: .infinity, alignment: .leading) }
-                        .buttonStyle(WordStyle(weight: section == s ? .bold : .regular, cue: .none))
-                        .accessibilityAddTraits(section == s ? .isSelected : [])
+                    tab(s)
                 }
                 Spacer()
             }
             .padding(.horizontal, 16).padding(.top, 48).frame(width: 140)
-            Theme.ink.frame(width: 2)
+            Theme.line.frame(width: 1)
             Group {
                 switch section {
                 case .day: DayScreen()
@@ -35,6 +33,27 @@ struct MainWindow: View {
         .ignoresSafeArea()
         .frame(minWidth: 900, minHeight: 600)
         .stintLook()
+    }
+
+    /// Drawn like the phone's tab bar: icon and word; the current one filled, ink, bold, the others soft.
+    private func tab(_ s: MainSection) -> some View {
+        let on = section == s
+        let symbol = switch s {
+        case .day: "list.bullet.rectangle"
+        case .week: "chart.bar"
+        case .settings: "gearshape"
+        }
+        return Button { section = s } label: {
+            HStack(spacing: 10) {
+                Image(systemName: on ? symbol + ".fill" : symbol).font(.system(size: 16, weight: on ? .semibold : .regular)).frame(width: 20)
+                Text(s.rawValue).font(.stint(15, on ? .bold : .regular))
+            }
+            .foregroundStyle(on ? Theme.ink : Theme.soft)
+            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -57,11 +76,11 @@ private struct DayScreen: View {
         let board = Board.make(tasks: tasks, trackedProjectID: app.running?.projectID, now: max(drawn, .now), calendar: PeriodCalendar(timeZone: .current))
         VStack(spacing: 0) {
             MacDial(current: board.current, projects: projects, size: 176, top: 28) { form = app.earlier.map { .earlier($0.id) } }
-            MacDayLine(tasks: tasks, drawn: drawn).padding(16)
+            MacDayLine(tasks: tasks, drawn: drawn, stints: projects.isEmpty ? nil : { form = .stints }).padding(16)
             ZStack {
                 VStack(spacing: 0) {
-                    ScrollView { MacTaskList(board: board, projects: projects, stints: { form = .stints }) { form = .add }.padding(.horizontal, 16) }
-                    Rule()
+                    ScrollView { MacTaskList(board: board, projects: projects) { form = .add }.padding(.horizontal, 16) }
+                    Theme.line.frame(height: 1)
                     MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.running?.projectID)
                         .padding(.horizontal, 16).frame(height: 48)
                 }

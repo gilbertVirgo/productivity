@@ -60,18 +60,20 @@ struct DayLineBar: View {
     }
 }
 
-/// Total, done, the line, and what's left of the day.
+/// Total and done, what's left of the day, then the line, which opens Stints (a chevron at its end).
 struct DayLineView: View {
     let line: DayLine
     let now: Date
-    var running = false
-    /// Pressing it opens a screen: a chevron after the done count says so.
-    var opens = false
-    /// For large text sizes. Not on the Mac: shrinking text here sends AppKit into an endless layout pass.
+    let running: Bool
+    /// The done count opens the plan's picture (the phone, once there is a plan).
+    var plan: (() -> Void)? = nil
+    /// The line opens Stints; nil while there are no projects.
+    let stints: (() -> Void)?
     #if os(macOS)
-    private let shrink: CGFloat = 1
+    // Shrinking text here sends AppKit into an endless layout pass.
+    private let shrink: CGFloat = 1, chevron: CGFloat = 15
     #else
-    private let shrink: CGFloat = 0.5
+    private let shrink: CGFloat = 0.5, chevron: CGFloat = 17
     #endif
 
     var body: some View {
@@ -79,18 +81,35 @@ struct DayLineView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(spentText(line.focusedSec)).font(.stint(26, .bold)).lineLimit(1).minimumScaleFactor(shrink)
                 Spacer(minLength: 12)
-                Text(doneText(line)).font(.stint(17)).lineLimit(1).minimumScaleFactor(shrink)
-                if opens { Chevron.opens(size: 17) }
+                VStack(alignment: .trailing, spacing: 0) {
+                    Group {
+                        if let plan {
+                            Button(action: plan) {
+                                HStack(alignment: .firstTextBaseline, spacing: 4) { Text(doneText(line)); Chevron.opens(size: 17) }
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).accessibilityHint("Shows the picture of today’s plan")
+                        } else { Text(doneText(line)) }
+                    }
+                    .font(.stint(17)).lineLimit(1).minimumScaleFactor(shrink)
+                    Text(timeLeft(line, at: now)).font(.stint(15)).foregroundStyle(Theme.soft).lineLimit(1).minimumScaleFactor(shrink)
+                }
             }
-            DayLineBar(line: line, running: running)
-            HStack {
-                Text(clockText(line.from)); Spacer(minLength: 4); Text(timeLeft(line, at: now)); Spacer(minLength: 4); Text(clockText(line.to))
+            Button { stints?() } label: {
+                VStack(spacing: 4) {
+                    HStack(alignment: .bottom, spacing: 6) { DayLineBar(line: line, running: running, outlined: false); Chevron.opens(size: chevron).opacity(stints == nil ? 0.4 : 1) }
+                    HStack { Text(clockText(line.from)); Spacer(minLength: 4); Text(clockText(line.to)) }
+                        .font(.stint(15)).lineLimit(1).minimumScaleFactor(shrink).padding(.trailing, chevron - 1)
+                }
+                .contentShape(Rectangle())
             }
-            .font(.stint(15)).lineLimit(1).minimumScaleFactor(shrink)
+            .buttonStyle(.plain)
+            .disabled(stints == nil)
+            .accessibilityLabel("Stints")
+            .accessibilityHint("Shows today’s stints, to change their projects")
         }
         .foregroundStyle(Theme.ink)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("Today: \(spentText(line.focusedSec)) focused, \(doneText(line)), \(timeLeft(line, at: now))")
     }
 }
