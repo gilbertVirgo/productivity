@@ -59,8 +59,8 @@ struct MenuBarView: View {
                 .frame(height: min(300, max(36, listHeight)))
                 Theme.line.frame(height: 1)
                 HStack(spacing: 0) {
-                    MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.running?.projectID).padding(.leading, 16)
-                    SpeakKey { form = nil; speaking = true }.disabled(projects.isEmpty)
+                    MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.running?.projectID) { form = nil; speaking = true }
+                        .padding(.leading, 16)
                 }
                 .frame(height: 44)
             }
@@ -334,12 +334,15 @@ private struct TaskMenu: View {
     }
 }
 
-/// Project menu + field. Return adds the task to the top of Later.
+/// Project menu + field. Return or Add puts the task at the top of Later.
+/// With a speak action the row ends in the Speak key; once there is text, Add takes its place
+/// and Speak shrinks to a mic square, so the reflex click at the end of the row adds.
 struct MacQuickAdd: View {
     @Environment(AppState.self) private var app
     @Environment(\.modelContext) private var ctx
     let projects: [Project]
     let defaultProjectID: UUID?
+    var speak: (() -> Void)? = nil
     @State private var title = ""
     @State private var chosen: UUID?
 
@@ -358,16 +361,39 @@ struct MacQuickAdd: View {
                 }
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-            .frame(width: Theme.labelWidth, alignment: .leading)
+            .fixedSize().frame(minWidth: Theme.labelWidth - 12, alignment: .leading).padding(.trailing, 12)
             .disabled(projects.isEmpty)
             .accessibilityLabel("Project for new task: \(project?.name ?? "none")")
             TextField("Add a task", text: $title, prompt: Text("Add a task").foregroundStyle(Theme.soft))
                 .font(.stint(15))
-                .onSubmit {
-                    guard let p = project, Board.add(title: title, project: p, in: ctx, now: .now) != nil else { return }
-                    title = ""; chosen = nil
-                    app.tasksChanged()
+                .onSubmit(add)
+            if typed {
+                Button(action: add) { HStack(spacing: 6) { Text("Add"); Image(systemName: "return").accessibilityHidden(true) } }
+                    .buttonStyle(WordStyle(size: 15)).padding(.leading, 16).padding(.trailing, speak == nil ? 0 : 16)
+                    .accessibilityLabel("Add task")
+            }
+            if let speak {
+                if typed {
+                    Button(action: speak) {
+                        Image(systemName: "mic.fill").font(.system(size: 15)).foregroundStyle(Theme.ink)
+                            .frame(width: 44, height: 44)
+                            .overlay(alignment: .leading) { Theme.ink.frame(width: 2) }
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).help("Say what needs doing").accessibilityLabel("Speak")
+                    .disabled(projects.isEmpty)
+                } else {
+                    SpeakKey(action: speak).disabled(projects.isEmpty)
                 }
+            }
         }
+    }
+
+    private var typed: Bool { !title.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    private func add() {
+        guard let p = project, Board.add(title: title, project: p, in: ctx, now: .now) != nil else { return }
+        title = ""; chosen = nil
+        app.tasksChanged()
     }
 }

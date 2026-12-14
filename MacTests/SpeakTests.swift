@@ -54,4 +54,19 @@ import StintData
         #expect(s.press("Speak") && s.press("Cancel") && s.buttons.contains("Speak") && !s.says.contains("Book the dentist"))
         #expect(try keep.mainContext.fetch(FetchDescriptor<TaskItem>()).isEmpty)
     }
+
+    /// Option C (2026-12-14): typing turns the row's end into Add, Speak shrinks to a mic; the reflex click adds.
+    @Test func typingTurnsTheEndOfTheRowIntoAdd() throws {
+        let keep = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        keep.mainContext.insert(Project(name: "Admin")); try keep.mainContext.save()
+        let app = AppState(context: keep.mainContext), sync = SyncCoordinator(app: app, context: keep.mainContext)
+        let s = Screen(MenuBarView().environment(app).environment(sync).modelContainer(keep), width: 400)
+        #expect(!s.buttons.contains("Add task") && s.buttons.contains("Speak"))
+        s.type("Book venue", in: "Add a task")
+        shot(s, "panel-typing")
+        #expect(s.buttons.contains("Add task") && s.buttons.filter { $0 == "Speak" }.count == 1)
+        #expect(s.press("Add task"))
+        #expect(try keep.mainContext.fetch(FetchDescriptor<TaskItem>()).map(\.title) == ["Book venue"])
+        #expect(!s.buttons.contains("Add task") && s.written.contains(""))
+    }
 }
