@@ -174,6 +174,14 @@ final class SyncCoordinator {
         try await engine.revokeShareLink(id: link.id)
     }
 
+    /// Sorts what was said into tasks, recognising ones already on the board, as the phone's Speak does.
+    func parsePlan(_ transcript: String, projects: [Project]) async throws -> [ParsedTask] {
+        guard let engine, let ctx, userID != nil else { throw NotSignedIn() }
+        func open() -> [TaskItem] { DayPlanning.open((try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? []) }
+        let parsed = try await engine.parseTasks(transcript: transcript, projects: projects, board: open())
+        return DayPlanning.match(parsed, open: open())
+    }
+
     func syncSoon() {
         guard userID != nil else { return }
         debounce?.cancel()

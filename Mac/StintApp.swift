@@ -31,7 +31,7 @@ struct StintApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuBarView().environment(app)
+            MenuBarView().environment(app).environment(sync)
         } label: {
             MenuBarLabel().environment(app)
         }

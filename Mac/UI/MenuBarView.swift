@@ -35,6 +35,7 @@ struct MenuBarView: View {
     @State private var listHeight: CGFloat = 120
     @State private var formHeight: CGFloat = 300
     @State private var form: TimeForm?
+    @State private var speaking = false
     @State private var drawn = Date.now
 
     var body: some View {
@@ -57,15 +58,24 @@ struct MenuBarView: View {
                 }
                 .frame(height: min(300, max(36, listHeight)))
                 Theme.line.frame(height: 1)
-                MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.running?.projectID)
-                    .padding(.horizontal, 16).frame(height: 44)
+                HStack(spacing: 0) {
+                    MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.running?.projectID).padding(.leading, 16)
+                    SpeakKey { form = nil; speaking = true }.disabled(projects.isEmpty)
+                }
+                .frame(height: 44)
             }
-            .frame(height: form == nil ? nil : 0, alignment: .top).clipped()
-            .away(form != nil)
+            .frame(height: form == nil && !speaking ? nil : 0, alignment: .top).clipped()
+            .away(form != nil || speaking)
             // In place of the list: a sheet would close the panel.
             if let form {
                 ScrollView {
                     MacTimeForm(form: form, projects: projects) { self.form = nil }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { formHeight = $0 }
+                }
+                .frame(height: min(420, max(36, formHeight)))
+            } else if speaking {
+                ScrollView {
+                    MacSpeakForm(projects: projects) { speaking = false }.padding(.horizontal, 16)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { formHeight = $0 }
                 }
                 .frame(height: min(420, max(36, formHeight)))
@@ -82,7 +92,8 @@ struct MenuBarView: View {
         .frame(width: 400)
         .stintLook()
         .onAppear { app.now = Date(); drawn = app.now }
-        .onDisappear { form = nil } // the panel keeps its state while closed: the next time it opens, that would be out of date
+        .onChange(of: form) { _, f in if f != nil { speaking = false } }
+        .onDisappear { form = nil; speaking = false } // the panel keeps its state while closed: the next time it opens, that would be out of date
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in drawn = .now }
     }
 }

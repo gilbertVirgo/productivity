@@ -10,11 +10,14 @@ enum MainSection: String, CaseIterable, Identifiable {
 
 struct MainWindow: View {
     @State private var section = MainSection.day
+    @State private var speaking = false
 
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(MainSection.allCases) { s in
+                    // Day, Week, Speak, Settings: the phone's tab bar. Speak acts; it isn't a place.
+                    if s == .settings { SpeakKey(width: nil) { section = .day; speaking = true }.padding(.vertical, 8) }
                     tab(s)
                 }
                 Spacer()
@@ -23,7 +26,7 @@ struct MainWindow: View {
             Theme.line.frame(width: 1)
             Group {
                 switch section {
-                case .day: DayScreen()
+                case .day: DayScreen(speaking: $speaking)
                 case .week: WeekScreen()
                 case .settings: SettingsScreen()
                 }
@@ -68,6 +71,7 @@ private struct DayScreen: View {
     @Environment(AppState.self) private var app
     @Query private var tasks: [TaskItem]
     @Query(filter: #Predicate<Project> { $0.archivedAt == nil }, sort: \Project.name) private var projects: [Project]
+    @Binding var speaking: Bool
     @State private var form: TimeForm?
     @State private var drawn = Date.now
 
@@ -84,12 +88,15 @@ private struct DayScreen: View {
                     MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.running?.projectID)
                         .padding(.horizontal, 16).frame(height: 48)
                 }
-                .away(form != nil)
+                .away(form != nil || speaking)
                 if let form { ScrollView { MacTimeForm(form: form, projects: projects) { self.form = nil } } }
+                else if speaking { ScrollView { MacSpeakForm(projects: projects) { speaking = false }.padding(.horizontal, 16).frame(maxWidth: 592, alignment: .leading) }.frame(maxWidth: .infinity, alignment: .leading) }
             }
         }
         .onAppear { app.now = Date(); drawn = app.now }
-        .onDisappear { form = nil } // a closed window keeps its state too
+        .onChange(of: form) { _, f in if f != nil { speaking = false } }
+        .onChange(of: speaking) { _, on in if on { form = nil } }
+        .onDisappear { form = nil; speaking = false } // a closed window keeps its state too
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in drawn = .now }
     }
 }
