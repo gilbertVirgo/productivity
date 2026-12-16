@@ -576,9 +576,25 @@ final class AppState: TimelineSource {
         run(checkpoint: false) { $0.tick(at: .now) }
         tickSuggest(at: now)
         ticks += 1
-        if ticks % 15 == 0 { checkpoint() }
+        if ticks % 15 == 0 { checkpoint(); followPlannedBreaks() }
         checkBreakAllowance()
     }
+
+    /// A planned break starts and ends the break of a stint tracked here (spec §4.2).
+    private func followPlannedBreaks() {
+        let now = Date(), after = breaksCheckedAt
+        breaksCheckedAt = now
+        guard let e = tracker.engine else { return }
+        let breaks = (Planning.record(ctx, day: now)?.breaks ?? []).map { (start: $0.start, minutes: $0.minutes) }
+        switch Planned.breakEdge(breaks, after: after, now: now) {
+        case .start? where !e.onBreak: takeBreak()
+        case .end? where e.onBreak: resume()
+        default: break
+        }
+    }
+    @ObservationIgnored private var breaksCheckedAt = Date()
+    /// The conversation open in the window, if any (spec §4.2).
+    var talk: TalkMode?
 
     private func checkpoint() {
         guard let e = tracker.engine, let r = record else { return }

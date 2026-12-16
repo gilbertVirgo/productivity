@@ -46,8 +46,15 @@ public struct PlanRequest: Encodable, Sendable {
 }
 
 extension SyncEngine {
-    /// Calls the `plan-day` edge function with the signed-in user's token. Throws on any non-2xx (503: no AI key).
+    /// Calls the `plan-day` edge function with the signed-in user's token. Throws on any non-2xx; `PlanningUnavailable` when
+    /// the server has no AI key (503).
     public func planDay(_ request: PlanRequest) async throws -> PlanReply {
-        try await client.functions.invoke("plan-day", options: FunctionInvokeOptions(body: request), decoder: JSONDecoder())
+        do { return try await client.functions.invoke("plan-day", options: FunctionInvokeOptions(body: request), decoder: JSONDecoder()) }
+        catch FunctionsError.httpError(code: 503, _) { throw PlanningUnavailable() }
     }
+}
+
+public struct PlanningUnavailable: LocalizedError {
+    public init() {}
+    public var errorDescription: String? { "Planning by talking isn’t available. Drag tasks onto the day instead." }
 }

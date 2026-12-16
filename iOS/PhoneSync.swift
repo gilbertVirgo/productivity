@@ -25,7 +25,6 @@ final class PhoneSync {
     private(set) var shownStart: Date?
     var snapshot: WidgetSnapshot?
     @ObservationIgnored private var feed = SessionFeed()
-    private var plan: DayPlan?
     /// Focused stretches of today's closed sessions; the running one is added as it is drawn.
     private var closedStretches: [DayLine.Stretch] = []
     /// "Waiting for your Mac…" while a command is pending; afterwards the rejection or "Mac not reachable".
@@ -57,7 +56,6 @@ final class PhoneSync {
 
     init(context: ModelContext, defaults: UserDefaults = .standard, info: [String: Any]? = Bundle.main.infoDictionary) {
         ctx = context; self.defaults = defaults
-        plan = defaults.data(forKey: DayPlan.defaultsKey).flatMap { try? JSONDecoder().decode(DayPlan.self, from: $0) }
         client = SyncConfig.client(info: info)
         engine = client.map { SyncEngine(client: $0, context: context, defaults: defaults, pushesProfile: false, device: Ledger.phone) }
         feed = defaults.data(forKey: Self.feedKey).flatMap { try? JSONDecoder().decode(SessionFeed.self, from: $0) } ?? SessionFeed()
@@ -84,7 +82,7 @@ final class PhoneSync {
         case .claim: defaults.set(user.id.uuidString, forKey: Self.ownerKey)
         case .mismatch: // another account's cache: never mix it into this one
             do { try Self.wipe(ctx, defaults: defaults) } catch { Self.log.error("wipe: \(error.localizedDescription, privacy: .public)") }
-            snapshot = nil; running = nil; plan = nil; closedStretches = []; feed = SessionFeed(); publish()
+            snapshot = nil; running = nil; closedStretches = []; feed = SessionFeed(); publish()
             defaults.set(user.id.uuidString, forKey: Self.ownerKey)
         }
         state = .signedIn(email: user.email ?? ""); userID = user.id
@@ -157,7 +155,7 @@ final class PhoneSync {
         try? await client?.auth.signOut()
         while syncing { try? await Task.sleep(for: .milliseconds(50)) }
         do { try Self.wipe(ctx, defaults: defaults) } catch { Self.log.error("wipe: \(error.localizedDescription, privacy: .public)") }
-        running = nil; snapshot = nil; plan = nil; closedStretches = []; feed = SessionFeed(); lastSync = nil; lastError = nil; commandStatus = nil
+        running = nil; snapshot = nil; closedStretches = []; feed = SessionFeed(); lastSync = nil; lastError = nil; commandStatus = nil
         await live.reconcile(running: nil, project: nil, now: .now, force: true) // the last account's activity ends
         live.forgetActivity()
         publish()
@@ -172,7 +170,7 @@ final class PhoneSync {
         for t in StintSchema.models { try clear(t) }
         try ctx.save()
         for k in defaults.dictionaryRepresentation().keys where k.hasPrefix("sync.watermark.") { defaults.removeObject(forKey: k) }
-        for k in ["profileUpdatedAt", "displayName", "breakAllowanceMin", deviceIDKey, DayPlan.defaultsKey, feedKey, pendingKey] { defaults.removeObject(forKey: k) }
+        for k in ["profileUpdatedAt", "displayName", "breakAllowanceMin", deviceIDKey, feedKey, pendingKey] { defaults.removeObject(forKey: k) }
     }
 
     // MARK: sync
@@ -225,24 +223,14 @@ final class PhoneSync {
         await live.reconcile(running: run, project: project, taskTitle: title, dayRev: snapshot?.day.map(Self.rev), lead: lead, now: .now)
     }
 
-    /// Today's plan; blank when the stored one is for another day.
-    var today: DayPlan { DayPlan.today(plan, now: .now, calendar: cal) }
-
-    func setPlan(_ edit: (inout DayPlan) -> Void) {
-        var p = today
-        edit(&p)
-        plan = p
-        defaults.set(try? JSONEncoder().encode(p), forKey: DayPlan.defaultsKey)
-        publishDay()
-    }
-
-    /// Sorts what was said into tasks, recognising ones already on the board (spec 2026-11-30 §4).
-    func parsePlan(_ transcript: String, projects: [Project]) async throws -> [ParsedTask] {
+    /// Plans by talking (spec 2026-12-15 §4.2).
+    func planDay(_ r: PlanRequest) async throws -> PlanReply {
         guard let engine, userID != nil else { throw NotSignedIn() }
-        func open() -> [TaskItem] { DayPlanning.open((try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? []) }
-        let parsed = try await engine.parseTasks(transcript: transcript, projects: projects, board: open())
-        return DayPlanning.match(parsed, open: open())
+        return try await engine.planDay(r)
     }
+
+    /// Every stint the feed knows: its task and focused seconds, for usual lengths.
+    var pastStints: [(taskID: UUID?, sec: Int)] { feed.rows.map { ($0.firstTaskID, $0.focusedSec) } }
 
     func syncSoon() {
         guard userID != nil else { return }
@@ -416,7 +404,8 @@ final class PhoneSync {
     /// The day as a line (spec 2026-11-30 day line).
     func dayLine(_ tasks: [TaskItem], now: Date = .now) -> DayLine {
         let board = board(tasks, now: now)
-        let n = DayPlanning.counts(DayPlan.today(plan, now: now, calendar: cal), tasks: tasks, board: board)
+        // Done today, and what is still planned for today.
+        let n = (done: board.doneToday.count, total: board.doneToday.count + Planning.planned(ctx, day: now).count)
         let live = running.map { $0.stretches(at: now, colorHex: colorHex($0.firstTaskID, $0.projectID)) } ?? []
         func minute(_ p: Ping) -> Int { defaults.object(forKey: p.minuteKey) as? Int ?? p.defaultMinute }
         return DayLine.make(stretches: closedStretches + live, ticks: board.doneToday.compactMap(\.doneAt), done: n.done, total: n.total,
@@ -700,6 +689,10 @@ extension PhoneSync: TimelineSource {
 
     func stopRunning() { Task { await send(.stop) } }
     func tasksChanged() { boardChanged() }
+    func plannedBreak(_ e: Planned.BreakEdge) {
+        guard let r = running, r.onPhone, r.onBreak == (e == .end) else { return }
+        Task { await send(e == .start ? .breakStart : .breakEnd) }
+    }
     func show(day: Date?) { stintsDay = day }
 }
 

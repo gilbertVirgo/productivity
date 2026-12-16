@@ -25,18 +25,4 @@ import StintData
         #expect(Ping.response(action: UNNotificationDismissActionIdentifier, sent: now, now: now) == .ignore)
         #expect(Ping.response(action: Ping.openAction, sent: yesterday, now: now) == .ignore)
     }
-
-    @Test func planPersistsAndWipeClearsIt() throws {
-        let c = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        PhoneSyncTests.containers.append(c)
-        let d = UserDefaults(suiteName: "pings-\(UUID())")!
-        let id = UUID()
-        PhoneSync(context: c.mainContext, defaults: d, info: [:]).setPlan { $0.taskIDs = [id] }
-        let again = PhoneSync(context: c.mainContext, defaults: d, info: [:])
-        #expect(again.today.taskIDs == [id])
-        again.setPlan { $0.finished = true }
-        #expect(again.today.taskIDs == [id] && again.today.finished)
-        try PhoneSync.wipe(c.mainContext, defaults: d)
-        #expect(PhoneSync(context: c.mainContext, defaults: d, info: [:]).today.asks)
-    }
 }

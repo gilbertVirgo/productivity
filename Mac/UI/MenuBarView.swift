@@ -30,9 +30,6 @@ struct MenuBarLabel: View {
 struct MenuBarView: View {
     @Environment(AppState.self) private var app
     @Environment(\.openWindow) private var openWindow
-    @Query(filter: #Predicate<Project> { $0.archivedAt == nil }, sort: \Project.name) private var projects: [Project]
-    @State private var speaking = false
-    @State private var formHeight: CGFloat = 300
 
     var body: some View {
         VStack(spacing: 0) {
@@ -42,22 +39,14 @@ struct MenuBarView: View {
                     .font(.stint(13)).foregroundStyle(Theme.error).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 12)
             }
-            if speaking {
-                // In place of the timeline: a sheet would close the panel.
-                ScrollView {
-                    MacSpeakForm(projects: projects) { speaking = false }.padding(.horizontal, 16)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { formHeight = $0 }
-                }
-                .frame(height: min(440, max(36, formHeight)))
-            } else {
-                TimelineView(.everyMinute) { tl in
-                    let now = max(tl.date, .now)
-                    DayTimeline(model: DayModel.make(app, day: now, all: false), running: app.runningBar(at: now), day: now, now: now, scale: 108,
-                                name: name, interactive: false, selection: .constant(nil), squeeze: .constant(nil), around: 4 * 3600)
-                }
-                .padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 10)
-                SpeakKey(height: 56) { speaking = true }
+            TimelineView(.everyMinute) { tl in
+                let now = max(tl.date, .now)
+                DayTimeline(model: DayModel.make(app, day: now, all: false), running: app.runningBar(at: now), day: now, now: now, scale: 108,
+                            name: name, interactive: false, selection: .constant(nil), squeeze: .constant(nil), around: 4 * 3600)
             }
+            .padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 10)
+            // The conversation needs the window: the panel would close as soon as it lost focus.
+            SpeakKey(height: 56) { app.talk = .plan; NSApp.activate(); openWindow(id: "main") }
             HStack(spacing: 16) {
                 Text(app.hotkeyUnavailable ? "Switch shortcut is taken by another app" : "Switch: ⌃⌥Space").font(.stint(13)).foregroundStyle(Theme.soft)
                 Spacer()
@@ -69,7 +58,6 @@ struct MenuBarView: View {
         .frame(width: 360)
         .stintLook()
         .onAppear { app.now = Date() }
-        .onDisappear { speaking = false } // the panel keeps its state while closed: the next time it opens, that would be out of date
     }
 
     private func name(_ task: UUID?, _ group: UUID?) -> String {
@@ -100,7 +88,7 @@ struct MacStrip: View {
                     stop
                 }
             } else {
-                Strip(tone: .signal, title: t.shownTitle, group: group, figure: runningText(says?.sec ?? 0)) {
+                Strip(tone: .signal, title: t.shownTitle, group: group, figure: runningText(says?.sec ?? 0, of: t)) {
                     Button("Break") { app.takeBreak() }
                     stop
                 }

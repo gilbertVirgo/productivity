@@ -79,4 +79,12 @@ import Testing
         #expect(Planned.past("2026-12-16 13:30", "2026-12-16 14:10", calendar: cal)?.duration == 2400)
         #expect(Planned.past("2026-12-16 14:10", "2026-12-16 13:30", calendar: cal) == nil)
     }
+
+    @Test func plannedBreaksStartAndEndTracking() {
+        let t = Date(timeIntervalSince1970: 10_000_000), lunch = [(start: t, minutes: 45)]
+        #expect(Planned.breakEdge(lunch, after: t - 1, now: t) == .start)
+        #expect(Planned.breakEdge(lunch, after: t, now: t + 60) == nil)
+        #expect(Planned.breakEdge(lunch, after: t + 2699, now: t + 2700) == .end)
+        #expect(Planned.breakEdge(lunch, after: t - 60, now: t + 3600) == nil) // slept through it
+    }
 }

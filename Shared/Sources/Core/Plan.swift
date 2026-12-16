@@ -146,6 +146,15 @@ public enum Planned {
         blocks.filter { $0.id != running && $0.start.addingTimeInterval(Double($0.minutes) * 60) <= now }.map(\.id)
     }
 
+    public enum BreakEdge: Sendable { case start, end }
+    /// A planned break that began or ended since `after`: tracking goes on break, or comes back (spec §4.2). One slept
+    /// through whole does nothing.
+    public static func breakEdge(_ breaks: [(start: Date, minutes: Int)], after: Date, now: Date) -> BreakEdge? {
+        let within = { (d: Date) in d > after && d <= now }
+        if breaks.contains(where: { within($0.start) && $0.start.addingTimeInterval(Double($0.minutes) * 60) > now }) { return .start }
+        return breaks.contains(where: { within($0.start.addingTimeInterval(Double($0.minutes) * 60)) && !within($0.start) }) ? .end : nil
+    }
+
     /// Minutes from midnight of `d`'s day, and back.
     public static func minute(_ d: Date, calendar: Calendar = .current) -> Int {
         Int(d.timeIntervalSince(calendar.startOfDay(for: d)) / 60)

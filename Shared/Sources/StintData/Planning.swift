@@ -6,7 +6,7 @@ import Core
 /// A block is a task's `plannedAt` and `estimateMin` (30 when nil); hours and breaks are the day's `DayPlanRecord`.
 @MainActor
 public enum Planning {
-    public static let defaultMinutes = 30
+    public nonisolated static let defaultMinutes = 30
 
     /// Local `yyyy-MM-dd`.
     public static func key(_ day: Date, calendar: Calendar = .current) -> String {

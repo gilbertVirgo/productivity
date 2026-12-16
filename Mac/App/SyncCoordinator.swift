@@ -147,12 +147,10 @@ final class SyncCoordinator {
 
     // MARK: sync
 
-    /// Sorts what was said into tasks, recognising ones already on the board, as the phone's Speak does.
-    func parsePlan(_ transcript: String, projects: [Project]) async throws -> [ParsedTask] {
-        guard let engine, let ctx, userID != nil else { throw NotSignedIn() }
-        func open() -> [TaskItem] { DayPlanning.open((try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? []) }
-        let parsed = try await engine.parseTasks(transcript: transcript, projects: projects, board: open())
-        return DayPlanning.match(parsed, open: open())
+    /// Plans by talking (spec 2026-12-15 §4.2).
+    func planDay(_ r: PlanRequest) async throws -> PlanReply {
+        guard let engine, userID != nil else { throw NotSignedIn() }
+        return try await engine.planDay(r)
     }
 
     func syncSoon() {

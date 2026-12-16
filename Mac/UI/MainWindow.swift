@@ -3,27 +3,33 @@ import SwiftUI
 import SwiftData
 import Core
 
-/// The window: the day's timeline, full width, no sidebar (decision 57). Speak opens as a right-hand column.
+/// The window: the day's timeline, full width, no sidebar (decision 57). The conversation opens as a right-hand column.
 struct MainWindow: View {
     @Environment(AppState.self) private var app
+    @Environment(SyncCoordinator.self) private var sync
     @Environment(\.openSettings) private var openSettings
-    @Query(filter: #Predicate<Project> { $0.archivedAt == nil }, sort: \Project.name) private var projects: [Project]
-    @State private var speaking = false
+    @State private var talk: TalkModel?
 
     var body: some View {
         HStack(spacing: 0) {
-            DayScreen(source: app, settings: { openSettings() }, openSpeak: { speaking = true }) { MacStrip() }
+            DayScreen(source: app, settings: { openSettings() }, openSpeak: { app.talk = .plan }, talking: talk != nil) { MacStrip() }
                 .padding(.top, 28) // the window's own buttons
                 .frame(maxWidth: .infinity)
-            if speaking {
+            if let talk {
                 Theme.line.frame(width: 1)
-                ScrollView { MacSpeakForm(projects: projects) { speaking = false }.padding(16) }.frame(width: 400).padding(.top, 28)
+                TalkView(model: talk, thread: true, close: { app.talk = nil }).frame(width: 400).padding(.top, 28)
             }
         }
         .ignoresSafeArea()
         .frame(minWidth: 720, minHeight: 600)
         .stintLook()
         .onAppear { app.now = Date() }
+        .onChange(of: app.talk, initial: true) { _, mode in
+            talk = mode.map { [app, sync] in
+                TalkModel(mode: $0, source: app, ask: { try await sync.planDay($0) },
+                          stints: { ((try? app.context.fetch(FetchDescriptor<SessionRecord>())) ?? []).map { ($0.firstTaskID, $0.focusedSec) } })
+            }
+        }
     }
 }
 

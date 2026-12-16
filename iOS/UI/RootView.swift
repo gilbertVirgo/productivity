@@ -1,19 +1,18 @@
 import SwiftUI
+import SwiftData
 import StintData
 import Core
 
-/// The morning reminder's plan (or its picture), and Speak, which adds tasks to whatever is there already.
-enum Cover: String, Identifiable { case plan, speak; var id: String { rawValue } }
-
-/// One screen, the day's timeline (decision 47). Settings is a sheet from the gear; speaking and planning are full-screen covers.
+/// One screen, the day's timeline (decision 47). Settings is a sheet from the gear; Speak and the reminders open the
+/// conversation over the lower half; winding down can end with the day's picture.
 struct RootView: View {
     @Environment(PhoneSync.self) private var sync
     @Environment(Pings.self) private var pings
-    @State private var cover: Cover?
+    @Environment(\.modelContext) private var ctx
+    @State private var talk: TalkModel?
     @State private var settings = false
+    @State private var picture = false
     private var signedIn: Bool { if case .signedIn = sync.state { true } else { false } }
-    /// A reminder waits while someone is dictating.
-    private var waits: Bool { pings.busy }
 
     var body: some View {
         content
@@ -21,39 +20,52 @@ struct RootView: View {
             .foregroundStyle(Theme.ink).tint(Theme.ink).font(.stint())
             .onChange(of: signedIn, initial: true) { was, now in
                 // Launch starts signed out until the session resumes: only a real sign-out clears the pings.
-                if now { pings.start() } else if was { pings.stop(); cover = nil; settings = false }
+                if now { pings.start() } else if was { pings.stop(); talk = nil; settings = false }
             }
-            .task(id: Trigger(route: pings.route, ready: signedIn && !waits)) { await follow() }
+            .task(id: Trigger(route: pings.route, ready: signedIn)) { await follow() }
     }
 
     private struct Trigger: Equatable { var route: Ping?; var ready: Bool }
 
-    /// The morning reminder opens the plan; the evening one only opens the app (wind down moves into the conversation, stage 3).
+    /// The morning reminder opens planning, the evening one winding down; not over a conversation already open.
     private func follow() async {
-        guard let ping = pings.route, signedIn, !waits else { return }
-        if ping == .morning, cover != .plan {
-            if cover != nil || settings {
-                cover = nil; settings = false
+        guard let ping = pings.route, signedIn else { return }
+        if talk == nil {
+            if settings || picture {
+                settings = false; picture = false
                 // ponytail: SwiftUI drops a presentation made mid-dismissal; a fixed wait outlasts the animation
                 try? await Task.sleep(for: .milliseconds(800))
                 guard !Task.isCancelled else { return }
             }
-            cover = .plan
+            open(ping == .morning ? .plan : .windDown)
         }
         pings.route = nil
     }
 
+    private func open(_ mode: TalkMode) {
+        guard talk == nil else { return }
+        talk = TalkModel(mode: mode, source: sync, ask: { [sync] in try await sync.planDay($0) }, stints: { [sync] in sync.pastStints })
+    }
+
     @ViewBuilder private var content: some View {
         if signedIn {
-            DayScreen(source: sync, settings: { settings = true }, openSpeak: { cover = .speak }) { PhoneStrip() }
-                .fullScreenCover(item: $cover) { c in
-                    PlanDayView(adding: c == .speak, close: { cover = nil })
-                        .foregroundStyle(Theme.ink).tint(Theme.ink).font(.stint())
+            DayScreen(source: sync, settings: { settings = true }, openSpeak: { open(.plan) }, talking: talk != nil,
+                      panel: talk.map { m in AnyView(TalkView(model: m, close: { talk = nil }, share: { picture = true })) }) { PhoneStrip() }
+                .fullScreenCover(isPresented: $picture) {
+                    SharePicture(title: "Share today’s picture", namesKey: "day.names", dismissTitle: "Not now", close: { picture = false }) {
+                        GoalsPicture(date: .now, tasks: doneToday, names: $0)
+                    }
+                    .foregroundStyle(Theme.ink).tint(Theme.ink).font(.stint())
                 }
                 .sheet(isPresented: $settings) {
                     SettingsSheet().foregroundStyle(Theme.ink).tint(Theme.ink).font(.stint()).presentationBackground(Theme.paper)
                 }
         } else { SignInView() }
+    }
+
+    private var doneToday: [TaskItem] {
+        ((try? ctx.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { $0.doneAt != nil && $0.deletedAt == nil }))) ?? [])
+            .filter { Calendar.current.isDateInToday($0.doneAt!) }.sorted { $0.doneAt! < $1.doneAt! }
     }
 }
 
@@ -80,7 +92,7 @@ struct PhoneStrip: View {
 
     @ViewBuilder private func running(_ r: RunningSession, _ now: Date) -> some View {
         let task = Ledger.task(ctx, r.firstTaskID), title = task?.shownTitle ?? "Tracking"
-        let group = task.map { $0.project?.name ?? WidgetSnapshot.noGroupName }, figure = runningText(sync.dial(at: now)?.sec ?? 0)
+        let group = task.map { $0.project?.name ?? WidgetSnapshot.noGroupName }, figure = runningText(sync.dial(at: now)?.sec ?? 0, of: task)
         if r.isStale(at: now) {
             Strip(tone: .grey, title: "Your Mac isn’t responding", group: "Last seen \(clockText(r.lastSeen))") {
                 // ponytail: a stint from a Mac without tasks can't be taken over; gone once both run this build.

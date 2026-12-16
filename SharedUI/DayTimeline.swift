@@ -8,11 +8,12 @@ func speak(_ s: String) { AccessibilityNotification.Announcement(s).post() }
 
 let cantSave = "Couldn’t save. Try again."
 
-/// The working day (decision 38): stored here, planning uses it in stage 3. Minutes from midnight.
+/// The working day (decision 38), in minutes from midnight. A day plan's own hours override it.
 enum Workday {
     static let startKey = "workday.start", endKey = "workday.end"
     static var start: Int { UserDefaults.standard.object(forKey: startKey) as? Int ?? 9 * 60 }
     static var end: Int { UserDefaults.standard.object(forKey: endKey) as? Int ?? 17 * 60 }
+    static var both: (start: Int, end: Int) { (start, end) }
     static func text(_ m: Int) -> String { clockText(Calendar.current.startOfDay(for: .now).addingTimeInterval(Double(m) * 60)) }
 }
 
@@ -45,10 +46,48 @@ struct RunningBar: Equatable {
     /// The day shown, for a phone that has to read the Mac's events for it.
     func show(day: Date?)
     var device: String { get }
+    /// A planned break began or ended: the phone puts its own stint on break or back (the Mac follows them itself).
+    func plannedBreak(_ e: Planned.BreakEdge)
 }
 
 extension TimelineSource {
     func show(day: Date?) {}
+    func plannedBreak(_ e: Planned.BreakEdge) {}
+
+    /// Today's plan, changed and saved: a block or break moved (`start`), resized (`minutes`) or taken off the day (nil).
+    /// `id` is "task:<uuid>" or "break:<name>", as blocks and Not planned rows are dragged.
+    func plan(_ id: String, at start: Date?, minutes: Int? = nil) {
+        let ctx = context, day = Calendar.current.startOfDay(for: .now)
+        if let t = plannedTask(ctx, id) {
+            Planning.place(t, at: start, minutes: minutes, now: .now)
+        } else if id.hasPrefix("break:") {
+            let name = String(id.dropFirst(6))
+            var p = Planning.plan(ctx, day: day, workday: Workday.both)
+            guard let i = p.breaks.firstIndex(where: { $0.name == name }) else { return }
+            if let start { p.breaks[i].start = Planned.minute(start); p.breaks[i].minutes = minutes ?? p.breaks[i].minutes } else { p.breaks.remove(at: i) }
+            Planning.write(p, ctx, day: day, workday: Workday.both, now: .now)
+        } else { return }
+        tasksChanged()
+    }
+
+    /// A task put straight after what is already planned (decision 36): VoiceOver's way onto the day.
+    func planNext(_ t: TaskItem) {
+        let ctx = context, day = Calendar.current.startOfDay(for: .now), p = Planning.plan(ctx, day: day, workday: Workday.both)
+        let next = p.applying([.place(task: t.id.uuidString, start: nil, minutes: nil)], from: Plan.firstStart(now: Planned.minute(.now), dayStart: p.start)) { _ in
+            t.estimateMin ?? Planning.defaultMinutes
+        }
+        Planning.write(next, ctx, day: day, workday: Workday.both, now: .now)
+        tasksChanged()
+    }
+}
+
+@MainActor func plannedTask(_ ctx: ModelContext, _ id: String) -> TaskItem? {
+    id.hasPrefix("task:") ? UUID(uuidString: String(id.dropFirst(5))).flatMap { Ledger.task(ctx, $0) } : nil
+}
+
+/// A planned task or break on today's timeline (spec §4.1). `id` as dragged: "task:<uuid>" or "break:<name>".
+struct PlannedBlock: Identifiable, Equatable {
+    var id: String, taskID: UUID?, title: String, start: Date, end: Date
 }
 
 /// A bar: credited rows of one task that touch, drawn as one.
@@ -61,6 +100,8 @@ struct DayBar: Identifiable, Equatable {
 /// What a day shows.
 struct DayModel {
     var bars: [DayBar] = [], hidden = 0, idle: [Timeline.Idle] = [], focusedSec = 0
+    /// Today only: planned blocks and breaks, each planned task's length in minutes, and where the day ends.
+    var planned: [PlannedBlock] = [], lengths: [UUID: Int] = [:], dayEnd: Date?
 
     @MainActor static func make(_ source: TimelineSource, day: Date, all: Bool) -> DayModel {
         let ctx = source.context, recorded = source.recorded(day: day), moves = Ledger.moves(ctx), group = Ledger.groups(ctx)
@@ -76,8 +117,17 @@ struct DayModel {
             }
         }
         let short = bars.filter { $0.end.timeIntervalSince($0.start) < 60 }
-        return DayModel(bars: all ? bars : bars.filter { $0.end.timeIntervalSince($0.start) >= 60 }, hidden: all ? 0 : short.count,
-                        idle: Timeline.idle(recorded, moves: moves), focusedSec: rows.reduce(0) { $0 + $1.totals.focusedSec })
+        var m = DayModel(bars: all ? bars : bars.filter { $0.end.timeIntervalSince($0.start) >= 60 }, hidden: all ? 0 : short.count,
+                         idle: Timeline.idle(recorded, moves: moves), focusedSec: rows.reduce(0) { $0 + $1.totals.focusedSec })
+        if Calendar.current.isDateInToday(day) {
+            let p = Planning.plan(ctx, day: day, workday: Workday.both), at = { Planned.date($0, day: day) }
+            let tasks = Dictionary(Planning.planned(ctx, day: day).map { ($0.id.uuidString, $0) }, uniquingKeysWith: { a, _ in a })
+            m.planned = p.breaks.map { PlannedBlock(id: "break:\($0.name)", taskID: nil, title: $0.name, start: at($0.start), end: at($0.end)) }
+                + p.blocks.compactMap { b in tasks[b.task].map { PlannedBlock(id: "task:\(b.task)", taskID: $0.id, title: $0.shownTitle, start: at(b.start), end: at(b.end)) } }
+            m.lengths = Dictionary(p.blocks.compactMap { b in UUID(uuidString: b.task).map { ($0, b.minutes) } }, uniquingKeysWith: { a, _ in a })
+            m.dayEnd = at(p.end)
+        }
+        return m
     }
 }
 
@@ -88,6 +138,14 @@ enum Selection: Equatable {
     case running
     case idle(Timeline.Idle)
     case block(task: UUID, span: DateInterval, edit: TimelineEdit)
+    /// A planned block or break, by its drag id.
+    case planned(String)
+}
+
+/// "17:04 of 27m" while a planned task runs (spec §4.1).
+func runningText(_ sec: Int, of task: TaskItem?) -> String {
+    guard let t = task, t.plannedAt != nil else { return runningText(sec) }
+    return "\(runningText(sec)) of \(spentText((t.estimateMin ?? Planning.defaultMinutes) * 60))"
 }
 
 // MARK: the one screen
@@ -98,8 +156,13 @@ struct DayScreen<Strip: View>: View {
     let source: TimelineSource
     let settings: () -> Void
     let openSpeak: () -> Void
+    /// The conversation is open: the timeline shows where the day ends.
+    var talking = false
+    /// The phone's conversation, over the lower half.
+    var panel: AnyView?
     @ViewBuilder let strip: Strip
     @Query private var tasks: [TaskItem]
+    @Query private var dayPlans: [DayPlanRecord] // redraws when a plan syncs in
     @Query(filter: #Predicate<Project> { $0.archivedAt == nil }, sort: \Project.name) private var projects: [Project]
     @State private var day = Calendar.current.startOfDay(for: .now)
     @State private var selection: Selection?
@@ -108,6 +171,7 @@ struct DayScreen<Strip: View>: View {
     @State private var showAll = false
     @State private var openList = false
     @State private var failed = false
+    @State private var fresh: String?
     #if os(macOS)
     private let scale: CGFloat = 68, pad: CGFloat = 24
     #else
@@ -129,7 +193,8 @@ struct DayScreen<Strip: View>: View {
                 VStack(spacing: 0) {
                     timeline(model, run, shown, today: shown == days[0], now: now)
                     #if os(iOS)
-                    if let s = selection { details(s, model: model, run: run, now: now) } else { bottom }
+                    if let panel { panel.containerRelativeFrame(.vertical) { h, _ in h / 2 } }
+                    else if let s = selection { details(s, model: model, run: run, now: now) } else { bottom }
                     #else
                     bottom
                     #endif
@@ -147,6 +212,20 @@ struct DayScreen<Strip: View>: View {
         }
         .background(Theme.paper)
         .onDisappear { source.show(day: nil) }
+        .task { await followPlan() }
+    }
+
+    /// Every 15 s: missed blocks go back to Not planned (decision 21) and planned breaks start and end.
+    private func followPlan() async {
+        var last = Date.now
+        while !Task.isCancelled {
+            let now = Date.now, ctx = source.context
+            if Planning.clearMissed(ctx, running: source.runningBar(at: now)?.taskID, now: now) { source.tasksChanged() }
+            let breaks = (Planning.record(ctx, day: now)?.breaks ?? []).map { (start: $0.start, minutes: $0.minutes) }
+            if let e = Planned.breakEdge(breaks, after: last, now: now) { source.plannedBreak(e) }
+            last = now
+            try? await Task.sleep(for: .seconds(15))
+        }
     }
 
     private func shown(_ days: [Date]) -> Date { days.contains(day) ? day : days[0] }
@@ -160,7 +239,8 @@ struct DayScreen<Strip: View>: View {
                     // Above the day: pulling down shows it.
                     WeekTotals(rows: source.weekTotals(now: now), now: now).padding(.horizontal, pad).padding(.top, 12).padding(.bottom, 24)
                     DayTimeline(model: model, running: run, day: shown, now: today ? now : nil, scale: scale, name: name,
-                                selection: $selection, squeeze: $squeeze, resize: resize, earlier: earlier, addBlock: addBlock, popover: macPopover)
+                                selection: $selection, squeeze: $squeeze, resize: resize, earlier: earlier, addBlock: addBlock,
+                                plan: { source.plan($0, at: $1, minutes: $2) }, addPlanned: addPlanned, dayEnds: talking, popover: macPopover)
                         .padding(.horizontal, pad).padding(.vertical, 12)
                     if model.hidden > 0 {
                         HStack(spacing: 4) {
@@ -205,7 +285,7 @@ struct DayScreen<Strip: View>: View {
 
     private var bottom: some View {
         let board = Board.make(tasks: tasks, trackedTaskID: source.runningBar(at: .now)?.taskID, now: .now, calendar: PeriodCalendar(timeZone: .current))
-        let open = (board.active + board.pending).filter { $0.id != board.current?.id }
+        let open = (board.active + board.pending).filter { $0.id != board.current?.id && $0.plannedAt == nil }
         return VStack(spacing: 0) {
             Button { withAnimation(.easeOut(duration: 0.12)) { openList.toggle() } } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 6) { Text("Not planned").font(.stint(17, .semibold)); Text("\(open.count)"); Chevron.more(openList) }
@@ -219,12 +299,14 @@ struct DayScreen<Strip: View>: View {
             SpeakKey(height: 56, action: openSpeak).padding(.vertical, 8)
         }
         .padding(.horizontal, pad)
+        // A block dragged here goes back to Not planned.
+        .dropDestination(for: String.self) { ids, _ in ids.forEach { source.plan($0, at: nil) }; return !ids.isEmpty }
     }
 
     private func details(_ s: Selection, model: DayModel, run: RunningBar?, now: Date) -> some View {
         DetailsPanel(source: source, selection: s, model: model, running: run, now: now, projects: projects, squeeze: squeeze,
                      canUndo: !edits.isEmpty, failed: failed, delete: { delete(s, model) }, undo: undo, count: countIt,
-                     edited: { keep($0) }, close: { selection = nil; failed = false })
+                     edited: { keep($0) }, close: { selection = nil; failed = false }, fresh: s == .planned(fresh ?? ""))
             .id(key(s))
     }
 
@@ -244,6 +326,7 @@ struct DayScreen<Strip: View>: View {
         case .running: "running"
         case let .idle(i): "idle\(i.span.start.timeIntervalSince1970)"
         case let .block(t, _, _): t.uuidString
+        case let .planned(id): id
         }
     }
 
@@ -290,8 +373,21 @@ struct DayScreen<Strip: View>: View {
         if let made { edits.append(made.edit); selection = .block(task: made.task, span: span, edit: made.edit) }
     }
 
+    /// Long press on future time: a new task planned there, named in the details panel.
+    private func addPlanned(_ span: DateInterval) {
+        let t = TaskItem(title: "", now: .now)
+        source.context.insert(t)
+        Planning.place(t, at: span.start, minutes: Int(span.duration / 60), now: .now)
+        source.tasksChanged()
+        fresh = "task:\(t.id.uuidString)"
+        selection = .planned(fresh!)
+    }
+
     private func delete(_ s: Selection, _ model: DayModel) {
         switch s {
+        case let .planned(id):
+            if let t = plannedTask(source.context, id) { Board.delete(t, now: .now); source.tasksChanged() } else { source.plan(id, at: nil) }
+            selection = nil
         case let .bar(t, at):
             guard let b = model.bars.first(where: { $0.taskID == t && $0.start <= at && $0.end >= at }) else { return }
             if keep(source.save { try Ledger.remove($0, [b.span], device: source.device, now: .now) }) { selection = nil; speak("Deleted. Undo brings it back.") }
@@ -332,8 +428,9 @@ extension View {
 // MARK: the timeline
 
 /// The day downward: hours in the 92 pt column, bars of past work in ink named by task, the running stint in yellow, the now
-/// line, idle boxes. Tap a bar to select it; drag its handles to stretch or shrink it; press and hold empty past time (Mac:
-/// drag across it) to add a block. Future time does nothing yet (stage 3).
+/// line, idle boxes, and today's planned blocks (white, outlined) and breaks (grey). Tap a bar or block to select it; drag
+/// its handles to stretch or shrink it; drag a block to move it, or onto Not planned. Press and hold empty time (Mac: drag
+/// across it) to add a block: past time records one, future time plans a new task.
 struct DayTimeline: View {
     static let anchor = "now"
     let model: DayModel
@@ -349,22 +446,48 @@ struct DayTimeline: View {
     var resize: (DayBar, DateInterval) -> Void = { _, _ in }
     var earlier: (Date, RunningBar) -> Void = { _, _ in }
     var addBlock: (DateInterval) -> Void = { _ in }
+    /// Moves (start), resizes (minutes) or unplans (nil) a planned block or break by its id.
+    var plan: (String, Date?, Int?) -> Void = { _, _, _ in }
+    var addPlanned: (DateInterval) -> Void = { _ in }
+    /// Draws where the day ends (while talking).
+    var dayEnds = false
     /// The Mac's details, beside the selected bar.
     var popover: ((Selection, DayModel, RunningBar?, Date) -> AnyView)? = nil
     /// Only the hours around now (the Mac's menu bar panel).
     var around: TimeInterval? = nil
     @State private var drag: Drag?
     @State private var phantom: DateInterval?
+    @State private var resizing: Resizing?
+    @State private var unfolded = false
 
     private struct Drag { var id: String, edge: Timeline.Edge, from: [Timeline.Bar], bars: [Timeline.Bar] }
+    private struct Resizing { var id: String, start: Date, end: Date }
     private static let runningID = "running"
 
-    /// What is drawn: the working day, widened to the hour for anything outside it.
-    private var range: DateInterval {
+    /// What is drawn: the working day, widened to the hour for anything outside it; on the phone, from the running stint's
+    /// hour until unfolded.
+    private var range: DateInterval { let f = full; return fold.map { DateInterval(start: $0, end: f.end) } ?? f }
+
+    /// iPhone: time before the running stint folds into "Earlier today" (spec §4.1). The Mac shows the whole day.
+    private var fold: Date? {
+        #if os(iOS)
+        guard !unfolded, around == nil, now != nil, let running else { return nil }
+        let h = Calendar.current.dateInterval(of: .hour, for: running.start)!.start
+        return h > full.start ? h : nil
+        #else
+        return nil
+        #endif
+    }
+
+    /// Where planning can start: the next 5 minutes, today only.
+    private var planFrom: Date? { now.map { Planned.date(Plan.firstStart(now: Planned.minute($0), dayStart: 0), day: day) } }
+
+    private var full: DateInterval {
         let c = Calendar.current, d = c.dateInterval(of: .day, for: day)!
         if let around, let now { let h = c.dateInterval(of: .hour, for: now)!.start; return DateInterval(start: max(d.start, h - around / 2), end: min(d.end, h + around / 2)) }
         var lo = d.start.addingTimeInterval(Double(Workday.start) * 60), hi = d.start.addingTimeInterval(Double(Workday.end) * 60)
-        let edges = model.bars.flatMap { [$0.start, $0.end] } + model.idle.flatMap { [$0.span.start, $0.span.end] } + [running?.start, now].compactMap { $0 }
+        let edges = model.bars.flatMap { [$0.start, $0.end] } + model.idle.flatMap { [$0.span.start, $0.span.end] } + model.planned.flatMap { [$0.start, $0.end] }
+            + [running?.start, now, dayEnds ? model.dayEnd : nil].compactMap { $0 }
         if let e = edges.min(), e < lo { lo = c.dateInterval(of: .hour, for: e)!.start }
         if let e = edges.max(), e > hi { hi = c.dateInterval(of: .hour, for: e)!.end }
         return DateInterval(start: max(d.start, lo), end: min(d.end, hi))
@@ -375,14 +498,24 @@ struct DayTimeline: View {
 
     var body: some View {
         let r = range, height = y(r.end)
+        VStack(spacing: 0) {
+        if let fold { earlier(fold) }
         HStack(alignment: .top, spacing: 0) {
             hours(r).frame(width: Theme.labelWidth, height: height, alignment: .topLeading)
             ZStack(alignment: .topLeading) {
                 ForEach(hourMarks(r), id: \.self) { h in Theme.line.frame(height: 1).offset(y: y(h)) }
                 background(height)
-                ForEach(model.idle, id: \.span.start) { idleBox($0) }
+                ForEach(model.idle.filter { $0.span.start >= r.start }, id: \.span.start) { idleBox($0) }
                 ForEach(shownBars) { bar($0) }
+                ForEach(model.planned.filter { $0.taskID == nil || $0.taskID != running?.taskID }) { plannedBox($0) }
                 if let running, let now { runningBar(running, now) }
+                if let running, let now, let end = plannedEnd(running), end > now {
+                    // Where the running task was planned to end.
+                    Rectangle().strokeBorder(Theme.ink, style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
+                        .frame(maxWidth: .infinity, minHeight: y(end) - y(now), maxHeight: y(end) - y(now)).offset(y: y(now))
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+                if dayEnds, let e = model.dayEnd { dayEnd(e) }
                 if let phantom { phantomBox(phantom) }
                 if let now { Theme.ink.frame(height: 2).padding(.leading, -8).offset(y: y(now) - 1).allowsHitTesting(false) }
                 // What the screen scrolls to: now, or a past day's first bar.
@@ -390,10 +523,38 @@ struct DayTimeline: View {
             }
             .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .topLeading)
             .coordinateSpace(name: "timeline")
+            .dropDestination(for: String.self) { ids, at in
+                // A block or a Not planned task, its middle where it was let go, never before now.
+                guard interactive, let id = ids.first, let from = planFrom else { return false }
+                let half = (model.planned.first { $0.id == id }.map { $0.end.timeIntervalSince($0.start) } ?? 1800) / 2
+                plan(id, max(from, Timeline.snap(time(at.y).addingTimeInterval(-half), to: [], reach: 0)), nil)
+                return true
+            }
         }
         .frame(height: height)
+        }
         .onChange(of: drag?.bars) { squeeze = drag.flatMap(words) }
     }
+
+    private func earlier(_ fold: Date) -> some View {
+        let sec = model.bars.filter { $0.start < fold }.reduce(0) { $0 + $1.focusedSec }
+        return Button { unfolded = true } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 6) { Text("Earlier today, \(spentText(sec))"); Chevron.more(false) }
+                .font(.stint(15)).foregroundStyle(Theme.soft).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).padding(.leading, Theme.labelWidth).accessibilityHint("Shows the rest of the day")
+    }
+
+    private func dayEnd(_ e: Date) -> some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            HLine().stroke(Theme.ink, style: StrokeStyle(lineWidth: 2, dash: [6, 4])).frame(height: 2)
+            Text("Day ends").font(.stint(13)).foregroundStyle(Theme.soft)
+        }
+        .padding(.leading, -8).offset(y: y(e) - 1).allowsHitTesting(false)
+        .accessibilityElement(children: .ignore).accessibilityLabel("Day ends at \(clockText(e))")
+    }
+
+    private func plannedEnd(_ r: RunningBar) -> Date? { r.taskID.flatMap { model.lengths[$0] }.map { r.start.addingTimeInterval(Double($0) * 60) } }
 
     // MARK: drawing
 
@@ -417,8 +578,10 @@ struct DayTimeline: View {
     }
 
     private var shownBars: [DayBar] {
-        guard let drag else { return model.bars }
-        return model.bars.compactMap { b in drag.bars.first { $0.id == b.id }.map { var b = b; b.start = $0.start; b.end = $0.end; return b } }
+        var bars = model.bars
+        if let drag { bars = bars.compactMap { b in drag.bars.first { $0.id == b.id }.map { var b = b; b.start = $0.start; b.end = $0.end; return b } } }
+        guard let fold else { return bars }
+        return bars.filter { $0.end > fold }.map { var b = $0; b.start = max(b.start, fold); return b }
     }
 
     private func selected(_ b: DayBar) -> Bool {
@@ -469,6 +632,33 @@ struct DayTimeline: View {
     }
 
     private func runningName(_ r: RunningBar) -> String { name(r.taskID, nil) }
+
+    /// A planned task, white with a 2 pt outline, or a break, grey. Where the running bar overlaps it, it takes the right half.
+    private func plannedBox(_ b: PlannedBlock) -> some View {
+        let r = resizing?.id == b.id ? resizing : nil, start = r?.start ?? b.start, end = r?.end ?? b.end
+        let h = max(12, y(end) - y(start)), on = selection == .planned(b.id) || r != nil
+        let half = running.map { run in now.map { start < $0 && end > run.start } ?? false } ?? false
+        let box = HStack(alignment: .firstTextBaseline) {
+            if h >= 14 {
+                Text(b.title).font(.stint(h < 30 ? 13 : 15, .semibold)).lineLimit(1); Spacer(minLength: 4)
+                Text(spentText(Int(end.timeIntervalSince(start)))).font(.stint(h < 30 ? 13 : 15))
+            }
+        }
+        .padding(.horizontal, 8).padding(.top, h < 30 ? 0 : 4)
+        .frame(maxWidth: .infinity, minHeight: h, maxHeight: h, alignment: h < 30 ? .leading : .topLeading)
+        .foregroundStyle(Theme.ink).background(b.taskID == nil ? Theme.grey : Theme.paper)
+        .overlay { if b.taskID != nil { Rectangle().strokeBorder(Theme.ink, lineWidth: 2) } }
+        .clipped().contentShape(Rectangle())
+        .onTapGesture { if interactive { selection = .planned(b.id) } }
+        .draggable(b.id) { Text(b.title).font(.stint(15, .semibold)).padding(8).background(Theme.paper) }
+        .overlay { if on { selectedFrame(top: true, bottom: true, id: b.id, height: h) } }
+        .popover(isPresented: popoverShown(selection == .planned(b.id))) { if let p = popover { p(.planned(b.id), model, running, now ?? .now) } }
+        return HStack(spacing: 0) { if half { Color.clear.frame(maxWidth: .infinity) }; box.frame(maxWidth: .infinity) }
+            .offset(y: y(start))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(b.title), \(b.taskID == nil ? "break, " : "planned, ")\(clockText(start)) to \(clockText(end))")
+            .accessibilityAddTraits(.isButton)
+    }
 
     private func idleBox(_ i: Timeline.Idle) -> some View {
         let h = max(4, y(i.span.end) - y(i.span.start)), words = "\(i.asleep ? "Your Mac was asleep" : "Idle on your Mac"), \(spentText(Int(i.span.duration)))"
@@ -530,6 +720,14 @@ struct DayTimeline: View {
     }
 
     private func dragged(_ id: String, _ edge: Timeline.Edge, _ at: CGFloat) {
+        if let b = model.planned.first(where: { $0.id == id }) {
+            // A block's edges change its start and length, 5 minutes at least, never before now.
+            let t = Timeline.snap(time(at), to: [], reach: 0)
+            var r = resizing ?? Resizing(id: id, start: b.start, end: b.end)
+            if edge == .start { r.start = min(max(t, planFrom ?? t), r.end - 300) } else { r.end = max(t, r.start + 300) }
+            resizing = r
+            return
+        }
         var d = drag ?? Drag(id: id, edge: edge, from: asBars, bars: asBars)
         let others = d.from.filter { $0.id != id }.flatMap { [$0.start, $0.end] } + [now].compactMap { $0 }
         let t = Timeline.snap(time(at), to: others, reach: Double(10 / scale) * 3600)
@@ -538,6 +736,7 @@ struct DayTimeline: View {
     }
 
     private func dropped() {
+        if let r = resizing { resizing = nil; plan(r.id, r.start, Int(r.end.timeIntervalSince(r.start) / 60)); return }
         guard let d = drag else { return }
         drag = nil; squeeze = nil
         guard let after = d.bars.first(where: { $0.id == d.id }), let before = d.from.first(where: { $0.id == d.id }), after != before else { return }
@@ -548,7 +747,8 @@ struct DayTimeline: View {
 
     /// VoiceOver: 5 minutes a step.
     private func nudge(_ id: String, _ edge: Timeline.Edge, _ by: TimeInterval) {
-        guard let b = asBars.first(where: { $0.id == id }) else { return }
+        guard let b = asBars.first(where: { $0.id == id }) ?? model.planned.first(where: { $0.id == id }).map({ Timeline.Bar(id: id, start: $0.start, end: $0.end) })
+        else { return }
         dragged(id, edge, y((edge == .start ? b.start : b.end).addingTimeInterval(by)))
         dropped()
     }
@@ -562,7 +762,7 @@ struct DayTimeline: View {
         return shrunk.isEmpty ? nil : shrunk.map { "\(names[$0.id] ?? "") shrinks to \(spentText(Int($0.end.timeIntervalSince($0.start))))" }.joined(separator: ", ")
     }
 
-    /// Empty time takes a press and hold (Mac: a drag across it). Only past time: future time is planning (stage 3).
+    /// Empty time takes a press and hold (Mac: a drag across it): past time records a block, future time plans a task.
     @ViewBuilder private func background(_ height: CGFloat) -> some View {
         let area = Color.clear.frame(maxWidth: .infinity, minHeight: height, maxHeight: height).contentShape(Rectangle())
             .onTapGesture { selection = nil }
@@ -584,21 +784,23 @@ struct DayTimeline: View {
     /// The phone: a 30 minute block under the finger, in 5 minute steps.
     private func draw(at y: CGFloat) {
         let start = Timeline.snap(time(y - scale / 4), to: [], reach: 0)
-        guard start < pastEnd else { phantom = nil; return }
-        phantom = DateInterval(start: max(range.start, start), end: min(pastEnd, start + 1800))
+        if start < pastEnd { phantom = DateInterval(start: max(range.start, start), end: min(pastEnd, start + 1800)) }
+        else if let from = planFrom, start >= from - 300 { let s = max(start, from); phantom = DateInterval(start: s, end: s + 1800) }
+        else { phantom = nil }
     }
 
     /// The Mac: from where the drag began to where it is, in 5 minute steps.
     private func draw(from a: CGFloat, to b: CGFloat) {
         let s = Timeline.snap(time(min(a, b)), to: [], reach: 0), e = Timeline.snap(time(max(a, b)), to: [], reach: 0)
-        guard s < pastEnd else { phantom = nil; return }
-        phantom = DateInterval(start: max(range.start, s), end: max(min(pastEnd, e), min(pastEnd, s + 300)))
+        if s < pastEnd { phantom = DateInterval(start: max(range.start, s), end: max(min(pastEnd, e), min(pastEnd, s + 300))) }
+        else if let from = planFrom, s >= from - 300 { let s = max(s, from); phantom = DateInterval(start: s, end: max(e, s + 300)) }
+        else { phantom = nil }
     }
 
     private func commit() {
         defer { phantom = nil }
         guard let p = phantom, p.duration >= 60 else { return }
-        addBlock(p)
+        if let from = planFrom, p.start >= from { addPlanned(p) } else { addBlock(p) }
     }
 
     private func popoverShown(_ on: Bool) -> Binding<Bool> {
@@ -606,6 +808,10 @@ struct DayTimeline: View {
     }
 
     private func mid(_ s: DateInterval) -> Date { s.start + s.duration / 2 }
+}
+
+private struct HLine: Shape {
+    func path(in r: CGRect) -> Path { Path { $0.move(to: CGPoint(x: r.minX, y: r.midY)); $0.addLine(to: CGPoint(x: r.maxX, y: r.midY)) } }
 }
 
 // MARK: the details panel
@@ -627,6 +833,8 @@ struct DetailsPanel: View {
     let count: (Timeline.Idle) -> Void
     let edited: (TimelineEdit?) -> Bool
     let close: () -> Void
+    /// A planned task just made by long press: Done without a name takes it away again.
+    var fresh = false
     @State private var title: String?
     @FocusState private var naming: Bool
 
@@ -639,6 +847,7 @@ struct DetailsPanel: View {
         case .bar: bar?.taskID
         case .running: running?.taskID
         case let .block(t, _, _): t
+        case let .planned(id): id.hasPrefix("task:") ? UUID(uuidString: String(id.dropFirst(5))) : nil
         case .idle: nil
         }
     }
@@ -646,13 +855,15 @@ struct DetailsPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if case let .idle(i) = selection { idle(i) } else { rows }
+            if case let .idle(i) = selection { idle(i) }
+            else if case let .planned(id) = selection, !id.hasPrefix("task:") { breakRows(String(id.dropFirst(6))) }
+            else { rows }
             if failed { Text(cantSave).font(.stint(15)).foregroundStyle(Theme.error).frame(maxWidth: .infinity, alignment: .leading) }
         }
         .padding(.horizontal, 16)
         .background(Theme.paper)
         .overlay(alignment: .top) { Rule() }
-        .onAppear { if case .block = selection { naming = true } }
+        .onAppear { if case .block = selection { naming = true } else if fresh { naming = true } }
         .onDisappear(perform: rename)
     }
 
@@ -680,6 +891,9 @@ struct DetailsPanel: View {
             if selection == .running {
                 Button("Stop") { stop() }.buttonStyle(WordStyle())
             } else {
+                if case .planned = selection, let t = task {
+                    Button("Start") { naming = false; rename(); close(); source.tap(t) }.buttonStyle(WordStyle())
+                }
                 Button("Delete") { naming = false; title = nil; delete() }.buttonStyle(WordStyle(color: Theme.error))
             }
             if canUndo { Button("Undo", action: undo).buttonStyle(WordStyle()) }
@@ -687,6 +901,19 @@ struct DetailsPanel: View {
             Button("Done") { naming = false; done() }.buttonStyle(WordStyle()).keyboardShortcut(.defaultAction)
         }
         .padding(.leading, Theme.labelWidth)
+    }
+
+    private func breakRows(_ name: String) -> some View {
+        VStack(spacing: 0) {
+            Row("Break", opens: true, bold: false) { Text(name) }
+            Row("Time") { Text(timeText) }
+            HStack(spacing: 16) {
+                Button("Delete", action: delete).buttonStyle(WordStyle(color: Theme.error))
+                Spacer()
+                Button("Done", action: close).buttonStyle(WordStyle()).keyboardShortcut(.defaultAction)
+            }
+            .padding(.leading, Theme.labelWidth)
+        }
     }
 
     private func idle(_ i: Timeline.Idle) -> some View {
@@ -714,6 +941,7 @@ struct DetailsPanel: View {
         switch selection {
         case .running: running.map { "Since \(clockText($0.start)), \(runningText($0.focusedSec))" } ?? ""
         case let .block(_, s, _): "\(clockText(s.start)) to \(clockText(s.end)), \(spentText(Int(s.duration)))"
+        case let .planned(id): model.planned.first { $0.id == id }.map { "\(clockText($0.start)) to \(clockText($0.end)), \(spentText(Int($0.end.timeIntervalSince($0.start))))" } ?? ""
         default: bar.map { "\(clockText($0.start)) to \(clockText($0.end)), \(spentText($0.focusedSec))" } ?? ""
         }
     }
@@ -743,7 +971,9 @@ struct DetailsPanel: View {
     /// Done on a block still without a name takes it away again (spec §3).
     private func done() {
         rename()
-        if case .block = selection, (task?.title ?? "").isEmpty { delete() } else { close() }
+        if case .block = selection, (task?.title ?? "").isEmpty { delete() }
+        else if fresh, (task?.title ?? "").isEmpty { delete() }
+        else { close() }
     }
 
     private func stop() { close(); source.stopRunning() }
@@ -802,11 +1032,29 @@ struct WeekTotals: View {
     }
 }
 
-/// An open task under the day: tap starts it (dragging onto the day is stage 3).
+/// An open task under the day: tap starts it; its grip drags it onto the day.
 private struct NotPlannedRow: View {
     let task: TaskItem
     let source: TimelineSource
     var body: some View {
+        HStack(spacing: 0) {
+            Canvas { ctx, size in
+                // The six-dot grip.
+                for i in 0..<6 {
+                    let x = size.width / 2 + (i % 2 == 0 ? -3.5 : 3.5), y = size.height / 2 + CGFloat(i / 2 - 1) * 7
+                    ctx.fill(Path(ellipseIn: CGRect(x: x - 1.75, y: y - 1.75, width: 3.5, height: 3.5)), with: .color(Theme.soft))
+                }
+            }
+                .frame(width: 44, height: 44).contentShape(Rectangle()).padding(.leading, -14)
+                .draggable("task:\(task.id.uuidString)") { Text(task.shownTitle).font(.stint(15, .semibold)).padding(8).background(Theme.paper) }
+                .accessibilityLabel("Drag onto the day")
+                .accessibilityAction(named: "Plan next") { source.planNext(task) }
+            row
+        }
+        .overlay(alignment: .top) { Theme.line.frame(height: 1) }
+    }
+
+    private var row: some View {
         Button { source.tap(task) } label: {
             HStack(alignment: .firstTextBaseline) {
                 Text(task.shownTitle).lineLimit(2)
@@ -814,7 +1062,6 @@ private struct NotPlannedRow: View {
                 Text(task.project?.menuTitle ?? "").font(.stint(15)).foregroundStyle(Theme.soft).lineLimit(1)
             }
             .frame(minHeight: 44).contentShape(Rectangle())
-            .overlay(alignment: .top) { Theme.line.frame(height: 1) }
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -836,6 +1083,6 @@ struct SpeakKey: View {
                 .font(.stint(17, .semibold)).foregroundStyle(Theme.paper)
                 .frame(maxWidth: width == nil ? .infinity : nil).frame(width: width, height: height).background(Theme.ink).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).accessibilityHint("Say tasks, or time you’ve already spent")
+        .buttonStyle(.plain).accessibilityHint("Plans the day by talking")
     }
 }

@@ -14,7 +14,7 @@ enum Ping: String, CaseIterable {
     static let weekdays = 2...6 // Monday…Friday (Sunday is 1)
     var title: String { self == .morning ? "What's the plan today?" : "Time to wind down" }
     var body: String {
-        self == .morning ? "Ramble for a minute. Stint sorts it into tasks." : "Your run-down of the day is ready. Wrap up and share it."
+        self == .morning ? "Talk it through. Stint puts it on the day." : "Say what’s finished. Stint tidies up the rest."
     }
     var openTitle: String { self == .morning ? "Plan my day" : "Wind down" }
     var defaultMinute: Int { self == .morning ? 9 * 60 : 17 * 60 }
@@ -64,8 +64,6 @@ enum Ping: String, CaseIterable {
 final class Pings: NSObject, UNUserNotificationCenterDelegate {
     /// Set by a tapped ping; RootView opens it and clears it.
     var route: Ping?
-    /// Dictation is under way somewhere; a tapped ping waits for it.
-    var busy = false
     private(set) var status: UNAuthorizationStatus?
     private(set) var asked: Bool
     var on: Bool { didSet { defaults.set(on, forKey: "pings.on"); reschedule() } }
