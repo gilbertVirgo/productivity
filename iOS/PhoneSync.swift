@@ -216,12 +216,12 @@ final class PhoneSync {
     }
 
     private func reconcileLive() async {
-        let run = running
-        var project: Project?
-        if let pid = run?.projectID {
+        let run = running, task = Ledger.task(ctx, run?.firstTaskID)
+        var project = task?.project
+        if task == nil, let pid = run?.projectID { // an old stint
             project = (try? ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.id == pid })))?.first
         }
-        let title = board((try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? []).current?.title
+        let title = task?.shownTitle
         await live.reconcile(running: run, project: project, taskTitle: title, dayRev: snapshot?.day.map(Self.rev), lead: lead, now: .now)
     }
 
@@ -344,11 +344,11 @@ final class PhoneSync {
         let run = own.last { $0.endedAt == nil }.map(RunningSession.init) ?? (gone == nil ? feed.running : nil)
         if optimistic == nil { running = run }
         let finished = own.filter { $0.endedAt != nil } + Ledger.addedRows(ctx)
-        let moves = Ledger.moves(ctx) // what counts is credited; the line, `gone` and `run` stay as recorded (R15, spec §5)
-        var sessions = (rows.compactMap(feed.recorded).flatMap { Credit.parts($0, moves: moves) }
+        let moves = Ledger.moves(ctx), group = Ledger.groups(ctx) // what counts is credited; the line, `gone` and `run` stay as recorded (R15, spec §5)
+        var sessions = (rows.compactMap(feed.recorded).flatMap { Credit.parts($0, moves: moves, group: group) }
                         + Ledger.parts(ctx, since: .distantPast, moves: moves)).map(\.summary)
-        if let gone { sessions.append(gone.session.summary(at: gone.end)) }
-        if let run { sessions.append(run.summary(at: run.isStale(at: now) ? run.lastSeen : now)) }
+        if let gone { sessions.append(gone.session.summary(at: gone.end, group: group)) }
+        if let run { sessions.append(run.summary(at: run.isStale(at: now) ? run.lastSeen : now, group: group)) }
         let projects = (try? ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.archivedAt == nil },
                                                                 sortBy: [SortDescriptor(\.name)]))) ?? []
         let day = cal.dayInterval(containing: now)
@@ -356,14 +356,14 @@ final class PhoneSync {
         closedStretches = rows.filter { $0.startedAt >= day.start }.flatMap { r -> [DayLine.Stretch] in
             guard let end = r.endedAt else { return [] }
             let ev = (byEvent[r.sessionID] ?? []).compactMap { e in SessionEventType(rawValue: e.type).map { SessionEvent($0, at: e.at) } }
-            let color = colorHex(r.projectID)
+            let color = colorHex(r.firstTaskID, r.projectID)
             return focusedStretches(start: r.startedAt, end: end, events: ev).map { .init(start: $0.start, end: $0.end, colorHex: color) }
         }
         closedStretches += finished.filter { ($0.endedAt ?? .distantPast) > day.start }.flatMap { r in
-            focusedStretches(start: r.startedAt, end: r.endedAt!, events: r.events).map { .init(start: $0.start, end: $0.end, colorHex: colorHex(r.projectID)) }
+            focusedStretches(start: r.startedAt, end: r.endedAt!, events: r.events).map { .init(start: $0.start, end: $0.end, colorHex: colorHex(r.firstTaskID, r.projectID)) }
         }
         if let (s, end) = gone.map({ ($0.session, $0.end) }) {
-            closedStretches += focusedStretches(start: s.startedAt, end: end, events: s.events).map { .init(start: $0.start, end: $0.end, colorHex: colorHex(s.projectID)) }
+            closedStretches += focusedStretches(start: s.startedAt, end: end, events: s.events).map { .init(start: $0.start, end: $0.end, colorHex: colorHex(s.firstTaskID, s.projectID)) }
         }
         let start = day.start, end = day.end
         let ledger = ((try? ctx.fetch(FetchDescriptor<PointEvent>(predicate: #Predicate { $0.at >= start && $0.at < end }))) ?? [])
@@ -379,8 +379,8 @@ final class PhoneSync {
     }
 
     private func setLead() {
-        lead = running.map { Ledger.leadSec(ctx, projectID: $0.projectID, startedAt: $0.startedAt) } ?? 0
-        shownStart = running.map { Ledger.chainStart(ctx, projectID: $0.projectID, startedAt: $0.startedAt) }
+        lead = running.map { Ledger.leadSec(ctx, taskID: $0.firstTaskID, projectID: $0.projectID, startedAt: $0.startedAt) } ?? 0
+        shownStart = running.map { Ledger.chainStart(ctx, taskID: $0.firstTaskID, projectID: $0.projectID, startedAt: $0.startedAt) }
     }
 
     /// Hands the snapshot to the widgets (spec §6.9: refresh on foreground and on realtime updates).
@@ -406,15 +406,18 @@ final class PhoneSync {
     /// A local change to the day (card done, plan made): the lock screen shouldn't wait for the server.
     fileprivate func publishDay() { if snapshot != nil, optimistic == nil { publish() } }
 
-    private func colorHex(_ projectID: UUID) -> String {
-        (try? ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.id == projectID })))?.first?.colorHex ?? "#8E8E93"
+    /// The colour of a stint's group: its task's, else the project it was recorded under.
+    private func colorHex(_ taskID: UUID?, _ projectID: UUID?) -> String {
+        if let t = Ledger.task(ctx, taskID) { return t.project?.colorHex ?? WidgetSnapshot.noGroupColor }
+        guard let projectID else { return WidgetSnapshot.noGroupColor }
+        return (try? ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.id == projectID })))?.first?.colorHex ?? WidgetSnapshot.noGroupColor
     }
 
     /// The day as a line (spec 2026-11-30 day line).
     func dayLine(_ tasks: [TaskItem], now: Date = .now) -> DayLine {
         let board = board(tasks, now: now)
         let n = DayPlanning.counts(DayPlan.today(plan, now: now, calendar: cal), tasks: tasks, board: board)
-        let live = running.map { $0.stretches(at: now, colorHex: colorHex($0.projectID)) } ?? []
+        let live = running.map { $0.stretches(at: now, colorHex: colorHex($0.firstTaskID, $0.projectID)) } ?? []
         func minute(_ p: Ping) -> Int { defaults.object(forKey: p.minuteKey) as? Int ?? p.defaultMinute }
         return DayLine.make(stretches: closedStretches + live, ticks: board.doneToday.compactMap(\.doneAt), done: n.done, total: n.total,
                             fromMinute: minute(.morning), toMinute: minute(.evening), now: now, calendar: cal)
@@ -547,19 +550,20 @@ final class PhoneSync {
         let before = running, gen = generation, at = Date.now
         switch cmd {
         case .stop: optimistic = .some(nil); stopped = before.map { ($0.id, at) }
-        case let .switchTo(pid): optimistic = RunningSession(id: UUID(), projectID: pid, firstTaskID: nil,
+        case let .switchTo(tid): optimistic = RunningSession(id: UUID(), projectID: nil, firstTaskID: tid,
                                                               startedAt: .now, lastSeen: .now, events: [])
         default: commandStatus = "Waiting for your Mac…"
         }
         if let o = optimistic {
             // The stretch that just ended stays on the line until the server lists it.
-            if let before { closedStretches += before.stretches(at: at, colorHex: colorHex(before.projectID)) }
+            if let before { closedStretches += before.stretches(at: at, colorHex: colorHex(before.firstTaskID, before.projectID)) }
             running = o
         }
         defer { optimistic = nil; if gen == generation { commandStatus = nil } }
         let id = p.id
         // 0.3 s polls (≈10 s total, the Mac's acceptance cutoff): the Mac usually acts within a few hundred ms.
         let work = Task { () -> CommandOutcome in
+            if case .switchTo = cmd { try await engine.push(userID: userID) } // the Mac needs the task first: it may be new
             try await engine.sendCommand(cmd, id: id, userID: userID)
             pending?.sent = true
             return await awaitCommandOutcome(attempts: 33, sleep: { try? await Task.sleep(for: .milliseconds(300)) },
@@ -592,16 +596,16 @@ extension PhoneSync {
     }
 
     /// Everything that is already somebody's: recorded, or added before.
-    /// Named for the project it counts for (R12).
+    /// Named for the task or group it counts for (R12).
     func taken(now: Date) -> [Taken] {
-        Ledger.credited(recorded(now: now) + Ledger.addedRows(ctx).map { Taken(projectID: $0.projectID, span: DateInterval(start: $0.startedAt, end: $0.endedAt!)) },
-                        moves: Ledger.moves(ctx))
+        Ledger.credited(recorded(now: now) + Ledger.addedRows(ctx).map { Taken(projectID: $0.projectID, taskID: $0.firstTaskID, span: DateInterval(start: $0.startedAt, end: $0.endedAt!)) },
+                        moves: Ledger.moves(ctx), group: Ledger.groups(ctx))
     }
 
     /// What the dial's "since" opens. nil with nothing running, on a break, while the Mac is asked to act, and once it is quiet.
     func earlier(at now: Date) -> Earlier? {
         guard let r = running, let start = shownStart, !r.onBreak, !r.isStale(at: now), !waiting, optimistic == nil, pending == nil else { return nil }
-        return Earlier(id: r.id, projectID: r.projectID, start: start)
+        return Earlier(id: r.id, taskID: r.firstTaskID, projectID: r.projectID, start: start)
     }
 
     /// What the dial says of the stint that runs. It stands still once the Mac is quiet.
@@ -611,8 +615,16 @@ extension PhoneSync {
 
     var addedRows: [SessionRecord] { Ledger.addedRows(ctx) }
 
+    /// The running stint's group.
+    var runningGroupID: UUID? { Ledger.task(ctx, running?.firstTaskID)?.project?.id ?? running?.projectID }
+
+    /// A task's title, else a group's name: the forms' words.
+    func name(_ id: UUID) -> String {
+        Ledger.task(ctx, id)?.shownTitle ?? (try? ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.id == id })))?.first?.name ?? "Another group"
+    }
+
     /// False if it couldn't be saved; then nothing has changed.
-    func addTime(_ projectID: UUID, _ span: DateInterval, taskID: UUID? = nil) -> Bool {
+    func addTime(_ projectID: UUID?, _ span: DateInterval, taskID: UUID? = nil) -> Bool {
         let now = Date.now
         return edit { _ = try Ledger.addTime($0, projectID: projectID, in: span, taken: recorded(now: now).map(\.span), device: Ledger.phone, now: now, taskID: taskID) }
     }
@@ -625,7 +637,7 @@ extension PhoneSync {
         // The Mac has switched or stopped when asked, and the feed is still to hear of it: `rebuild` put back what ran before.
         if optimistic == nil, let old = running, !old.onPhone, old.id != shown?.id, shown?.onPhone != true {
             let end = shown?.startedAt ?? (stopped?.id == old.id ? stopped!.at : .now)
-            closedStretches += old.stretches(at: end, colorHex: colorHex(old.projectID))
+            closedStretches += old.stretches(at: end, colorHex: colorHex(old.firstTaskID, old.projectID))
             running = shown
         }
         Task {
@@ -650,7 +662,7 @@ extension PhoneSync {
         rows.filter { r in
             guard let end = r.endedAt, feed.wantsEvents(r) else { return false }
             return r.startedAt >= dayStart || stintsDay.map { r.startedAt >= $0.start && r.startedAt < $0.end } == true
-                || Credit.segments(project: r.projectID, start: r.startedAt, end: end, moves: moves).count > 1
+                || Credit.isSplit(task: r.firstTaskID, project: r.projectID, start: r.startedAt, end: end, moves: moves)
         }.map(\.sessionID)
     }
 
@@ -664,9 +676,9 @@ extension PhoneSync {
     /// that calls it is drawn again after every refresh.
     func stintRows(day: Date) -> [Part] {
         _ = snapshot
-        let d = cal.dayInterval(containing: day), ids = localIDs, moves = Ledger.moves(ctx)
+        let d = cal.dayInterval(containing: day), ids = localIDs, moves = Ledger.moves(ctx), group = Ledger.groups(ctx)
         let fed = feed.rows.filter { !ids.contains($0.sessionID) && $0.startedAt >= d.start && $0.startedAt < d.end }.compactMap(feed.recorded) // running ones: nil
-        return Credit.rows(fed.flatMap { Credit.parts($0, moves: moves) } + Ledger.parts(ctx, since: d.start, moves: moves).filter { $0.stintStart < d.end })
+        return Credit.rows(fed.flatMap { Credit.parts($0, moves: moves, group: group) } + Ledger.parts(ctx, since: d.start, moves: moves).filter { $0.stintStart < d.end })
     }
 
     /// What `range` of the row's stint holds; nil when its events aren't known here (R1).
@@ -674,7 +686,7 @@ extension PhoneSync {
         let id = row.sessionID // this phone's and added time from the store, as `stintRows` shows them (review I1); the Mac's from the feed
         let r = localIDs.contains(id)
             ? (try? ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })).first).flatMap { s in
-                s.endedAt.map { Recorded(id: s.id, projectID: s.projectID, start: s.startedAt, end: $0, events: s.events, totals: s.totals) } }
+                s.endedAt.map { s.recorded(end: $0, events: s.events) } }
             : feed.rows.first { $0.sessionID == id }.flatMap(feed.recorded)
         return r.flatMap { Credit.totals($0, from: range.start, to: range.end) }
     }
@@ -687,7 +699,7 @@ extension PhoneSync {
         return r
     }
 
-    func addedProjects(_ r: SessionRecord) -> [UUID] { Ledger.creditedProjects(r, moves: Ledger.moves(ctx)) }
+    func addedProjects(_ r: SessionRecord) -> [UUID] { Ledger.creditedProjects(r, moves: Ledger.moves(ctx), group: Ledger.groups(ctx)) }
 }
 
 // MARK: board (spec 2026-11-27 §4)
@@ -697,14 +709,21 @@ extension PhoneSync {
     func boardChanged() { ctx.saveLogged(); publishDay(); syncSoon() }
 
     func board(_ tasks: [TaskItem], now: Date = .now) -> Board {
-        Board.make(tasks: tasks, trackedProjectID: running?.projectID, now: now, calendar: cal)
+        Board.make(tasks: tasks, trackedTaskID: running?.firstTaskID, now: now, calendar: cal)
     }
 
-    /// Tap flow: the card becomes current; if nothing is really recording its project, start that.
+    /// Tap flow: the card becomes current; if nothing is really recording it, start it.
     func tap(_ t: TaskItem) {
         Board.makeCurrent(t, now: .now)
         boardChanged()
-        guard let pid = t.project?.id, running?.projectID != pid || !isRecording else { return }
-        Task { await send(.switchTo(projectID: pid)) }
+        guard running?.firstTaskID != t.id || !isRecording else { return }
+        Task { await send(.switchTo(taskID: t.id)) }
+    }
+
+    /// Start with no task: a new Untitled one, named later (spec 2026-12-15 §2.2).
+    func startUntitled() {
+        let t = Board.untitled(in: ctx, now: .now)
+        boardChanged()
+        Task { await send(.switchTo(taskID: t.id)) }
     }
 }

@@ -25,7 +25,7 @@ struct SettingsSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         VStack(spacing: 0) {
-                            Heading("Projects")
+                            Heading("Groups")
                             ForEach(Array(projects.enumerated()), id: \.element.id) { i, p in
                                 Button { createdID = nil; path.append(p) } label: {
                                     ProjectRow(project: p, opens: i == 0)
@@ -35,7 +35,7 @@ struct SettingsSheet: View {
                             Button {
                                 let p = Project.makeNew(in: ctx); ctx.saveLogged()
                                 createdID = p.id; path.append(p)
-                            } label: { Row(opens: projects.isEmpty, bold: false) { Text("New project").fontWeight(.semibold).underline() }.contentShape(Rectangle()) }
+                            } label: { Row(opens: projects.isEmpty, bold: false) { Text("New group").fontWeight(.semibold).underline() }.contentShape(Rectangle()) }
                             .buttonStyle(.plain)
                         }
                         RemindersSection()
@@ -88,7 +88,7 @@ struct ProjectEditorView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Text(project.name.isEmpty ? "Project" : project.name).font(.stint(26, .bold)).accessibilityAddTraits(.isHeader)
+                Text(project.name.isEmpty ? "Group" : project.name).font(.stint(26, .bold)).accessibilityAddTraits(.isHeader)
                 VStack(spacing: 0) {
                     Row("Name", opens: true, bold: false) { TextField("Name", text: edit(\.name)) }
                     Row("Menu bar") {
@@ -107,9 +107,9 @@ struct ProjectEditorView: View {
                     IconPicker(selection: edit(\.icon))
                 }
                 if !isNew {
-                    Button("Archive project") { confirmArchive = true }.buttonStyle(WordStyle(color: Theme.error))
+                    Button("Archive group") { confirmArchive = true }.buttonStyle(WordStyle(color: Theme.error))
                         .confirmationDialog("Archive \(project.name)?", isPresented: $confirmArchive, titleVisibility: .visible) {
-                            Button("Archive project", role: .destructive) {
+                            Button("Archive group", role: .destructive) {
                                 project.archivedAt = .now; project.updatedAt = .now
                                 sync.boardChanged(); dismiss()
                             }

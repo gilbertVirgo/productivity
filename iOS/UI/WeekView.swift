@@ -18,14 +18,14 @@ struct WeekView: View {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(spacing: 0) {
                     ForEach(lines) { GoalBar(name: $0.name, sec: $0.weekFocusedSec, goalSec: $0.weeklyGoalSec).padding(.vertical, 10) }
-                    if lines.isEmpty { Row { Text(sync.snapshot == nil ? "Updating" : "Add a project in Settings to see your week.") } }
+                    if lines.isEmpty { Row { Text(sync.snapshot == nil ? "Updating" : "Add a group in Settings to see your week.") } }
                 }
                 Button("Wind down today", action: windDown).buttonStyle(BlockStyle())
                 ForEach(weekResults(results)) { w in
                     VStack(spacing: 0) {
                         Heading(weekTitle(w.weekStart))
                         ForEach(Array(w.results.enumerated()), id: \.element.id) { i, r in
-                            ResultRow(result: r, name: allProjects.first { $0.id == r.projectID }?.name ?? "Project", opens: i == 0)
+                            ResultRow(result: r, name: allProjects.first { $0.id == r.projectID }?.name ?? "Group", opens: i == 0)
                         }
                     }
                 }

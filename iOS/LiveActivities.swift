@@ -87,10 +87,11 @@ final class LiveActivities {
         if let k = plan.keep { keptID = k }
         defer { selectToken() }
         guard let running else { return }
-        var state = LiveSessionState.make(projectName: project?.name ?? "Stint", colorHex: project?.colorHex ?? "#8E8E93",
+        // A task with no group goes by its title alone, as on the Mac.
+        var state = LiveSessionState.make(projectName: project?.name ?? taskTitle ?? "Stint", colorHex: project?.colorHex ?? WidgetSnapshot.noGroupColor,
                                           icon: project?.icon, focusedSec: Self.focusedSec(running, lead: lead, now: now),
                                           onBreak: running.onBreak, offTask: running.offTask, paused: running.paused, now: now,
-                                          taskTitle: taskTitle)
+                                          taskTitle: project == nil ? nil : taskTitle)
         state.dayRev = dayRev
         if plan.start {
             guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }

@@ -28,7 +28,7 @@ struct BoardView: View {
     }
 
     @ViewBuilder private func content(_ board: Board) -> some View {
-        let dial = NowDial(tasks: tasks, project: projects.first { $0.id == sync.running?.projectID }, current: board.current,
+        let dial = NowDial(tasks: tasks, project: projects.first { $0.id == sync.runningGroupID }, current: board.current,
                            compact: height == .compact, plan: { cover = .plan },
                            startedEarlier: { if let e = sync.earlier(at: .now) { openForm(.earlier(e.id)) } })
             .contextMenu { if let t = board.current { menu(t) } }
@@ -53,7 +53,7 @@ struct BoardView: View {
 
     private func footer(_ board: Board) -> some View {
         VStack(spacing: 0) {
-            QuickAddBar(projects: projects, defaultProjectID: board.current?.project?.id ?? sync.running?.projectID,
+            QuickAddBar(projects: projects, defaultProjectID: board.current?.project?.id ?? sync.runningGroupID,
                         newProject: newProject)
             Theme.line.frame(height: 1)
             nav.padding(.horizontal, -16)
@@ -71,8 +71,7 @@ struct BoardView: View {
                 prompts
                 if board.active.isEmpty && board.pending.isEmpty && board.doneToday.isEmpty {
                     Row(opens: true, thin: true) {
-                        Text(projects.isEmpty ? "Add a project in Settings, then add your first task below."
-                                              : "Add a task below. Tap a task to start working on it.")
+                        Text("Add a task below. Tap a task to start working on it.")
                     }
                 }
             }
@@ -161,10 +160,11 @@ struct BoardView: View {
         if t.state != .done { Button("Done", systemImage: "checkmark") { Board.complete(t, now: .now); sync.boardChanged() } }
         if t.state == .active { Button("Move to Later", systemImage: "arrow.down") { Board.toPending(t, now: .now); sync.boardChanged() } }
         Button("Edit task", systemImage: "pencil") { editTitle = t.title; editing = t }
-        Menu("Change project", systemImage: "folder") {
+        Menu("Change group", systemImage: "folder") {
             ForEach(projects) { p in
                 Button(p.name) { Board.move(t, to: p, now: .now); sync.boardChanged() }.disabled(p.id == t.project?.id)
             }
+            Button(WidgetSnapshot.noGroupName) { Board.move(t, to: nil, now: .now); sync.boardChanged() }.disabled(t.project == nil)
         }
         Button("Delete", systemImage: "trash", role: .destructive) { Board.delete(t, now: .now); sync.boardChanged() }
     }
@@ -184,7 +184,7 @@ struct TaskRow: View {
     var body: some View {
         let done = task.state == .done
         Row(label, opens: !label.isEmpty, thin: true) {
-            Text(task.title).strikethrough(done).foregroundStyle(done ? Theme.soft : Theme.ink)
+            Text(task.shownTitle).strikethrough(done).foregroundStyle(done ? Theme.soft : Theme.ink)
         } value: {
             Text(task.project?.menuTitle ?? "")
         }
@@ -223,7 +223,9 @@ struct NowDial: View {
     }
 
     @ViewBuilder private func running(_ r: RunningSession, _ now: Date) -> some View {
-        let name = project?.name ?? "Tracking", says = sync.dial(at: now), focused = says?.sec ?? 0
+        let task = tasks.first { $0.id == r.firstTaskID }
+        let name = project?.name ?? (task == nil ? "Tracking" : WidgetSnapshot.noGroupName), says = sync.dial(at: now), focused = says?.sec ?? 0
+        let title = current?.shownTitle ?? task?.shownTitle
         let big: CGFloat = compact ? 96 : focused >= 3600 ? 136 : 176
         let second: CGFloat = compact ? 96 : 132
         if r.isStale(at: now) {
@@ -232,7 +234,7 @@ struct NowDial: View {
         } else if r.onBreak {
             let since = r.events.last { $0.type == .breakStart }?.at ?? now
             Dial(tone: .grey, left: "On break", right: "since \(clockText(since))", figure: runningText(Int(now.timeIntervalSince(since))),
-                 task: "\(name) is waiting", note: sync.commandStatus, size: second) {
+                 task: "\(title ?? name) is waiting", note: sync.commandStatus, size: second) {
                 Button("Resume") { send(.breakEnd) }.buttonStyle(BlockStyle(filled: true))
                 stop
             }
@@ -242,10 +244,10 @@ struct NowDial: View {
         } else if r.offTask {
             let e = r.events.last { $0.type == .offtaskStart }
             Dial(tone: .ink, left: "Off task", right: e?.detail?["domain"] ?? "", figure: runningText(Int(now.timeIntervalSince(e?.at ?? now))),
-                 task: "This time doesn’t count for \(name)", note: sync.commandStatus, size: second) { pause; stop }
+                 task: "This time doesn’t count for \(title ?? name)", note: sync.commandStatus, size: second) { pause; stop }
         } else {
             Dial(tone: .signal, left: name, right: says?.since ?? "", figure: runningText(focused),
-                 task: current?.title ?? "Tap a task to name this stint", note: sync.commandStatus,
+                 task: title ?? "Tap a task to name this stint", note: sync.commandStatus,
                  onRight: sync.earlier(at: now) == nil ? nil : startedEarlier, size: big) {
                 if let current {
                     Button("Done") { Board.complete(current, now: .now); sync.boardChanged() }.buttonStyle(BlockStyle(filled: true))
@@ -265,13 +267,16 @@ struct NowDial: View {
                 Button("Skip") { sync.setPlan { $0.skipped = true } }.buttonStyle(BlockStyle())
             }
         } else {
-            Dial(tone: .paper, left: "Not tracking", right: date, figure: total, task: "Tap a task to start", note: sync.commandStatus,
-                 size: compact ? 96 : 124)
+            Dial(tone: .paper, left: "Not tracking", right: date, figure: total, task: "Tap a task to start, or start without one", note: sync.commandStatus,
+                 size: compact ? 96 : 124) {
+                Button("Start") { sync.startUntitled() }.buttonStyle(BlockStyle(filled: true)).disabled(sync.waiting).accessibilityLabel("Start without a task")
+            }
         }
     }
 
     private func takeOver(_ r: RunningSession) -> some View {
-        Button("Track on iPhone") { send(.switchTo(projectID: r.projectID)) }.buttonStyle(BlockStyle(filled: true)).disabled(sync.waiting)
+        // ponytail: a stint from a Mac without tasks can't be taken over; gone once both run this build.
+        Button("Track on iPhone") { if let t = r.firstTaskID { send(.switchTo(taskID: t)) } }.buttonStyle(BlockStyle(filled: true)).disabled(sync.waiting || r.firstTaskID == nil)
     }
     private var pause: some View { Button("Break") { send(.breakStart) }.buttonStyle(BlockStyle()).disabled(sync.waiting) }
     private var stop: some View {
@@ -291,9 +296,8 @@ struct QuickAddBar: View {
     @State private var chosen: UUID?
     @FocusState private var focused: Bool
 
-    private var project: Project? {
-        projects.first { $0.id == chosen } ?? projects.first { $0.id == defaultProjectID } ?? projects.first
-    }
+    /// `WidgetSnapshot.noGroup` when chosen. A task needs no group.
+    private var project: Project? { projects.first { $0.id == (chosen ?? defaultProjectID) } }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -303,17 +307,20 @@ struct QuickAddBar: View {
                         if p.id == project?.id { Label(p.name, systemImage: "checkmark") } else { Text(p.name) }
                     }
                 }
+                Button { chosen = WidgetSnapshot.noGroup } label: {
+                    if project == nil { Label(WidgetSnapshot.noGroupName, systemImage: "checkmark") } else { Text(WidgetSnapshot.noGroupName) }
+                }
                 Divider()
-                Button("New project", systemImage: "plus", action: newProject)
+                Button("New group", systemImage: "plus", action: newProject)
             } label: {
                 // The chevron takes room from the name: it shrinks further so it doesn't cut off sooner than before.
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(project?.menuTitle ?? "Project").font(.stint(17, .semibold)).lineLimit(1).minimumScaleFactor(0.65)
+                    Text(project?.menuTitle ?? WidgetSnapshot.noGroupName).font(.stint(17, .semibold)).lineLimit(1).minimumScaleFactor(0.65)
                     Chevron.choice(size: 17)
                 }
                 .frame(width: Theme.labelWidth - 8, alignment: .leading).padding(.trailing, 8).frame(minHeight: 44).contentShape(Rectangle())
             }
-            .accessibilityLabel("Project for new task: \(project?.name ?? "none")")
+            .accessibilityLabel("Group for new task: \(project?.name ?? "none")")
             TextField("Add a task", text: $title, prompt: Text("Add a task").foregroundStyle(Theme.soft))
                 .font(.stint(17)).focused($focused).submitLabel(.done).onSubmit(add).frame(minHeight: 52)
             if focused || !title.isEmpty {
@@ -323,14 +330,13 @@ struct QuickAddBar: View {
                 Button("Add", action: add)
                     .buttonStyle(WordStyle()).padding(.leading, 12)
                     .accessibilityLabel("Add task")
-                    .disabled(project == nil)
             }
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     private func add() {
-        guard let p = project, Board.add(title: title, project: p, in: ctx, now: .now) != nil else { return }
+        guard Board.add(title: title, project: project, in: ctx, now: .now) != nil else { return }
         title = ""; chosen = nil
         sync.boardChanged()
         focused = true // keep the keyboard up for the next task
@@ -352,7 +358,7 @@ struct TimeSheet: View {
             switch form {
             case .add: AddTimeForm(sync, projects: projects, close: close)
             case .stints:
-                StintsForm(projects: projects, rows: sync.stintRows, movable: sync.movable, move: sync.moveTime, name: projectName(in: projects),
+                StintsForm(projects: projects, rows: sync.stintRows, movable: sync.movable, move: sync.moveTime, name: sync.name,
                            close: close, dayShown: { sync.stintsDay = $0 })
             case .earlier: if let shown = e ?? last { StartedEarlierForm(sync, shown, projects: projects, close: close).disabled(e == nil) } // no touch, VoiceOver or keyboard while it slides away
             }
@@ -367,18 +373,16 @@ struct TimeSheet: View {
     }
 }
 
-private func projectName(in projects: [Project]) -> (UUID) -> String { { id in projects.first { $0.id == id }?.name ?? "Another project" } }
-
 /// The forms as the phone fills them. `projects` is all of them, archived too: those still have a name.
 extension AddTimeForm {
     init(_ sync: PhoneSync, projects: [Project], close: @escaping () -> Void) {
-        self.init(projects: projects.filter { $0.archivedAt == nil }, trackedID: sync.running?.projectID, taken: { sync.taken(now: .now) },
-                  added: { sync.addedRows }, name: projectName(in: projects), add: { sync.addTime($0, $1) }, remove: sync.removeAdded, close: close,
+        self.init(projects: projects.filter { $0.archivedAt == nil }, trackedID: sync.runningGroupID, taken: { sync.taken(now: .now) },
+                  added: { sync.addedRows }, name: sync.name, add: { sync.addTime($0, $1) }, remove: sync.removeAdded, close: close,
                   projectsOf: sync.addedProjects)
     }
 }
 extension StartedEarlierForm {
     init(_ sync: PhoneSync, _ e: Earlier, projects: [Project], close: @escaping () -> Void) {
-        self.init(projectID: e.projectID, start: e.start, taken: { sync.taken(now: .now) }, name: projectName(in: projects), add: { sync.addTime($0, $1) }, close: close)
+        self.init(start: e.start, taken: { sync.taken(now: .now) }, name: sync.name, add: { sync.addTime(e.projectID, $0, taskID: e.taskID) }, close: close)
     }
 }

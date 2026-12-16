@@ -91,19 +91,20 @@ private let afternoon: Void = {
 
     @Test func recordsWithNoServerAtAll() async throws {
         let c = try ctx(), d = defaults(), p = Project(name: "Northwind"), q = Project(name: "Halden")
-        c.insert(p); c.insert(q); try c.save()
+        let tp = TaskItem(title: "Draft"), tq = TaskItem(title: "")
+        c.insert(p); c.insert(q); c.insert(tp); c.insert(tq); tp.project = p; tq.project = q; try c.save()
         let s = PhoneSync(context: c, defaults: d, info: [:])
-        await s.record(.switchTo(projectID: p.id), at: noon)
-        #expect(s.running?.projectID == p.id && s.running?.onPhone == true && s.isRecording && s.running?.isStale(at: noon + 80000) == false)
+        await s.record(.switchTo(taskID: tp.id), at: noon)
+        #expect(s.running?.firstTaskID == tp.id && s.running?.projectID == nil && s.running?.onPhone == true && s.isRecording && s.running?.isStale(at: noon + 80000) == false)
         await s.record(.breakStart, at: noon + 600); #expect(s.running?.onBreak == true)
         await s.record(.breakEnd, at: noon + 900); #expect(s.running?.onBreak == false)
-        await s.record(.switchTo(projectID: q.id), at: noon + 1200)
+        await s.record(.switchTo(taskID: tq.id), at: noon + 1200)
         // Killed and started again: the store is all there is.
         let again = PhoneSync(context: c, defaults: d, info: [:])
         again.rebuild(now: noon + 1800)
-        #expect(again.running?.projectID == q.id && again.dayLine([], now: noon + 1800).focusedSec == 900 + 600)
+        #expect(again.running?.firstTaskID == tq.id && again.dayLine([], now: noon + 1800).focusedSec == 900 + 600)
         let week = again.snapshot?.lines.reduce(into: [:]) { $0[$1.name] = $1.weekFocusedSec }
-        #expect(week == ["Northwind": 900, "Halden": 600])
+        #expect(week == ["Northwind": 900, "Halden": 600]) // counted for each task's group
         await again.record(.stop, at: noon + 1800)
         #expect(again.running == nil && PhoneSync.unsyncedCount(c) >= 2)
     }
@@ -123,9 +124,9 @@ private let afternoon: Void = {
         let m = mac(p.id, noon - 3600, seen: noon - 1800) // last heard of half an hour ago
         s.apply(week: [], running: m, now: noon)
         #expect(s.running?.id == m.id && !PhoneSync.macAnswers(m, now: noon))
-        await s.record(.switchTo(projectID: q.id), at: noon)
+        await s.record(.switchTo(taskID: q.id), at: noon)
         s.rebuild(now: noon + 600)
-        #expect(s.running?.projectID == q.id)
+        #expect(s.running?.firstTaskID == q.id)
         #expect(s.dayLine([], now: noon + 600).focusedSec == 3600 + 600) // the Mac's up to ours, as the merge ends it (spec §4), then ours
         await s.record(.stop, at: noon + 600)
         s.rebuild(now: noon + 1200)
@@ -168,7 +169,7 @@ private let afternoon: Void = {
     @Test func midnightEndsItOnScreenToo() async throws {
         let c = try ctx(), p = Project(name: "Northwind"); c.insert(p); try c.save()
         let s = PhoneSync(context: c, defaults: defaults(), info: [:])
-        await s.record(.switchTo(projectID: p.id), at: noon)
+        await s.record(.switchTo(taskID: p.id), at: noon)
         s.rebuild(now: noon + 86400)
         #expect(s.running == nil && Ledger.records(c, device: Ledger.phone, since: .distantPast).first?.focusedSec == 43200)
     }
@@ -421,7 +422,7 @@ private let afternoon: Void = {
         let run = mac(p.id, noon - 3600.4, seen: noon), form = TimeForm.earlier(run.id)
         s.apply(week: [], running: run, now: noon)
         // Exactly where the added time begins. `lead` is whole seconds, so counting it back from the start is not.
-        #expect(s.earlier(at: noon) == Earlier(id: run.id, projectID: p.id, start: noon - 5400.3) && s.shownStart == noon - 5400.3)
+        #expect(s.earlier(at: noon) == Earlier(id: run.id, taskID: nil, projectID: p.id, start: noon - 5400.3) && s.shownStart == noon - 5400.3)
         #expect(form.stands(s.earlier(at: noon)) && s.shownStart != run.startedAt - Double(s.lead) && s.addedRows.count == 1)
         #expect(EarlierCheck.make(start: noon - 5400.3, at: nil, taken: s.taken(now: noon)).before == nil)
         // A Mac not heard of for over 2 minutes.
@@ -458,9 +459,9 @@ private let afternoon: Void = {
     @Test func aPhoneStintOpensWhateverItsStamp() async throws {
         let c = try ctx(), p = try project(c)
         let s = PhoneSync(context: c, defaults: defaults(), info: [:])
-        await s.record(.switchTo(projectID: p.id), at: noon)
+        await s.record(.switchTo(taskID: p.id), at: noon)
         let e = try #require(s.earlier(at: noon + 7200))
-        #expect(e == Earlier(id: try #require(s.running).id, projectID: p.id, start: noon))
+        #expect(e == Earlier(id: try #require(s.running).id, taskID: p.id, projectID: nil, start: noon))
         await s.record(.breakStart, at: noon + 600); #expect(s.earlier(at: noon + 600) == nil)
         await s.record(.breakEnd, at: noon + 700); #expect(s.earlier(at: noon + 700) == e)
         await s.record(.stop, at: noon + 800); #expect(s.earlier(at: noon + 800) == nil)
@@ -488,14 +489,14 @@ private let afternoon: Void = {
         var closed = 0
         let form = AddTimeForm(s, projects: [gone, p]) { closed += 1 }
         #expect(form.projects.map(\.id) == [p.id] && form.trackedID == p.id)
-        #expect(form.name(gone.id) == "Halden" && form.name(p.id) == "Northwind" && form.name(UUID()) == "Another project")
+        #expect(form.name(gone.id) == "Halden" && form.name(p.id) == "Northwind" && form.name(UUID()) == "Another group")
         #expect(form.taken().map(\.projectID).contains(gone.id) && form.taken().count == s.taken(now: .now).count && form.added().isEmpty)
         #expect(form.add(p.id, DateInterval(start: now - 6000, end: now - 4800)) && form.added().map(\.projectID) == [p.id] && form.taken().count == 3)
         #expect(form.remove(form.added()[0]) && form.added().isEmpty)
         form.close(); #expect(closed == 1)
         let e = try #require(s.earlier(at: now)), early = StartedEarlierForm(s, e, projects: [gone, p]) { closed += 10 }
-        #expect(early.projectID == p.id && early.start == run.startedAt && early.name(gone.id) == "Halden" && early.taken().count == 2)
-        #expect(early.add(p.id, DateInterval(start: now - 4200, end: now - 3600)) && s.addedRows.count == 1 && s.lead == 600)
+        #expect(early.start == run.startedAt && early.name(gone.id) == "Halden" && early.taken().count == 2)
+        #expect(early.add(DateInterval(start: now - 4200, end: now - 3600)) && s.addedRows.count == 1 && s.lead == 600)
         early.close(); #expect(closed == 11)
     }
 
@@ -625,7 +626,7 @@ private let afternoon: Void = {
         var l = rlimit(); getrlimit(RLIMIT_FSIZE, &l)
         var none = l; none.rlim_cur = 1
         setrlimit(RLIMIT_FSIZE, &none)
-        await s.record(.switchTo(projectID: pid), at: noon) // nothing in it waits once the save has failed
+        await s.record(.switchTo(taskID: pid), at: noon) // nothing in it waits once the save has failed
         setrlimit(RLIMIT_FSIZE, &l)
         #expect(s.commandStatus == "Couldn’t save that on your iPhone. Try again.")
         c.insert(Project(name: "Halden")); try c.save() // no fetch first: iOS 27.2 writes a failed insert unless something was fetched

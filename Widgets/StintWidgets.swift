@@ -32,7 +32,7 @@ struct WeekWidget: Widget {
             .containerBackground(Theme.paper, for: .widget)
         }
         .configurationDisplayName("This week")
-        .description("Time per project against your weekly goals.")
+        .description("Time per group against your weekly goals.")
         .supportedFamilies([.systemMedium])
     }
 }

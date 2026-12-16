@@ -64,8 +64,8 @@ struct PlanDayView: View {
             }
             .presentationDetents([.medium])
         }
-        .alert("New project", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
-            TextField("Project name", text: $newName)
+        .alert("New group", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
+            TextField("Group name", text: $newName)
             Button("Cancel", role: .cancel) {}
             Button("Use") {
                 let n = newName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -139,7 +139,7 @@ struct PlanDayView: View {
         projects.first { $0.id == d.projectID }?.name ?? VoiceTasks.newProjectName(d)
     }
 
-    private func projectTitle(_ id: UUID) -> String { projects.first { $0.id == id }?.name ?? "A project" }
+    private func projectTitle(_ id: UUID) -> String { sync.name(id) }
 
     // MARK: check
 
@@ -150,7 +150,6 @@ struct PlanDayView: View {
             .filter { e in !m.rows.contains { $0.checked && $0.taskID == e.id } }
         let left = adding ? [] : DayPlanning.leftovers(open, rows: m.rows, added: added)
         let n = VoiceTasks.checkedCount(m.rows) + extras.count
-        let missing = m.rows.filter { $0.checked && projectName($0) == nil }.count
         let things = "\(n) \(n == 1 ? "task" : "tasks")"
         let past = AddTimeCheck.spoken(m.rows, taken: sync.taken(now: .now), now: .now, name: projectTitle)
         VStack(spacing: 0) {
@@ -177,7 +176,6 @@ struct PlanDayView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             VStack(alignment: .leading, spacing: 10) {
-                if missing > 0 { Text(missing == 1 ? "1 task needs a project" : "\(missing) tasks need a project").font(.stint(15)).foregroundStyle(Theme.error) }
                 Button(adding ? "Add \(things)" : "Start the day with \(things)") { save(m, shown: past) }
                     .buttonStyle(BlockStyle(filled: true, height: 56))
                     .disabled(m.sorting || !VoiceTasks.canSave(m.rows))
@@ -192,11 +190,11 @@ struct PlanDayView: View {
     private func pick(_ t: TaskItem, note: String?, action: String, _ run: @escaping () -> Void) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(t.title)
-                Text([t.project?.name, note].compactMap { $0 }.joined(separator: ", ")).font(.stint(15)).foregroundStyle(Theme.soft)
+                Text(t.shownTitle)
+                Text([t.project?.name ?? WidgetSnapshot.noGroupName, note].compactMap { $0 }.joined(separator: ", ")).font(.stint(15)).foregroundStyle(Theme.soft)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action, action: run).buttonStyle(BlockStyle(fills: false, height: 44)).accessibilityLabel("\(action) \(t.title)")
+            Button(action, action: run).buttonStyle(BlockStyle(fills: false, height: 44)).accessibilityLabel("\(action) \(t.shownTitle)")
         }
         .padding(.vertical, 10)
     }
@@ -216,18 +214,18 @@ struct PlanDayView: View {
                 if !v.checked {
                     Text("Left out").font(.stint(15)).foregroundStyle(Theme.soft)
                 } else if v.taskID != nil {
-                    Text("\(projectName(v) ?? ""), already on your board").font(.stint(15)).foregroundStyle(Theme.soft)
+                    Text("\(projectName(v) ?? WidgetSnapshot.noGroupName), already on your board").font(.stint(15)).foregroundStyle(Theme.soft)
                 } else {
                     Menu {
                         ForEach(projects) { p in Button(p.name) { d.wrappedValue.projectID = p.id } }
+                        Button(WidgetSnapshot.noGroupName) { d.wrappedValue.projectID = nil; d.wrappedValue.newProject = nil }
                         Divider()
-                        Button("New project", systemImage: "plus") { newName = v.newProject ?? ""; naming = v.id }
+                        Button("New group", systemImage: "plus") { newName = v.newProject ?? ""; naming = v.id }
                     } label: {
-                        let colour = projectName(v) == nil ? Theme.error : Theme.soft
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(v.projectID == nil ? VoiceTasks.newProjectName(v).map { "New project: \($0)" } ?? "Choose project" : projectName(v) ?? "Choose project")
-                                .font(.stint(15, projectName(v) == nil ? .semibold : .regular)).foregroundStyle(colour)
-                            Chevron.choice(color: colour)
+                            Text(v.projectID == nil ? VoiceTasks.newProjectName(v).map { "New group: \($0)" } ?? WidgetSnapshot.noGroupName : projectName(v) ?? WidgetSnapshot.noGroupName)
+                                .font(.stint(15)).foregroundStyle(Theme.soft)
+                            Chevron.choice(color: Theme.soft)
                         }
                         .frame(minHeight: 28, alignment: .leading).contentShape(Rectangle())
                     }

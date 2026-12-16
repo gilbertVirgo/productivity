@@ -92,7 +92,7 @@ struct RundownPicture: View {
     }
 }
 
-/// Preview, "Project names" switch and Share button, used by both ends of the day.
+/// Preview, "Group names" switch and Share button, used by both ends of the day.
 struct SharePicture<Picture: View>: View {
     let title: String
     /// Remembered separately for each picture.
@@ -120,7 +120,7 @@ struct SharePicture<Picture: View>: View {
                 }
             }
             VStack(spacing: 12) {
-                Toggle("Project names", isOn: $names).tint(Theme.ink)
+                Toggle("Group names", isOn: $names).tint(Theme.ink)
                 Button("Share picture") { if let image { share(image) } }
                     .buttonStyle(BlockStyle(filled: true, height: 52)).disabled(image == nil)
             }
