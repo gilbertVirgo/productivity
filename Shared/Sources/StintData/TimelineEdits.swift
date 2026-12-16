@@ -82,7 +82,7 @@ public extension Ledger {
     /// A block drawn on empty past time: added time, where nothing was recorded, for a new Untitled task that is done when the
     /// block ends (like a spoken past task). nil when none of it was free: then nothing is saved.
     static func addBlock(_ ctx: ModelContext, _ span: DateInterval, recorded: [DateInterval], device: String, now: Date) throws -> (task: UUID, edit: TimelineEdit)? {
-        let t = TaskItem(title: "", source: "timeline", now: now)
+        let t = TaskItem(title: "", now: now)
         t.doneAt = min(span.end, now)
         ctx.insert(t)
         let before = moveIDs(ctx)
@@ -99,7 +99,7 @@ public extension Ledger {
     /// with a `task` move (decision 4).
     static func taskFor(_ ctx: ModelContext, bar: Part, device: String, now: Date) throws -> (task: TaskItem, edit: TimelineEdit) {
         if let t = task(ctx, bar.taskID) { return (t, TimelineEdit()) }
-        let t = TaskItem(title: "", source: "timeline", now: now)
+        let t = TaskItem(title: "", now: now)
         t.doneAt = min(bar.end, now)
         ctx.insert(t)
         if let g = bar.projectID { t.project = try ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.id == g })).first }

@@ -160,7 +160,7 @@ struct DayScreen<Strip: View>: View {
                     // Above the day: pulling down shows it.
                     WeekTotals(rows: source.weekTotals(now: now), now: now).padding(.horizontal, pad).padding(.top, 12).padding(.bottom, 24)
                     DayTimeline(model: model, running: run, day: shown, now: today ? now : nil, scale: scale, name: name,
-                                selection: $selection, squeeze: $squeeze, resize: resize, earlier: earlier, addBlock: addBlock, popover: popover)
+                                selection: $selection, squeeze: $squeeze, resize: resize, earlier: earlier, addBlock: addBlock, popover: macPopover)
                         .padding(.horizontal, pad).padding(.vertical, 12)
                     if model.hidden > 0 {
                         HStack(spacing: 4) {
@@ -228,11 +228,12 @@ struct DayScreen<Strip: View>: View {
             .id(key(s))
     }
 
-    private func popover(_ s: Selection, _ model: DayModel, _ run: RunningBar?, _ now: Date) -> AnyView {
+    /// The Mac's details beside the bar. The phone shows them inline instead: a popover there would be a blank sheet.
+    private var macPopover: ((Selection, DayModel, RunningBar?, Date) -> AnyView)? {
         #if os(macOS)
-        AnyView(details(s, model: model, run: run, now: now).frame(width: 360).padding(.vertical, 8).stintFont())
+        { s, model, run, now in AnyView(details(s, model: model, run: run, now: now).frame(width: 360).padding(.vertical, 8).stintFont()) }
         #else
-        AnyView(EmptyView())
+        nil
         #endif
     }
 
@@ -449,7 +450,8 @@ struct DayTimeline: View {
 
     private func runningBar(_ r: RunningBar, _ now: Date) -> some View {
         let start = drag?.id == Self.runningID ? drag!.bars.first { $0.id == Self.runningID }!.start : r.start
-        let h = max(4, y(now) - y(start)), on = selection == .running || drag?.id == Self.runningID
+        // At least 12 pt, ending at now, so a new stint reads as yellow, not as a line.
+        let h = max(12, y(now) - y(start)), on = selection == .running || drag?.id == Self.runningID
         return HStack(alignment: .firstTextBaseline) {
             if h >= 14 { Text(runningName(r)).font(.stint(13, .semibold)).lineLimit(1); Spacer(minLength: 4); Text(runningText(r.focusedSec)).font(.stint(13)) }
         }
@@ -460,7 +462,7 @@ struct DayTimeline: View {
         .onTapGesture { if interactive { selection = .running } }
         .overlay { if on, r.canStartEarlier { selectedFrame(top: true, bottom: false, id: Self.runningID, height: h) } }
         .popover(isPresented: popoverShown(selection == .running)) { if let p = popover { p(.running, model, running, now) } }
-        .offset(y: y(start))
+        .offset(y: y(now) - h)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(runningName(r)), since \(clockText(r.start)), running")
         .accessibilityAddTraits(.isButton)
