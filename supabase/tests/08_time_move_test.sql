@@ -1,5 +1,5 @@
 begin;
-select plan(40);
+select plan(51);
 
 insert into auth.users (id, email) values
   ('00000000-0000-0000-0000-0000000000d1', 'moves@test.local'),
@@ -85,6 +85,59 @@ select is(pg_temp.of('13'), 'P 08:40:00.000-09:52:00.000 3600/720', 'V13 empty m
 select is(pg_temp.of('14'), 'P 08:40:00.000-09:52:00.000 3600/720', 'V14 move outside');
 select is(pg_temp.of('15'), 'Q 08:40:00.000-09:52:00.000 3600/720', 'V15 lower id wins the tie');
 select is(pg_temp.of('16'), 'P 08:40:00.000-09:00:00.400 1200/0; F 09:00:00.400-09:30:00.600 1080/720; P 09:30:00.600-09:52:00.000 1320/0', 'V16 fractional edges');
+-- Task first (spec 2026-12-15 §2): the vectors V17-V24 in MoveVectorsTests.swift taskVectors. T1 in P, T2 in F, T3 no group, T4 in Q.
+insert into public.task (id, user_id, project_id, title) values
+  ('42000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-0000000000d1', '40000000-0000-0000-0000-00000000000a', 'T1'),
+  ('42000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-0000000000d1', '40000000-0000-0000-0000-00000000000b', 'T2'),
+  ('42000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-0000000000d1', null, 'T3'),
+  ('42000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-0000000000d1', '40000000-0000-0000-0000-00000000000c', 'T4');
+create function pg_temp.tid(n text) returns uuid language sql as $$ select ('42000000-0000-0000-0000-00000000000' || substr(n, 2))::uuid $$;
+create function pg_temp.tstint(k int, task text, rec text default null, idle boolean default false)
+returns uuid language plpgsql as $$
+declare sid uuid := pg_temp.stint(k);
+begin
+  update public.session set project_id = case when rec is null then null else pg_temp.pid(rec) end, first_task_id = pg_temp.tid(task) where id = sid;
+  if idle then
+    insert into public.session_event (user_id, session_id, at, type) values
+      ('00000000-0000-0000-0000-0000000000d1', sid, pg_temp.at(k, '09:30:00.000'), 'idle_start'),
+      ('00000000-0000-0000-0000-0000000000d1', sid, pg_temp.at(k, '09:40:00.000'), 'idle_end');
+  end if;
+  return sid;
+end $$;
+create function pg_temp.km(k int, kind text, s text, e text, c text default '10:00:00.000', task text default null, cancels uuid default null,
+                           mid uuid default gen_random_uuid()) returns uuid language sql as $$
+  insert into public.time_move (id, user_id, kind, task_id, cancels, started_at, ended_at, created_at)
+  values (mid, '00000000-0000-0000-0000-0000000000d1', kind, case when task is null then null else pg_temp.tid(task) end, cancels,
+          pg_temp.at(k, s), pg_temp.at(k, e), pg_temp.at(k, c)) returning id $$;
+create function pg_temp.told(n text) returns text language sql as $$
+  select string_agg(format('%s/%s %s-%s %s/%s', coalesce(pr.name, '-'), coalesce(tk.title, '-'), to_char(ct.part_start at time zone 'UTC', 'HH24:MI'),
+                           to_char(ct.part_end at time zone 'UTC', 'HH24:MI'), ct.focused_sec, ct.break_sec), '; ' order by ct.part_start)
+    from public.credited_totals ct left join public.project pr on pr.id = ct.project_id left join public.task tk on tk.id = ct.task_id
+   where ct.session_id = (select sid from v where name = n) $$;
+insert into v values ('17', pg_temp.tstint(17, 'T1')); select pg_temp.km(17, 'task', '09:00:00.000', '09:30:00.000', task => 'T2');
+insert into v values ('18', pg_temp.tstint(18, 'T1', idle => true)); select pg_temp.km(18, 'focus', '09:25:00.000', '09:45:00.000');
+insert into v values ('19', pg_temp.tstint(19, 'T1', idle => true)); select pg_temp.km(19, 'focus', '08:40:00.000', '09:52:00.000');
+insert into v values ('20', pg_temp.tstint(20, 'T1')); select pg_temp.km(20, 'remove', '09:00:00.000', '09:30:00.000');
+insert into v values ('21', pg_temp.tstint(21, 'T1')); select pg_temp.km(21, 'task', '08:40:00.000', '09:52:00.000', task => 'T2');
+  select pg_temp.km(21, 'cancel', '08:40:00.000', '09:52:00.000', '10:10:00.000',
+                    cancels => pg_temp.km(21, 'remove', '08:40:00.000', '09:52:00.000', '10:05:00.000'));
+insert into v values ('22', pg_temp.tstint(22, 'T4', 'P'));
+insert into v values ('23', pg_temp.tstint(23, 'T3'));
+insert into v values ('24', pg_temp.tstint(24, 'T1')); select pg_temp.mv(24, 'P', 'F', '08:40:00.000', '09:52:00.000');
+select is(pg_temp.told('17'), 'P/T1 08:40-09:00 1200/0; F/T2 09:00-09:30 1080/720; P/T1 09:30-09:52 1320/0', 'V17 task move: its group follows the task');
+select is(pg_temp.told('18'), 'P/T1 08:40-09:25 1980/720; P/T1 09:25-09:45 1200/0; P/T1 09:45-09:52 420/0', 'V18 focus counts idle as focused');
+select is(pg_temp.told('19'), 'P/T1 08:40-09:52 3600/720', 'V19 focus over the whole stint');
+select is(pg_temp.told('20'), 'P/T1 08:40-09:00 1200/0; P/T1 09:30-09:52 1320/0', 'V20 remove counts for nothing');
+select is(pg_temp.told('21'), 'F/T2 08:40-09:52 3600/720', 'V21 cancel: as before the remove, older moves included');
+select is(pg_temp.told('22'), 'Q/T4 08:40-09:52 3600/720', 'V22 a stint with a task counts for the task''s group, not the recorded one');
+select is(pg_temp.told('23'), '-/T3 08:40-09:52 3600/720', 'V23 a task with no group');
+select is(pg_temp.told('24'), 'P/T1 08:40-09:52 3600/720', 'V24 a project move needs the recorded project');
+select is((select first_task_id from public.session_totals where session_id = (select sid from v where name = '23')),
+          '42000000-0000-0000-0000-000000000003'::uuid, 'session_totals lists the task');
+select is((select project_id from public.session where id = (select sid from v where name = '23')), null, 'a stint needs no project');
+update public.task set project_id = '40000000-0000-0000-0000-00000000000b' where id = '42000000-0000-0000-0000-000000000003';
+select is(pg_temp.told('23'), 'F/T3 08:40-09:52 3600/720', 'changing a task''s group moves its time');
+
 select is((select project_id from public.session_totals where session_id = (select sid from v where name = '1')),
           '40000000-0000-0000-0000-00000000000a'::uuid, 'session_totals still says the recorded project');
 
@@ -160,7 +213,7 @@ select throws_ok($$ insert into public.time_move (from_project, to_project, star
   '23503', null, 'cannot move another user''s project');
 reset role;
 set local role anon;
-select throws_ok($$ select * from public.credited_parts('00000000-0000-0000-0000-0000000000d1', '40000000-0000-0000-0000-00000000000a', now(), now(), '[]') $$,
+select throws_ok($$ select * from public.credited_parts('00000000-0000-0000-0000-0000000000d1', '40000000-0000-0000-0000-00000000000a', null, now(), now(), '[]') $$,
                  '42501', null, 'anon cannot call credited_parts');
 reset role;
 select has_index('public', 'time_move', 'time_move_user_from_ended_idx', array['user_id', 'from_project', 'ended_at'],
