@@ -18,7 +18,7 @@ struct FriendsView: View {
             if !signedIn {
                 Text("Sign in under Account to share your goals with friends.")
             } else {
-                Text("Friends see only the projects you share, by the name you give them, with this week’s goals and last week’s results. Never project names, tasks, apps or websites.")
+                Text("Friends see only the groups you share, by the name you give them, with this week’s goals and last week’s results. Never group names, tasks, apps or websites.")
                     .foregroundStyle(Theme.soft).fixedSize(horizontal: false, vertical: true)
                 VStack(spacing: 0) {
                     ForEach(Array(links.enumerated()), id: \.element.id) { i, link in

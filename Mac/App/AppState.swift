@@ -9,9 +9,10 @@ struct Nudge: Equatable { var bundleID: String; var host: String?; var startedAt
 
 struct TodayStats: Equatable { var focusedSec: Int; var breakLeftSec: Int }
 
-struct SwitchUndo: Equatable { var fromID: UUID; var since: Date; var until: Date; var suggestion: SwitchSuggester.Suggestion }
+/// `fromID`, `toID`: tasks.
+struct SwitchUndo: Equatable { var fromID: UUID; var toID: UUID; var since: Date; var until: Date; var suggestion: SwitchSuggester.Suggestion }
 
-/// The Mac's tracking state (spec 2026-11-26 §5): one current project, switched from the menu bar, hotkey,
+/// The Mac's tracking state (spec 2026-11-26 §5, 2026-12-15 §2): one current task, switched from the menu bar, hotkey,
 /// suggestions or the phone.
 @MainActor @Observable
 final class AppState {
@@ -21,7 +22,9 @@ final class AppState {
     var now = Date()
     private(set) var tracker = Tracker(calendar: PeriodCalendar(timeZone: .current))
     private(set) var record: SessionRecord?
-    private(set) var project: Project?
+    /// The tracked task, and its group (nil: none).
+    private(set) var task: TaskItem?
+    var project: Project? { task?.project }
     var nudge: Nudge? {
         didSet { if nudge == nil { nudgePanel.hide() } else if oldValue == nil { nudgePanel.show(self) } }
     }
@@ -82,9 +85,10 @@ final class AppState {
 
     var isTracking: Bool { tracker.isTracking }
     /// What counts as current on screen, whichever device records it.
-    var trackedID: UUID? { tracker.currentID ?? phone?.projectID }
+    /// The tracked task, whichever device records it.
+    var trackedID: UUID? { tracker.currentID ?? phone?.firstTaskID }
     private var clock: Date { _ = changes; return isTracking || phone != nil ? now : Date() }
-    var previousProject: Project? { tracker.previousID.flatMap(findProject) }
+    var previousTask: TaskItem? { findTask(tracker.previousID) }
     var activeProjects: [Project] {
         (try? ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.archivedAt == nil }, sortBy: [SortDescriptor(\.name)]))) ?? []
     }
@@ -96,19 +100,27 @@ final class AppState {
         try? ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.id == id })).first
     }
 
-    static func tracked(_ p: Project) -> TrackedProject {
-        TrackedProject(id: p.id, allowlist: Allowlist(entries: p.allowEntries, ownBundleID: ownBundleID), offMac: p.offMac)
+    func findTask(_ id: UUID?) -> TaskItem? { Ledger.task(ctx, id) }
+
+    /// Off-task checks use the task's group's list; a task with no group has none (spec 2026-12-15 §2.6).
+    static func tracked(_ t: TaskItem) -> TrackedTask {
+        TrackedTask(id: t.id, allowlist: t.project.map { Allowlist(entries: $0.allowEntries, ownBundleID: ownBundleID) }, offMac: t.project?.offMac ?? false)
+    }
+
+    /// Whether a stint's group is off the Mac. nil: neither its task nor its project is here.
+    private func offMac(_ r: SessionRecord) -> Bool? {
+        if let t = findTask(r.firstTaskID) { return t.project?.offMac ?? false }
+        return r.projectID.flatMap(findProject)?.offMac
     }
 
     // MARK: numbers
 
-    /// Focused seconds today on one project, including the open stretch.
-    func focusedToday(_ projectID: UUID) -> Int {
+    /// Focused seconds today on one task, including the running stint.
+    func focusedToday(task id: UUID) -> Int {
         let day = calendar.dayInterval(containing: clock)
-        let closed = Ledger.summaries(ctx, since: day.start)
-            .filter { $0.projectID == projectID && $0.startedAt < day.end }.reduce(0) { $0 + $1.focusedSec }
-        let open = tracker.currentID == projectID ? (tracker.engine?.totals(at: now).focusedSec ?? 0) : 0
-        return closed + open + (phone?.projectID == projectID ? phone?.totals(at: now).focusedSec ?? 0 : 0)
+        let closed = Ledger.parts(ctx, since: day.start).filter { $0.taskID == id && $0.stintStart < day.end }.reduce(0) { $0 + $1.totals.focusedSec }
+        let open = tracker.currentID == id ? (tracker.engine?.totals(at: now).focusedSec ?? 0) : 0
+        return closed + open + (phone?.firstTaskID == id ? phone?.totals(at: now).focusedSec ?? 0 : 0)
     }
 
     func todayStats() -> TodayStats {
@@ -142,7 +154,7 @@ final class AppState {
                              events: (try? JSONDecoder().decode([SessionEvent].self, from: r.eventsData)) ?? [])
         }
         if let r = running { stretches += focusedStretches(start: r.startedAt, end: now, events: r.events) }
-        let b = Board.make(tasks: tasks, trackedProjectID: running?.projectID, now: now, calendar: calendar)
+        let b = Board.make(tasks: tasks, trackedTaskID: running?.firstTaskID, now: now, calendar: calendar)
         let n = DayPlanning.counts(DayPlan(day: ""), tasks: tasks, board: b)
         return .make(stretches: stretches.map { .init(start: $0.start, end: $0.end, colorHex: "") }, ticks: [], done: n.done, total: n.total,
                      fromMinute: 9 * 60, toMinute: 17 * 60, now: now, calendar: calendar)
@@ -150,37 +162,45 @@ final class AppState {
 
     // MARK: actions
 
-    /// Switches to `p`, optionally backdated (an accepted suggestion). Starts tracking when stopped.
-    func switchTo(_ p: Project, at when: Date = .now) {
-        guard p.archivedAt == nil else { return }
+    /// Switches to `t`, optionally backdated (an accepted suggestion): one stint ends and the next starts at the same instant.
+    /// Starts tracking when stopped.
+    func switchTo(_ t: TaskItem, at when: Date = .now) {
+        guard t.deletedAt == nil, t.project?.archivedAt == nil else { return }
         let wasTracking = isTracking
         if let r = phone { lastLive = placeholder(r) } // the phone's Live Activity carries on as ours
-        apply(tracker.switchTo(Self.tracked(p), at: when))
+        apply(tracker.switchTo(Self.tracked(t), at: when))
         if !wasTracking && isTracking { startMonitoring() }
         if phone != nil { refreshPhone(now: .now); onSessionClosed?() }
     }
 
-    /// Phone command. False if the project isn't local or is archived. The current project is a no-op that succeeds.
+    /// Start with no task: a new Untitled one, named later (spec 2026-12-15 §2.2).
+    func startUntitled(in group: Project? = nil, at when: Date = .now) {
+        let t = Board.untitled(project: group, in: ctx, now: when)
+        tasksChanged()
+        switchTo(t, at: when)
+    }
+
+    /// Phone command. False if the task isn't local, is deleted or its group archived. The current task is a no-op that succeeds.
     @discardableResult
-    func switchTo(projectID: UUID) -> Bool {
-        guard let p = findProject(projectID), p.archivedAt == nil else { return false }
-        switchTo(p)
+    func switchTo(taskID: UUID) -> Bool {
+        guard let t = findTask(taskID), t.deletedAt == nil, t.project?.archivedAt == nil else { return false }
+        switchTo(t)
         return true
     }
 
-    func switchToPrevious() { if let p = previousProject { switchTo(p) } }
+    func switchToPrevious() { if let t = previousTask { switchTo(t) } }
 
     // MARK: board (spec 2026-11-27 §4, §6)
 
     func board(now: Date = .now) -> Board {
-        Board.make(tasks: (try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? [], trackedProjectID: trackedID, now: now, calendar: calendar)
+        Board.make(tasks: (try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? [], trackedTaskID: trackedID, now: now, calendar: calendar)
     }
 
-    /// Tap flow: the card becomes current and tracking switches to its project.
+    /// Tap flow: the card becomes current and tracking switches to it.
     func tap(_ t: TaskItem) {
         Board.makeCurrent(t, now: .now)
         tasksChanged()
-        if let p = t.project, tracker.currentID != p.id { switchTo(p) }
+        if tracker.currentID != t.id { switchTo(t) }
     }
 
     // MARK: the phone's stint (spec 2026-11-30 track from phone §3, §5)
@@ -191,27 +211,25 @@ final class AppState {
         let since = now.addingTimeInterval(-Ledger.settleWindow), cal = calendar
         let phones = Ledger.records(ctx, device: Ledger.phone, since: since)
         let others = phones.map { $0.stint(asOf: now, cal) }
-        var yielded: (project: Project, piece: SessionRecord, onBreak: Bool)?, merged = false
+        var yielded: (task: TaskItem, piece: SessionRecord, onBreak: Bool)?, merged = false
         do {
-            if let r = record, let e = tracker.engine, let p = project,
+            if let r = record, let e = tracker.engine, let p = task,
                let pieces = Stint(id: r.id, startedAt: e.startedAt, endedAt: nil, events: e.events)
                    .yielding(to: others, origin: Ledger.origin(of: r, in: Ledger.records(ctx, device: Ledger.mac, since: since), cal),
-                             now: now, auto: true, tailMin: p.offMac ? nil : 300, othersWinTies: false) {
+                             now: now, auto: true, tailMin: p.project?.offMac == true ? nil : 300, othersWinTies: false) {
                 lastLive = nil // the Live Activity is the phone's now: don't end it
                 let onBreak = e.onBreak
                 apply(tracker.stop(at: now))
                 let made = try Ledger.cut(ctx, r, into: pieces, now: now)
                 if pieces.count > 1, pieces.last?.end == now, let last = made.last, last.startedAt == pieces.last?.start { yielded = (p, last, onBreak) }
             }
-            let changed = try Ledger.settleClosed(ctx, device: Ledger.mac, others: others, now: now, calendar: cal) { r in
-                findProject(r.projectID)?.offMac == false
-            }
+            let changed = try Ledger.settleClosed(ctx, device: Ledger.mac, others: others, now: now, calendar: cal) { r in offMac(r) == false }
             if changed { onSessionClosed?() }
             merged = true
         } catch { Self.log.error("settle: \(error)") }
 
         refreshPhone(now: now)
-        if let yielded, phone == nil { goOn(yielded.project, from: yielded.piece, onBreak: yielded.onBreak, at: now) } // in use here all along
+        if let yielded, phone == nil { goOn(yielded.task, from: yielded.piece, onBreak: yielded.onBreak, at: now) } // in use here all along
         // After the merge, and only when it went through: trimmed time doesn't come back.
         if merged, whole({ try Ledger.trimAdded($0, recorded: recorded(now: now, sure: true).map(\.span), device: Ledger.mac, now: now) }) == true {
             refreshLead(); onSessionClosed?()
@@ -222,7 +240,7 @@ final class AppState {
 
     /// Tracks on in the piece the merge just cut off the stint, as that stint: from where the phone's stint ended, not from now, so a
     /// stint the phone began meanwhile stays newer (item 5). The piece was never pushed.
-    private func goOn(_ p: Project, from piece: SessionRecord, onBreak: Bool, at now: Date) {
+    private func goOn(_ p: TaskItem, from piece: SessionRecord, onBreak: Bool, at now: Date) {
         let out = tracker.resume(Self.tracked(p), from: piece.startedAt, events: piece.events, onBreak: onBreak, at: now)
         guard out.contains(where: { if case .started = $0 { true } else { false } }) else { apply(out); return switchTo(p, at: now) } // as before
         ctx.delete(piece)
@@ -247,7 +265,8 @@ final class AppState {
     }
 
     private func offerToContinue(attended: Bool, now: Date) {
-        guard let r = phone, let p = findProject(r.projectID), p.archivedAt == nil else { keptOnPhone = false; asksToContinue = false; return }
+        // ponytail: a stint from a phone without tasks can't be continued here; gone once both run this build.
+        guard let r = phone, let p = findTask(r.firstTaskID), p.project?.archivedAt == nil else { keptOnPhone = false; asksToContinue = false; return }
         guard attended, !keptOnPhone else { return }
         // Taken from this Mac on purpose, so it isn't grabbed straight back.
         let fromHere = Ledger.records(ctx, device: Ledger.mac, since: r.startedAt.addingTimeInterval(-60)).contains { $0.endedAt.map { abs($0.timeIntervalSince(r.startedAt)) <= Stint.tie } ?? false }
@@ -259,14 +278,14 @@ final class AppState {
     }
 
     /// Nothing to do when the phone isn't recording.
-    func continueHere() { if let p = phone.flatMap({ findProject($0.projectID) }) { switchTo(p) } }
+    func continueHere() { if let t = findTask(phone?.firstTaskID) { switchTo(t) } }
     func keepOnPhone() { keptOnPhone = true; asksToContinue = false }
 
     /// Ends the phone's stint with a zero-length one of ours, which reaches the phone however long it is out of reach.
     func stopPhone() {
         guard let r = phone else { return }
         do {
-            let m = try Ledger.openStretch(ctx, projectID: r.projectID, startedAt: .now)
+            let m = try Ledger.openStretch(ctx, taskID: r.firstTaskID, projectID: r.firstTaskID == nil ? r.projectID : nil, startedAt: .now)
             m.endedAt = m.startedAt; m.endKind = StretchEnd.stopped.rawValue
             try ctx.save()
         } catch { Self.log.error("stopPhone: \(error)"); return }
@@ -277,8 +296,9 @@ final class AppState {
     }
 
     private func placeholder(_ r: RunningSession) -> LiveSessionState {
-        let p = findProject(r.projectID)
-        return .ended(projectName: p?.name ?? "Stint", colorHex: p?.colorHex ?? "#8E8E93", icon: p?.icon, focusedSec: r.totals(at: now).focusedSec + lead)
+        let t = findTask(r.firstTaskID), p = t?.project ?? r.projectID.flatMap(findProject)
+        return .ended(projectName: p?.name ?? t?.shownTitle ?? "Stint", colorHex: p?.colorHex ?? WidgetSnapshot.noGroupColor, icon: p?.icon,
+                      focusedSec: r.totals(at: now).focusedSec + lead)
     }
 
     /// Nothing else moves the clock while this Mac isn't tracking.
@@ -312,7 +332,7 @@ final class AppState {
     func takeBreak() { continueHere(); run { $0.setBreak(true, at: .now) }; checkBreakAllowance() }
     func resume() { run { $0.setBreak(false, at: .now) } }
 
-    /// "It's work: allow": on-task now, and added to the project's allowlist for good (spec §5.4).
+    /// "It's work: allow": on-task now, and added to the group's allowlist for good (spec §5.4).
     func allowCurrent() {
         guard let p = project, let (entry, out) = tracker.allowCurrent(at: .now) else { return }
         if !p.allowEntries.contains(entry) {
@@ -332,20 +352,26 @@ final class AppState {
 
     private var current: RunningSession? {
         guard let e = tracker.engine, let p = tracker.currentID else { return phone }
-        return RunningSession(id: record?.id ?? p, projectID: p, firstTaskID: nil, startedAt: e.startedAt, lastSeen: .distantFuture, events: e.events)
+        return RunningSession(id: record?.id ?? p, projectID: nil, firstTaskID: p, startedAt: e.startedAt, lastSeen: .distantFuture, events: e.events)
     }
 
     private func refreshLead() {
         let run = current
         if run != running { running = run }
-        lead = run.map { Ledger.leadSec(ctx, projectID: $0.projectID, startedAt: $0.startedAt) } ?? 0
-        shownStart = run.map { Ledger.chainStart(ctx, projectID: $0.projectID, startedAt: $0.startedAt) }
+        lead = run.map { Ledger.leadSec(ctx, taskID: $0.firstTaskID, projectID: $0.projectID, startedAt: $0.startedAt) } ?? 0
+        shownStart = run.map { Ledger.chainStart(ctx, taskID: $0.firstTaskID, projectID: $0.projectID, startedAt: $0.startedAt) }
     }
+
+    /// The running stint's group, whichever device records it.
+    var runningGroupID: UUID? { findTask(running?.firstTaskID)?.project?.id ?? running?.projectID }
+
+    /// A task's title, else a group's name: the forms' words.
+    func name(_ id: UUID) -> String { findTask(id)?.shownTitle ?? findProject(id)?.name ?? "Another group" }
 
     /// What the dial's "since" opens. nil with nothing running, and on a break.
     var earlier: Earlier? {
         guard let r = running, let start = shownStart, !r.onBreak else { return nil }
-        return Earlier(id: r.id, projectID: r.projectID, start: start)
+        return Earlier(id: r.id, taskID: r.firstTaskID, projectID: r.projectID, start: start)
     }
 
     /// What the dial says of the stint that runs.
@@ -357,16 +383,16 @@ final class AppState {
     private func recorded(now: Date, sure: Bool = false) -> [Taken] { Ledger.recordedOnMac(ctx, sure: sure, now: now, calendar: calendar) }
 
     /// Everything that is already somebody's: recorded, or added before.
-    /// Words only: named for the project the time counts for now (R12). `addTime` reads `recorded(now:)`.
+    /// Words only: named for the task or group the time counts for now (R12). `addTime` reads `recorded(now:)`.
     func taken(now: Date) -> [Taken] {
-        Ledger.credited(recorded(now: now) + Ledger.addedRows(ctx).map { Taken(projectID: $0.projectID, span: DateInterval(start: $0.startedAt, end: $0.endedAt!)) },
-                        moves: Ledger.moves(ctx))
+        Ledger.credited(recorded(now: now) + Ledger.addedRows(ctx).map { Taken(projectID: $0.projectID, taskID: $0.firstTaskID, span: DateInterval(start: $0.startedAt, end: $0.endedAt!)) },
+                        moves: Ledger.moves(ctx), group: Ledger.groups(ctx))
     }
 
-    /// False if it couldn't be saved; then nothing has changed.
-    func addTime(_ projectID: UUID, _ span: DateInterval) -> Bool {
+    /// False if it couldn't be saved; then nothing has changed. With `taskID`, the time is the task's.
+    func addTime(_ projectID: UUID?, _ span: DateInterval, taskID: UUID? = nil) -> Bool {
         let now = Date.now
-        return edit { _ = try Ledger.addTime($0, projectID: projectID, in: span, taken: recorded(now: now).map(\.span), device: Ledger.mac, now: now) }
+        return edit { _ = try Ledger.addTime($0, projectID: projectID, in: span, taken: recorded(now: now).map(\.span), device: Ledger.mac, now: now, taskID: taskID) }
     }
     func removeAdded(_ r: SessionRecord) -> Bool { edit { try Ledger.removeAdded($0, r, device: Ledger.mac, now: .now) } }
 
@@ -395,7 +421,7 @@ final class AppState {
     func movable(_ row: Part, _ range: DateInterval) -> SessionTotals? {
         let id = row.sessionID
         guard let r = try? ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })).first, let end = r.endedAt else { return nil }
-        return Credit.totals(Recorded(id: r.id, projectID: r.projectID, start: r.startedAt, end: end, events: r.events, totals: r.totals), from: range.start, to: range.end)
+        return Credit.totals(r.recorded(end: end, events: r.events), from: range.start, to: range.end)
     }
 
     /// nil if it couldn't be saved; then nothing has changed.
@@ -407,8 +433,8 @@ final class AppState {
         return r
     }
 
-    /// The projects an added row's time counts for (the Added list's words, R12).
-    func addedProjects(_ r: SessionRecord) -> [UUID] { Ledger.creditedProjects(r, moves: Ledger.moves(ctx)) }
+    /// What an added row's time counts for: tasks, or groups for rows with none (the Added list's words, R12).
+    func addedProjects(_ r: SessionRecord) -> [UUID] { Ledger.creditedProjects(r, moves: Ledger.moves(ctx), group: Ledger.groups(ctx)) }
 
     // MARK: plumbing
 
@@ -427,12 +453,12 @@ final class AppState {
                                             allowanceSec: allowanceSec, now: .now)
                 } catch { Self.log.error("closeStretch: \(error)") }
                 lastClosedID = rec.id
-                record = nil; project = nil; nudge = nil
+                record = nil; task = nil; nudge = nil
                 closed = true
             case let .started(id, at):
-                do { record = try Ledger.openStretch(ctx, projectID: id, startedAt: at) }
+                do { record = try Ledger.openStretch(ctx, taskID: id, startedAt: at) }
                 catch { Self.log.error("openStretch: \(error)") }
-                project = findProject(id)
+                task = findTask(id)
                 suggester.reset(); suggestion = nil; undo = nil
             case let .offTaskStarted(bundleID, host):
                 // The suggestion panel replaces the nudge for the app it is about (spec §5.4).
@@ -457,10 +483,11 @@ final class AppState {
     }
 
     private func liveState(at now: Date) -> LiveSessionState? {
-        guard let e = tracker.engine, let p = project else { return nil }
-        // ponytail: fetches all tasks each tick; fine for a personal board, cache if it shows up in profiles.
-        return .make(projectName: p.name, colorHex: p.colorHex, icon: p.icon, focusedSec: e.totals(at: now).focusedSec + lead,
-                     onBreak: e.onBreak, offTask: e.isOffTask, paused: e.idle || e.asleep, now: now, taskTitle: board(now: now).current?.title)
+        guard let e = tracker.engine, let t = task else { return nil }
+        let p = t.project
+        return .make(projectName: p?.name ?? t.shownTitle, colorHex: p?.colorHex ?? WidgetSnapshot.noGroupColor, icon: p?.icon,
+                     focusedSec: e.totals(at: now).focusedSec + lead, onBreak: e.onBreak, offTask: e.isOffTask, paused: e.idle || e.asleep,
+                     now: now, taskTitle: p == nil ? nil : t.shownTitle)
     }
 
     private func pushLive() {
@@ -507,7 +534,7 @@ final class AppState {
 
     func observe(bundleID: String, host: String?) {
         run { $0.observe(bundleID: bundleID, host: host, at: .now) }
-        if let s = suggester.observe(bundleID: bundleID, host: host, current: tracker.currentID, projects: candidates, at: .now) {
+        if let s = suggester.observe(bundleID: bundleID, host: host, current: project?.id, projects: candidates, at: .now) {
             suggestion = s
         } else if let s = suggestion, suggester.pending?.projectID != s.projectID {
             suggestion = nil // you moved away before deciding
@@ -526,11 +553,20 @@ final class AppState {
         if let u = undo, now >= u.until { undo = nil }
     }
 
-    func acceptSuggestion() {
-        guard let s = suggestion, let to = findProject(s.projectID), let from = tracker.currentID else { return }
+    /// Tasks of the suggested group to switch to, the board's order: active first.
+    func suggestedTasks() -> [TaskItem] {
+        guard let id = suggestion?.projectID else { return [] }
+        let b = board()
+        return (b.active + b.pending).filter { $0.project?.id == id }
+    }
+
+    /// Switches to `t`, a task of the suggested group; nil: a new Untitled one in it.
+    func acceptSuggestion(_ t: TaskItem? = nil) {
+        guard let s = suggestion, let group = findProject(s.projectID), let from = tracker.currentID else { return }
         suggestion = nil
-        switchTo(to, at: s.since)
-        undo = SwitchUndo(fromID: from, since: s.since, until: Date().addingTimeInterval(10), suggestion: s)
+        if let t { switchTo(t, at: s.since) } else { startUntitled(in: group, at: s.since) }
+        guard let to = tracker.currentID, to != from else { return }
+        undo = SwitchUndo(fromID: from, toID: to, since: s.since, until: Date().addingTimeInterval(10), suggestion: s)
     }
 
     func staySuggestion() {
@@ -541,7 +577,7 @@ final class AppState {
     }
 
     func undoSwitch() {
-        guard let u = undo, Date() < u.until, tracker.currentID == u.suggestion.projectID, let p = findProject(u.fromID) else { undo = nil; return }
+        guard let u = undo, Date() < u.until, tracker.currentID == u.toID, let p = findTask(u.fromID) else { undo = nil; return }
         undo = nil
         switchTo(p, at: u.since) // the suggested stretch ends with zero length
         suggester.mute(u.suggestion) // after the switch: a new stretch resets mutes
@@ -560,7 +596,7 @@ final class AppState {
     }
 
     private var candidates: [SwitchSuggester.Candidate] {
-        activeProjects.map { .init(id: $0.id, allowlist: Self.tracked($0).allowlist) }
+        activeProjects.map { .init(id: $0.id, allowlist: Allowlist(entries: $0.allowEntries, ownBundleID: Self.ownBundleID)) }
     }
 
     /// Test hook: whether the 1 s timer and activity monitor are live.

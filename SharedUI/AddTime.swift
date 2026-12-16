@@ -4,7 +4,7 @@ import Core
 import StintData
 
 let cantSave = "Couldn’t save. Try again."
-private let pickProject = "Choose a project"
+private let pickProject = "Choose a group"
 
 /// Read out by VoiceOver.
 func speak(_ s: String) { AccessibilityNotification.Announcement(s).post() }
@@ -53,13 +53,13 @@ struct AddTimeCheck: Equatable {
         guard to > from else { return .init(problem: "To must be after From") }
         guard to <= now else { return .init(problem: "That time is still to come") }
         // On the phone: a Mac that isn't responding still runs, and covers its sleep when it wakes (spec §2). Nothing in part.
-        if let q = taken.first(where: { $0.seen.map { to > $0 } ?? false }) { return .init(problem: "\(name(q.projectID)) is still running on your Mac. Stop it first.") }
+        if let q = taken.first(where: { $0.seen.map { to > $0 } ?? false }) { return .init(problem: "\(name(q.who)) is still running on your Mac. Stop it first.") }
         let free = freeTime(in: DateInterval(start: from, end: to), occupied: taken.map(\.span))
         guard !free.isEmpty else {
             return .init(problem: hasGap(from, to, taken) ? "No free time here lasts a minute." : "All of this time is already recorded.")
         }
         let hit = taken.filter { min($0.span.end, to).timeIntervalSince(max($0.span.start, from)) > Stint.tie }.sorted { $0.span.start < $1.span.start }
-        let said = hit.map { "\(name($0.projectID)) was recorded \(clockText($0.span.start)) to \(clockText($0.span.end))." }
+        let said = hit.map { "\(name($0.who)) was recorded \(clockText($0.span.start)) to \(clockText($0.span.end))." }
         return .init(free: free, note: hit.isEmpty ? nil : (said + ["Adds \(spentText(free.sec))."]).joined(separator: " "))
     }
 
@@ -88,7 +88,7 @@ extension AddTimeCheck {
             guard let span = d.past else { continue }
             let c = spoken(span, taken: taken, now: now, name: name)
             out[d.id] = c
-            taken += c.free.map { Taken(projectID: d.projectID ?? UUID(), span: $0) }
+            taken += c.free.map { Taken(projectID: d.projectID, span: $0) }
         }
         return out
     }
@@ -156,7 +156,8 @@ enum AddPress {
 
 /// A running stint whose start can be moved back: what the dial's "since" opens.
 struct Earlier: Equatable {
-    let id: UUID, projectID: UUID
+    /// `taskID`: the stint's task; `projectID`: its recorded project (old stints).
+    let id: UUID, taskID: UUID?, projectID: UUID?
     /// Where it begins on the dial, exactly: `Ledger.chainStart`.
     let start: Date
 }
@@ -222,12 +223,12 @@ struct FormButtons: View {
 
 /// Moves a running stint's start back by adding the time before it (spec 2026-11-30 add time §2).
 struct StartedEarlierForm: View {
-    let projectID: UUID
     /// Where the shown stint begins: its own start, or the added time that leads into it. Exact, as `Ledger.chainStart` gives it.
     let start: Date
     let taken: () -> [Taken]
     let name: (UUID) -> String
-    let add: (UUID, DateInterval) -> Bool
+    /// Adds the range to the stint's task (old stints: its project).
+    let add: (DateInterval) -> Bool
     let close: () -> Void
     @State var at: Date?
     var say: (String) -> Void = speak
@@ -250,7 +251,7 @@ struct StartedEarlierForm: View {
                     DatePicker("Started", selection: Binding(get: { check.at }, set: { at = AddTimeForm.minute($0); error = nil }),
                                in: check.earliest...check.start, displayedComponents: .hourAndMinute).labelsHidden().onTheLine()
                 }
-                Row("Earliest") { Text(check.before.map { "\(clockText(check.earliest)), when \(name($0.projectID)) ended" } ?? clockText(check.earliest)) }
+                Row("Earliest") { Text(check.before.map { "\(clockText(check.earliest)), when \(name($0.who)) ended" } ?? clockText(check.earliest)) }
                 Row("Adds") { Text(spentText(check.sec)) }
                 FormButtons(sec: check.free.isEmpty ? nil : check.sec, error: error, add: { save(check) }, close: close)
             }
@@ -260,14 +261,14 @@ struct StartedEarlierForm: View {
     }
 
     private func nothing(_ c: EarlierCheck) -> String {
-        c.before.map { "Nothing to add: \(name($0.projectID)) ended at \(clockText($0.span.end))." } ?? "Nothing to add: the day began at \(clockText(c.day))."
+        c.before.map { "Nothing to add: \(name($0.who)) ended at \(clockText($0.span.end))." } ?? "Nothing to add: the day began at \(clockText(c.day))."
     }
 
     private func save(_ shown: EarlierCheck) {
         guard done == nil else { return }
         let fresh = EarlierCheck.make(start: shown.start, at: shown.at, taken: taken())
         error = nil
-        switch AddPress.make(shown: shown.free, fresh: fresh.free, save: { add(projectID, DateInterval(start: shown.at, end: shown.start)) }) {
+        switch AddPress.make(shown: shown.free, fresh: fresh.free, save: { add(DateInterval(start: shown.at, end: shown.start)) }) {
         case .saved: done = shown; close()
         case .failed: error = cantSave; drawn += 1; say(cantSave)
         case .changed: drawn += 1; say(fresh.nothing ? nothing(fresh) : "Adds \(spentText(fresh.sec))")
@@ -284,8 +285,8 @@ struct AddTimeForm: View {
     let add: (UUID, DateInterval) -> Bool
     let remove: (SessionRecord) -> Bool
     let close: () -> Void
-    /// The projects a row's time counts for, in order (R12).
-    var projectsOf: (SessionRecord) -> [UUID] = { [$0.projectID] }
+    /// The tasks (or, for rows with none, groups) a row's time counts for, in order (R12).
+    var projectsOf: (SessionRecord) -> [UUID] = { [$0.firstTaskID ?? $0.projectID].compactMap { $0 } }
     var now: () -> Date = { .now }
     var say: (String) -> Void = speak
 
@@ -368,8 +369,8 @@ struct AddTimeForm: View {
         let problem = done == nil && project == nil ? pickProject : check?.problem
         VStack(alignment: .leading, spacing: 0) {
             Heading("Add time")
-            Row("Project", opens: true, bold: false) {
-                Picker("Project", selection: Binding(get: { project?.id }, set: { chosen = $0 })) {
+            Row("Group", opens: true, bold: false) {
+                Picker("Group", selection: Binding(get: { project?.id }, set: { chosen = $0 })) {
                     if project == nil { Text(done?.project ?? "Choose").tag(UUID?.none) }
                     ForEach(open) { Text($0.name).tag(Optional($0.id)) }
                 }.labelsHidden().onTheLine(menu: true)

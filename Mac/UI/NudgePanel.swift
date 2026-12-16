@@ -62,25 +62,31 @@ struct SuggestView: View {
             if let s = app.suggestion, let to = app.findProject(s.projectID) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Looks like \(to.name)").font(.stint(21, .bold))
-                    Text("\(s.host ?? appName(s.bundleID)) is on \(to.name)’s list. You’re tracking \(app.project?.name ?? "another project"). If you ignore this, the time counts as off task.")
+                    Text("\(s.host ?? appName(s.bundleID)) is on \(to.name)’s list. You’re tracking \(app.task?.shownTitle ?? "another task"). If you ignore this, the time counts as off task.")
                         .fixedSize(horizontal: false, vertical: true)
+                    // The group's tasks; with none, a new Untitled one in it.
+                    let tasks = app.suggestedTasks().prefix(3)
+                    if !tasks.isEmpty { Text("Switch from \(clockText(s.since)) to") }
+                    ForEach(Array(tasks.enumerated()), id: \.element.id) { i, t in
+                        Button(t.shownTitle) { app.acceptSuggestion(t) }.buttonStyle(BlockStyle(filled: i == 0)).lineLimit(1)
+                    }
                     HStack(spacing: 8) {
-                        Button("Switch from \(clockText(s.since))") { app.acceptSuggestion() }.buttonStyle(BlockStyle(filled: true))
-                        Button("Stay on \(app.project?.menuTitle ?? "this")") { app.staySuggestion() }.buttonStyle(BlockStyle())
+                        if tasks.isEmpty { Button("Switch from \(clockText(s.since))") { app.acceptSuggestion() }.buttonStyle(BlockStyle(filled: true)) }
+                        Button("Stay on \(app.task?.shownTitle ?? "this")") { app.staySuggestion() }.buttonStyle(BlockStyle()).lineLimit(1)
                     }
                 }
             } else if app.asksToContinue, let r = app.phone {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Your iPhone is recording \(app.findProject(r.projectID)?.name ?? "a project")").font(.stint(21, .bold)).fixedSize(horizontal: false, vertical: true)
+                    Text("Your iPhone is recording \(app.findTask(r.firstTaskID)?.shownTitle ?? "a task")").font(.stint(21, .bold)).fixedSize(horizontal: false, vertical: true)
                     Text("Since \(clockText(r.startedAt)). Continue here to have this Mac record it from now on.").fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
                         Button("Continue on this Mac") { app.continueHere() }.buttonStyle(BlockStyle(filled: true))
                         Button("Keep on iPhone") { app.keepOnPhone() }.buttonStyle(BlockStyle())
                     }
                 }
-            } else if let u = app.undo, let to = app.project {
+            } else if let u = app.undo, let to = app.task {
                 HStack(spacing: 12) {
-                    Text("\(to.name)").bold() + Text(", counted from \(clockText(u.since))")
+                    Text("\(to.shownTitle)").bold() + Text(", counted from \(clockText(u.since))")
                     Spacer(minLength: 0)
                     Button("Undo") { app.undoSwitch() }.buttonStyle(BlockStyle(fills: false))
                 }

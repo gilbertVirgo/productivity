@@ -6,19 +6,19 @@ import Core
 struct MenuBarLabel: View {
     @Environment(AppState.self) private var app
     var body: some View {
-        if let p = app.project {
+        if let t = app.task {
             if app.tracker.onBreak {
                 Text("Break \(spentText(app.breakSec))").monospacedDigit()
             } else {
                 HStack(spacing: 4) {
-                    Image(systemName: p.icon ?? "circle.fill")
-                    Text("\(p.menuTitle) \(spentText(app.focusedToday(p.id)))").monospacedDigit()
+                    Image(systemName: t.project?.icon ?? "circle.fill")
+                    Text("\(t.project?.menuTitle ?? t.shownTitle) \(spentText(app.focusedToday(task: t.id)))").monospacedDigit()
                 }
             }
-        } else if let r = app.phone, let p = app.findProject(r.projectID) {
+        } else if let r = app.phone, let t = app.findTask(r.firstTaskID) {
             HStack(spacing: 4) {
-                Image(systemName: r.onBreak ? "pause" : p.icon ?? "circle.fill")
-                Text("\(p.menuTitle) \(spentText(app.focusedToday(p.id)))").monospacedDigit()
+                Image(systemName: r.onBreak ? "pause" : t.project?.icon ?? "circle.fill")
+                Text("\(t.project?.menuTitle ?? t.shownTitle) \(spentText(app.focusedToday(task: t.id)))").monospacedDigit()
             }
         } else {
             Image(systemName: "timer")
@@ -41,7 +41,7 @@ struct MenuBarView: View {
     var body: some View {
         // Nothing read here changes every second: the dial does that alone. A save draws it: SwiftData tells every query.
         let _ = app.drew("screen")
-        let board = Board.make(tasks: tasks, trackedProjectID: app.running?.projectID, now: max(drawn, .now), calendar: PeriodCalendar(timeZone: .current))
+        let board = Board.make(tasks: tasks, trackedTaskID: app.running?.firstTaskID, now: max(drawn, .now), calendar: PeriodCalendar(timeZone: .current))
         VStack(spacing: 0) {
             MacDial(current: board.current, projects: projects, size: 132) { form = app.earlier.map { .earlier($0.id) } }
             if app.automationDenied {
@@ -59,7 +59,7 @@ struct MenuBarView: View {
                 .frame(height: min(300, max(36, listHeight)))
                 Theme.line.frame(height: 1)
                 HStack(spacing: 0) {
-                    MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.running?.projectID) { form = nil; speaking = true }
+                    MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.runningGroupID) { form = nil; speaking = true }
                         .padding(.leading, 16)
                 }
                 .frame(height: 44)
@@ -122,7 +122,7 @@ struct MacDayLine: View {
 /// Add time, Started earlier or Stints, in place of the task list.
 struct MacTimeForm: View {
     @Environment(AppState.self) private var app
-    /// Archived ones too: a row's own project is named and offered (R8).
+    /// Archived ones too: a row's own group is named and offered (R8).
     @Query private var allProjects: [Project]
     let form: TimeForm
     let projects: [Project]
@@ -132,19 +132,19 @@ struct MacTimeForm: View {
         Group {
             switch form {
             case .add:
-                AddTimeForm(projects: projects, trackedID: app.running?.projectID, taken: { app.taken(now: .now) }, added: { app.addedRows },
-                            name: name, add: app.addTime, remove: app.removeAdded, close: close, projectsOf: app.addedProjects)
+                AddTimeForm(projects: projects, trackedID: app.runningGroupID, taken: { app.taken(now: .now) }, added: { app.addedRows },
+                            name: name, add: { app.addTime($0, $1) }, remove: app.removeAdded, close: close, projectsOf: app.addedProjects)
             case .stints:
                 StintsForm(projects: allProjects, rows: app.stintRows, movable: app.movable, move: app.moveTime, name: name, close: close)
             case .earlier:
                 if let e = app.earlier, form.stands(e) {
-                    StartedEarlierForm(projectID: e.projectID, start: e.start, taken: { app.taken(now: .now) }, name: name, add: app.addTime, close: close)
+                    StartedEarlierForm(start: e.start, taken: { app.taken(now: .now) }, name: name, add: { app.addTime(e.projectID, $0, taskID: e.taskID) }, close: close)
                 }
             }
         }
         .onChange(of: form.stands(app.earlier), initial: true) { _, stands in if !stands { close() } }
     }
-    private func name(_ id: UUID) -> String { app.findProject(id)?.name ?? "Another project" }
+    private func name(_ id: UUID) -> String { app.name(id) }
 }
 
 /// What's tracked right now, on this Mac.
@@ -159,7 +159,7 @@ struct MacDial: View {
 
     var body: some View {
         let _ = app.drew("dial")
-        let tone: Color = app.phone.map { $0.onBreak ? Theme.grey : Theme.signal } ?? (app.project == nil ? Theme.paper : app.tracker.onBreak || app.isPaused ? Theme.grey
+        let tone: Color = app.phone.map { $0.onBreak ? Theme.grey : Theme.signal } ?? (app.task == nil ? Theme.paper : app.tracker.onBreak || app.isPaused ? Theme.grey
             : app.tracker.isOffTask ? Theme.ink : Theme.signal)
         dial.padding(.top, top).background(tone)
             .contextMenu { if let t = current { TaskMenu(task: t, projects: projects, edit: nil) } }
@@ -167,21 +167,21 @@ struct MacDial: View {
 
     @ViewBuilder private var dial: some View {
         let says = app.dial
-        if let p = app.project, let e = app.tracker.engine {
-            let focused = says?.sec ?? 0
+        if let t = app.task, let e = app.tracker.engine {
+            let focused = says?.sec ?? 0, group = t.project?.name ?? WidgetSnapshot.noGroupName
             if e.onBreak {
                 Dial(tone: .grey, left: "On break", right: "since \(clockText(app.now.addingTimeInterval(-Double(app.breakSec))))", figure: runningText(app.breakSec),
-                     task: "\(p.name) is waiting", size: size) {
+                     task: "\(t.shownTitle) is waiting", size: size) {
                     Button("Resume") { app.resume() }.buttonStyle(BlockStyle(filled: true))
                     stop
                 }
             } else if app.isPaused {
-                Dial(tone: .grey, left: p.name, right: "Paused", figure: runningText(focused), task: "Waiting for you to come back", size: size) { pause; stop }
+                Dial(tone: .grey, left: group, right: "Paused", figure: runningText(focused), task: "Waiting for you to come back", size: size) { pause; stop }
             } else if e.isOffTask {
                 OffTaskDial(size: size) { Button("Stop") { app.stop() }.buttonStyle(BlockStyle(fills: false)).accessibilityLabel("Stop tracking") }
             } else {
-                Dial(tone: .signal, left: p.name, right: says?.since ?? "", figure: runningText(focused),
-                     task: current?.title ?? "Click a task to name this stint", onRight: onSince, size: size) {
+                Dial(tone: .signal, left: group, right: says?.since ?? "", figure: runningText(focused),
+                     task: current?.shownTitle ?? t.shownTitle, onRight: onSince, size: size) {
                     if let current {
                         Button("Done") { Board.complete(current, now: .now); app.tasksChanged() }.buttonStyle(BlockStyle(filled: true))
                     }
@@ -189,18 +189,20 @@ struct MacDial: View {
                 }
             }
         } else if let r = app.phone {
-            let name = app.findProject(r.projectID)?.name ?? "Tracking"
+            let t = app.findTask(r.firstTaskID), name = t?.project?.name ?? (t == nil ? "Tracking" : WidgetSnapshot.noGroupName)
             let pause = r.events.last { $0.type == .breakStart }?.at ?? app.now
             Dial(tone: r.onBreak ? .grey : .signal, left: r.onBreak ? "On break" : name, right: r.onBreak ? "since \(clockText(pause))" : says?.since ?? "",
                  figure: runningText(r.onBreak ? Int(app.now.timeIntervalSince(pause)) : says?.sec ?? 0),
-                 task: r.onBreak ? "\(name) is waiting" : current?.title ?? "Click a task to name this stint",
+                 task: r.onBreak ? "\(t?.shownTitle ?? name) is waiting" : t?.shownTitle ?? "Click a task to name this stint",
                  note: "Recording on your iPhone", onRight: onSince, size: size) {
                 Button("Continue here") { app.continueHere() }.buttonStyle(BlockStyle(filled: true))
                 Button("Stop") { app.stopPhone() }.buttonStyle(BlockStyle()).accessibilityLabel("Stop tracking")
             }
         } else {
             Dial(tone: .paper, left: "Not tracking", right: Date.now.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)),
-                 figure: spentText(app.todayStats().focusedSec), task: "Click a task to start", size: size)
+                 figure: spentText(app.todayStats().focusedSec), task: "Click a task to start, or start without one", size: size) {
+                Button("Start") { app.startUntitled() }.buttonStyle(BlockStyle(filled: true)).accessibilityLabel("Start without a task")
+            }
         }
     }
 
@@ -220,10 +222,10 @@ struct OffTaskDial<More: View>: View {
         let start = app.tracker.engine?.events.last { $0.type == .offtaskStart }?.at ?? app.now
         Dial(tone: .ink, left: "Off task", right: front.map { $0.host ?? appName($0.bundleID) } ?? "",
              figure: runningText(Int(app.now.timeIntervalSince(start))),
-             task: "This time doesn’t count for \(app.project?.name ?? "this project")", size: size) {
+             task: "This time doesn’t count for \(app.task?.shownTitle ?? "this task")", size: size) {
             Button("Back to \(app.tracker.engine?.lastOnTaskBundleID.map(appName) ?? "work")") { app.backToTask() }.buttonStyle(BlockStyle(filled: true))
             Button("It’s work") { app.allowCurrent() }.buttonStyle(BlockStyle(fills: false))
-                .help("Adds \(front.map { $0.host ?? appName($0.bundleID) } ?? "this") to \(app.project?.name ?? "this project")’s list")
+                .help("Adds \(front.map { $0.host ?? appName($0.bundleID) } ?? "this") to \(app.project?.name ?? "this group")’s list")
             more
         }
     }
@@ -246,7 +248,7 @@ struct MacTaskList: View {
         let next = board.active.filter { $0.id != board.current?.id }
         VStack(spacing: 0) {
             if board.active.isEmpty && board.pending.isEmpty && board.doneToday.isEmpty {
-                Row(opens: true, thin: true) { Text(projects.isEmpty ? "Add a project in Stint, then add a task below." : "Add a task below. Click a task to work on it.") }
+                Row(opens: true, thin: true) { Text("Add a task below. Click a task to work on it.") }
             }
             group("Next", next)
             group("Later", board.pending)
@@ -270,7 +272,7 @@ struct MacTaskList: View {
     }
 }
 
-/// Click = current (and switch). Hover swaps the project for Done; right-click for the rest.
+/// Click = current (and switch). Hover swaps the group for Done; right-click for the rest.
 private struct MacTaskRow: View {
     @Environment(AppState.self) private var app
     let task: TaskItem
@@ -289,7 +291,7 @@ private struct MacTaskRow: View {
                     .onSubmit { Board.retitle(task, title, now: .now); app.tasksChanged(); editing = false }
                     .onExitCommand { editing = false }
             } else {
-                Text(task.title).strikethrough(done).foregroundStyle(done ? Theme.soft : Theme.ink).lineLimit(2)
+                Text(task.shownTitle).strikethrough(done).foregroundStyle(done ? Theme.soft : Theme.ink).lineLimit(2)
                     .underline(hover && !done, color: Theme.ink)
             }
         } value: {
@@ -299,7 +301,7 @@ private struct MacTaskRow: View {
                 Text(task.project?.menuTitle ?? "").frame(minHeight: 20).opacity(doneShown ? 0 : 1)
                 if !done {
                     Button("Done") { Board.complete(task, now: .now); app.tasksChanged() }
-                        .buttonStyle(WordStyle(size: 13, height: 20)).accessibilityLabel("Mark \(task.title) done")
+                        .buttonStyle(WordStyle(size: 13, height: 20)).accessibilityLabel("Mark \(task.shownTitle) done")
                         .opacity(doneShown ? 1 : 0).disabled(!doneShown).accessibilityHidden(!doneShown)
                 }
             }
@@ -309,7 +311,7 @@ private struct MacTaskRow: View {
         .onHover { hover = $0 }
         .contextMenu { TaskMenu(task: task, projects: projects) { title = task.title; editing = true; focused = true } }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(task.title), \(task.project?.name ?? "")").accessibilityAddTraits(.isButton)
+        .accessibilityLabel("\(task.shownTitle), \(task.project?.name ?? WidgetSnapshot.noGroupName)").accessibilityAddTraits(.isButton)
         .accessibilityAction { app.tap(task) }
     }
 }
@@ -324,17 +326,18 @@ private struct TaskMenu: View {
         if task.state != .done { Button("Done") { Board.complete(task, now: .now); app.tasksChanged() } }
         if task.state == .active { Button("Move to Later") { Board.toPending(task, now: .now); app.tasksChanged() } }
         if let edit { Button("Edit task", action: edit) }
-        Menu("Change project") {
+        Menu("Change group") {
             ForEach(projects) { p in
                 Button(p.name) { Board.move(task, to: p, now: .now); app.tasksChanged() }.disabled(p.id == task.project?.id)
             }
+            Button(WidgetSnapshot.noGroupName) { Board.move(task, to: nil, now: .now); app.tasksChanged() }.disabled(task.project == nil)
         }
         Divider()
         Button("Delete", role: .destructive) { Board.delete(task, now: .now); app.tasksChanged() }
     }
 }
 
-/// Project menu + field. Return or Add puts the task at the top of Later.
+/// Group menu + field. Return or Add puts the task at the top of Later. A task needs no group.
 /// With a speak action the row ends in the Speak key; once there is text, Add takes its place
 /// and Speak shrinks to a mic square, so the reflex click at the end of the row adds.
 struct MacQuickAdd: View {
@@ -346,24 +349,24 @@ struct MacQuickAdd: View {
     @State private var title = ""
     @State private var chosen: UUID?
 
-    private var project: Project? {
-        projects.first { $0.id == chosen } ?? projects.first { $0.id == defaultProjectID } ?? projects.first
-    }
+    /// `WidgetSnapshot.noGroup` when chosen.
+    private var project: Project? { projects.first { $0.id == (chosen ?? defaultProjectID) } }
 
     var body: some View {
         HStack(spacing: 0) {
             Menu {
                 ForEach(projects) { p in Button(p.name) { chosen = p.id } }
+                Button(WidgetSnapshot.noGroupName) { chosen = WidgetSnapshot.noGroup }
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(project?.menuTitle ?? "Project").font(.stint(15, .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                    Text(project?.menuTitle ?? WidgetSnapshot.noGroupName).font(.stint(15, .semibold)).lineLimit(1).minimumScaleFactor(0.8)
                     Chevron.choice()
                 }
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
             .fixedSize().frame(minWidth: Theme.labelWidth - 12, alignment: .leading).padding(.trailing, 12)
             .disabled(projects.isEmpty)
-            .accessibilityLabel("Project for new task: \(project?.name ?? "none")")
+            .accessibilityLabel("Group for new task: \(project?.name ?? "none")")
             TextField("Add a task", text: $title, prompt: Text("Add a task").foregroundStyle(Theme.soft))
                 .font(.stint(15))
                 .onSubmit(add)
@@ -381,9 +384,8 @@ struct MacQuickAdd: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).help("Say what needs doing").accessibilityLabel("Speak")
-                    .disabled(projects.isEmpty)
                 } else {
-                    SpeakKey(action: speak).disabled(projects.isEmpty)
+                    SpeakKey(action: speak)
                 }
             }
         }
@@ -392,7 +394,7 @@ struct MacQuickAdd: View {
     private var typed: Bool { !title.trimmingCharacters(in: .whitespaces).isEmpty }
 
     private func add() {
-        guard let p = project, Board.add(title: title, project: p, in: ctx, now: .now) != nil else { return }
+        guard Board.add(title: title, project: project, in: ctx, now: .now) != nil else { return }
         title = ""; chosen = nil
         app.tasksChanged()
     }

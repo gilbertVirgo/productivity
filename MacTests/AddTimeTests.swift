@@ -353,7 +353,7 @@ let afternoon: Void = {
         let s = Screen(addForm(b))
         #expect(s.says.contains("Add time") && s.says.contains("1h 15m"))
         #expect(s.buttons.contains("Add 1h 15m") && s.buttons.contains("Cancel"))
-        #expect(Set(["Project", "Day", "From", "To"]).isSubset(of: s.says))
+        #expect(Set(["Group", "Day", "From", "To"]).isSubset(of: s.says))
         #expect(s.press("Add 1h 15m"))
         #expect(b.saved == [noons(-75, 0)] && b.closed == 1)
     }
@@ -380,7 +380,7 @@ let afternoon: Void = {
     @Test func hiddenLabelsReadOut() {
         let b = Box(); b.now = noon; b.taken = all([noons(-120, -75)])
         let add = Screen(addForm(b)).says
-        for l in ["Project", "Day", "From", "To"] { #expect(add.filter { $0 == l }.count == 2, "\(l)") }
+        for l in ["Group", "Day", "From", "To"] { #expect(add.filter { $0 == l }.count == 2, "\(l)") }
         #expect(Screen(earlierForm(b, at: noon - 1800)).says.filter { $0 == "Started" }.count == 2)
     }
 
@@ -570,7 +570,7 @@ let afternoon: Void = {
         b.now = noon; b.taken = all([noons(-120, -75)])
         let s = Screen(twoProjects(b, a, h, Into()))
         h.archivedAt = .now
-        #expect(s.press("Add 1h 15m") && b.said == ["Choose a project"])
+        #expect(s.press("Add 1h 15m") && b.said == ["Choose a group"])
     }
 
     @Test func aFailedRemoveIsReadOut() throws {
@@ -613,7 +613,7 @@ let afternoon: Void = {
                                    remove: { _ in false }, close: {}, now: { noon }))
         #expect(s.press("Add 1h 15m")); s.settle()
         #expect(heard.all == [sorry])
-        let e = Screen(StartedEarlierForm(projectID: acme, start: noon, taken: { [] }, name: { _ in "Acme" }, add: { _, _ in false }, close: {}, at: noon - 1800))
+        let e = Screen(StartedEarlierForm(start: noon, taken: { [] }, name: { _ in "Acme" }, add: { _ in false }, close: {}, at: noon - 1800))
         #expect(e.press("Add 30m")); e.settle()
         #expect(heard.all == [sorry, sorry])
     }
@@ -698,11 +698,11 @@ let afternoon: Void = {
         b.now = noon; b.taken = all([noons(-120, -75)])
         let s = Screen(twoProjects(b, a, h, into))
         h.archivedAt = .now; s.settle()
-        #expect(s.says.contains("Choose a project") && !s.buttons.contains { $0.hasPrefix("Add ") } && s.menu(0) == ["Choose", "Acme"])
+        #expect(s.says.contains("Choose a group") && !s.buttons.contains { $0.hasPrefix("Add ") } && s.menu(0) == ["Choose", "Acme"])
         h.archivedAt = nil; s.settle()
-        #expect(s.says.contains("Choose a project")) // it isn't chosen again by itself
+        #expect(s.says.contains("Choose a group")) // it isn't chosen again by itself
         s.choose(0, "Acme")
-        #expect(!s.says.contains("Choose a project") && s.press("Add 1h 15m") && into.ids == [a.id])
+        #expect(!s.says.contains("Choose a group") && s.press("Add 1h 15m") && into.ids == [a.id])
         #expect(!s.menu(0).contains("Choose"))
     }
 
@@ -718,7 +718,7 @@ let afternoon: Void = {
                         add: { p, _ in into.ids.append(p); return true }, remove: { _ in true }, close: {}, now: { b.now })
         })
         b.taken += all([noons(-40, -25)]); m.all = [a]; s.settle()
-        #expect(s.says.contains("Choose a project") && !s.buttons.contains { $0.hasPrefix("Add ") } && into.ids.isEmpty)
+        #expect(s.says.contains("Choose a group") && !s.buttons.contains { $0.hasPrefix("Add ") } && into.ids.isEmpty)
         #expect(!s.says.contains { $0.contains("was recorded") }) // nothing is being added yet
         s.choose(0, "Acme")
         #expect(s.says.contains { $0.contains("was recorded") })
@@ -730,7 +730,7 @@ let afternoon: Void = {
         b.now = noon; b.taken = all([noons(-120, -75)])
         let s = Screen(twoProjects(b, a, h, into))
         h.archivedAt = .now
-        #expect(s.press("Add 1h 15m") && into.ids.isEmpty && b.closed == 0 && s.says.contains("Choose a project"))
+        #expect(s.press("Add 1h 15m") && into.ids.isEmpty && b.closed == 0 && s.says.contains("Choose a group"))
     }
 
     /// An archived project is never the one it starts on.
@@ -778,8 +778,8 @@ let afternoon: Void = {
         struct Host: View { @ObservedObject var m: M; let form: (Date) -> StartedEarlierForm; var body: some View { form(m.start) } }
         let b = Box(), m = M(noon); b.taken = all([noons(-90, -60)])
         let s = Screen(Host(m: m) { d in
-            StartedEarlierForm(projectID: acme, start: d, taken: { b.taken }, name: { _ in "Acme" },
-                               add: { p, i in b.saved.append(i); b.taken += [Taken(projectID: p, span: i)]; m.start = i.start; return true },
+            StartedEarlierForm(start: d, taken: { b.taken }, name: { _ in "Acme" },
+                               add: { i in b.saved.append(i); b.taken += [Taken(projectID: acme, span: i)]; m.start = i.start; return true },
                                close: { b.closed += 1 }, at: noon - 1800)
         })
         let before = s.says
@@ -794,7 +794,7 @@ let afternoon: Void = {
     // MARK: started earlier on screen
 
     func earlierForm(_ b: Box, at: Date?) -> StartedEarlierForm {
-        StartedEarlierForm(projectID: acme, start: noon, taken: { b.taken }, name: { _ in "Acme" }, add: { _, s in b.saved.append(s); return b.works },
+        StartedEarlierForm(start: noon, taken: { b.taken }, name: { _ in "Acme" }, add: { s in b.saved.append(s); return b.works },
                            close: { b.closed += 1 }, at: at, say: { b.said.append($0) })
     }
 
@@ -810,7 +810,7 @@ let afternoon: Void = {
         let nothing = Screen(earlierForm(b, at: nil))
         #expect(nothing.says.contains("Nothing to add: Acme ended at \(clockText(noon - 30)).") && nothing.buttons == ["Cancel"])
         let first = Calendar.current.startOfDay(for: noon)
-        let dawn = Screen(StartedEarlierForm(projectID: acme, start: first + 30, taken: { [] }, name: { _ in "Acme" }, add: { _, _ in true }, close: {}))
+        let dawn = Screen(StartedEarlierForm(start: first + 30, taken: { [] }, name: { _ in "Acme" }, add: { _ in true }, close: {}))
         #expect(dawn.says.contains("Nothing to add: the day began at \(clockText(first)).") && dawn.buttons == ["Cancel"])
     }
 
@@ -959,10 +959,10 @@ let afternoon: Void = {
         let (app, _, _, keep) = try appState()
         let s = inPanel ? panel(app, keep) : window(app, keep)
         #expect(s.buttons.filter { $0 == "Add time" }.count == 1 && !s.says.contains("Cancel"))
-        #expect(s.press("Add time") && Set(["Project", "Day", "From", "To", "Cancel"]).isSubset(of: s.says))
+        #expect(s.press("Add time") && Set(["Group", "Day", "From", "To", "Cancel"]).isSubset(of: s.says))
         #expect(!s.buttons.contains("Add time") && !s.says.contains("Add a task below. Click a task to work on it."))
-        #expect(s.says.filter { $0 == "Project" }.count == 2 && s.says.filter { $0 == "Add time" }.count == 1) // nothing else says the same
-        #expect(!s.says.contains("Choose a project")) // the projects were there from the start
+        #expect(s.says.filter { $0 == "Group" }.count == 2 && s.says.filter { $0 == "Add time" }.count == 1) // nothing else says the same
+        #expect(!s.says.contains("Choose a group")) // the projects were there from the start
         #expect(s.press("Cancel") && s.buttons.contains("Add time") && !s.says.contains("Cancel"))
         #expect(s.press("Add time")); s.key("\u{1b}", 53)
         #expect(s.buttons.contains("Add time") && !s.says.contains("Cancel"))
@@ -975,7 +975,7 @@ let afternoon: Void = {
         _ = s.press("Add time")
         #expect(!s.says.contains("Cancel"))
         keep.mainContext.insert(Project(name: "Acme")); try keep.mainContext.save(); s.settle()
-        #expect(s.enabled("Add time") == true && s.press("Add time") && s.says.contains("Cancel") && !s.says.contains("Choose a project"))
+        #expect(s.enabled("Add time") == true && s.press("Add time") && s.says.contains("Cancel") && !s.says.contains("Choose a group"))
     }
 
     /// With nothing running, the total and the line have it at once.
@@ -1015,12 +1015,12 @@ let afternoon: Void = {
         app.switchTo(a, at: start)
         app.run { $0.observe(bundleID: AppState.ownBundleID, host: nil, at: .now) }
         let s = panel(app, keep)
-        #expect(s.says.contains { $0.hasPrefix("10:") } && app.addTime(a.id, DateInterval(start: start - 1200, end: start))); s.settle()
+        #expect(s.says.contains { $0.hasPrefix("10:") } && app.addTime(nil, DateInterval(start: start - 1200, end: start), taskID: a.id)); s.settle() // as Started earlier adds it
         #expect(s.says.contains { $0.hasPrefix("30:") } && s.buttons.contains("since \(clockText(start - 1200))"))
-        #expect(s.says.contains { $0.hasPrefix("Today: 30m focused") } && app.focusedToday(a.id) / 60 == 30)
+        #expect(s.says.contains { $0.hasPrefix("Today: 30m focused") } && app.focusedToday(task: a.id) / 60 == 30)
         app.stop(); s.settle()
         // The same for a stint the phone records.
-        let r = SessionRecord(projectID: a.id, firstTaskID: nil, plannedMin: 0, startedAt: .now - 60, allowData: Data("[]".utf8))
+        let r = SessionRecord(projectID: nil, firstTaskID: a.id, plannedMin: 0, startedAt: .now - 60, allowData: Data("[]".utf8))
         r.device = Ledger.phone; keep.mainContext.insert(r); try keep.mainContext.save()
         app.settle(attended: false); s.settle()
         guard app.phone != nil else { Issue.record("no phone stint"); return }

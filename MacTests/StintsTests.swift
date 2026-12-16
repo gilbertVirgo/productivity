@@ -17,7 +17,7 @@ import StintData
         let r = Recorded(id: UUID(), projectID: recorded ?? project, start: a, end: b, events: events,
                          totals: sessionTotals(start: a, end: b, events: events ?? []))
         let moves = recorded.map { [Move(fromProject: $0, toProject: project, start: a, end: b, createdAt: b)] } ?? []
-        return (Credit.parts(r, moves: moves)[0], r)
+        return (Credit.parts(r, moves: moves, group: { _ in nil })[0], r)
     }
 
     // MARK: menu
@@ -88,7 +88,7 @@ import StintData
         let s = Screen(form(b, projects))
         #expect(s.says.contains("Stints"))
         for w in [clockText(noon - 7200), clockText(noon - 3000), "Acme", "Halden", "1h 00m", "30m"] { #expect(s.says.contains(w), "\(w)") }
-        #expect(s.says.contains("Project for \(clockText(noon - 7200)) stint") && s.says.contains("Project for \(clockText(noon - 3000)) stint"))
+        #expect(s.says.contains("Group for \(clockText(noon - 7200)) stint") && s.says.contains("Group for \(clockText(noon - 3000)) stint"))
         #expect(s.menu(1).contains("Halden") && s.menu(1).contains("Move part"))
     }
 

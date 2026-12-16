@@ -300,7 +300,7 @@ final class SyncCoordinator {
         case nil: "Your Mac couldn't read that request. Update Stint on both devices."
         case .legacy: "Update Stint on your phone."
         case .switchTo where !attended, .breakEnd where !attended: "Nobody is at your Mac."
-        case .switchTo: "Your Mac doesn't have that project, or it's archived. If you just created it, try again in a minute."
+        case .switchTo: "Your Mac doesn't have that task, or its group is archived. If you just created it, try again in a minute."
         case .stop, .breakStart, .breakEnd: "Your Mac isn't tracking anything."
         }
     }
@@ -310,7 +310,7 @@ final class SyncCoordinator {
     static func perform(_ cmd: SessionCommand, on app: AppState, attended: Bool = true) -> Bool {
         switch cmd {
         // The phone is recording: a late request from before that mustn't pull it back here.
-        case let .switchTo(id): return attended && app.phone == nil && app.switchTo(projectID: id)
+        case let .switchTo(id): return attended && app.phone == nil && app.switchTo(taskID: id)
         case .stop: guard app.isTracking else { return false }; app.stop(); return true
         case .breakStart: guard app.isTracking else { return false }; app.takeBreak(); return true
         case .breakEnd: guard attended, app.isTracking else { return false }; app.resume(); return true

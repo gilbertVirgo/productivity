@@ -106,7 +106,7 @@ struct DayLineView: View {
             .buttonStyle(.plain)
             .disabled(stints == nil)
             .accessibilityLabel("Stints")
-            .accessibilityHint("Shows today’s stints, to change their projects")
+            .accessibilityHint("Shows today’s stints, to change their groups")
         }
         .foregroundStyle(Theme.ink)
         .accessibilityElement(children: .contain)

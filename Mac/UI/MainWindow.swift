@@ -77,7 +77,7 @@ private struct DayScreen: View {
 
     var body: some View {
         let _ = app.drew("screen")
-        let board = Board.make(tasks: tasks, trackedProjectID: app.running?.projectID, now: max(drawn, .now), calendar: PeriodCalendar(timeZone: .current))
+        let board = Board.make(tasks: tasks, trackedTaskID: app.running?.firstTaskID, now: max(drawn, .now), calendar: PeriodCalendar(timeZone: .current))
         VStack(spacing: 0) {
             MacDial(current: board.current, projects: projects, size: 176, top: 28) { form = app.earlier.map { .earlier($0.id) } }
             MacDayLine(tasks: tasks, drawn: drawn, stints: projects.isEmpty ? nil : { form = .stints }).padding(16)
@@ -85,7 +85,7 @@ private struct DayScreen: View {
                 VStack(spacing: 0) {
                     ScrollView { MacTaskList(board: board, projects: projects) { form = .add }.padding(.horizontal, 16) }
                     Theme.line.frame(height: 1)
-                    MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.running?.projectID)
+                    MacQuickAdd(projects: projects, defaultProjectID: board.current?.project?.id ?? app.runningGroupID)
                         .padding(.horizontal, 16).frame(height: 48)
                 }
                 .away(form != nil || speaking)
@@ -125,7 +125,7 @@ struct WeekScreen: View {
                 HStack(alignment: .top, spacing: 40) {
                     VStack(alignment: .leading, spacing: 18) {
                         Heading("This week").padding(.bottom, -12)
-                        if projects.isEmpty { Text("Add a project in Settings to see your week.") }
+                        if projects.isEmpty { Text("Add a group in Settings to see your week.") }
                         ForEach(Array(zip(projects, secs)), id: \.0.id) { p, s in
                             GoalBar(name: p.name, sec: s, goalSec: p.weeklyHoursGoal.map { Int($0 * 3600) })
                         }
@@ -140,7 +140,7 @@ struct WeekScreen: View {
                             VStack(spacing: 0) {
                                 Heading(weekTitle(w.weekStart, now: app.now))
                                 ForEach(Array(w.results.enumerated()), id: \.element.id) { i, r in
-                                    ResultRow(result: r, name: allProjects.first { $0.id == r.projectID }?.name ?? "Project", opens: i == 0)
+                                    ResultRow(result: r, name: allProjects.first { $0.id == r.projectID }?.name ?? "Group", opens: i == 0)
                                 }
                             }
                         }
@@ -158,7 +158,7 @@ struct WeekScreen: View {
         if let e = app.tracker.engine, app.project?.id == p.id, e.startedAt >= week.start, e.startedAt < week.end {
             sec += e.totals(at: app.now).focusedSec
         }
-        if let r = app.phone, r.projectID == p.id, r.startedAt >= week.start, r.startedAt < week.end { sec += r.totals(at: app.now).focusedSec }
+        if let r = app.phone, app.runningGroupID == p.id, r.startedAt >= week.start, r.startedAt < week.end { sec += r.totals(at: app.now).focusedSec }
         return sec
     }
 }
@@ -176,7 +176,7 @@ struct SettingsScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(spacing: 0) {
-                        Heading("Projects")
+                        Heading("Groups")
                         ForEach(Array(projects.enumerated()), id: \.element.id) { i, p in
                             item(.project(p.id)) {
                                 Row(opens: i == 0, bold: false) {
@@ -189,7 +189,7 @@ struct SettingsScreen: View {
                             let p = Project.makeNew(in: ctx)
                             ctx.saveLogged()
                             pane = .project(p.id)
-                        } label: { Row(opens: projects.isEmpty) { Text("New project").font(.stint(15, .semibold)).underline() }.contentShape(Rectangle()) }
+                        } label: { Row(opens: projects.isEmpty) { Text("New group").font(.stint(15, .semibold)).underline() }.contentShape(Rectangle()) }
                         .buttonStyle(.plain)
                     }
                     VStack(spacing: 0) {

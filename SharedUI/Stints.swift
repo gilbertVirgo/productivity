@@ -12,7 +12,7 @@ let notKnown = stintChanged
 let notKnown = notHere
 #endif
 
-/// What a row's project menu lists (R8): active projects, and this row's recorded and shown ones even if archived, so moving back works.
+/// What a row's group menu lists (R8): active groups, and this row's recorded and shown ones even if archived, so moving back works.
 enum StintsMenu {
     static func projects(_ all: [Project], row: Part) -> [Project] {
         all.filter { $0.archivedAt == nil || $0.id == row.recordedProject || $0.id == row.projectID }.sorted { $0.name < $1.name }
@@ -36,7 +36,8 @@ struct MoveCheck: Equatable {
     }
 }
 
-/// One row per finished stint and added time of a day; each project is a menu (spec §2).
+/// One row per finished stint and added time of a day. An old stint's group is a menu (spec 2026-12-01 §2); a stint with a task
+/// names its task and group: changing those is the timeline's (spec 2026-12-15).
 struct StintsForm: View {
     let projects: [Project]
     let rows: (Date) -> [Part]
@@ -84,18 +85,22 @@ struct StintsForm: View {
             if shown.isEmpty { Row { Text("Nothing recorded on this day.") } }
             ForEach(shown, id: \.key) { r in
                 Row(clockText(r.start)) {
+                  if r.recordedProject == nil || r.projectID == nil {
+                    Text([r.taskID.map(name), r.projectID.map(name) ?? WidgetSnapshot.noGroupName].compactMap { $0 }.joined(separator: ", "))
+                  } else {
                     // A native menu draws its own up and down chevrons; Move part is its last item (spec §2).
                     // The hidden label is what VoiceOver reads: which stint (review M5).
-                    Picker("Project for \(clockText(r.start)) stint", selection: Binding(get: { Pick.project(r.projectID) }, set: { pick in
+                    Picker("Group for \(clockText(r.start)) stint", selection: Binding(get: { Pick.project(r.projectID!) }, set: { pick in
                         if case .project(let p) = pick { choose(r, p) } else { part = r; stuck = nil; say("Move part") }
                     })) {
                         let menu = StintsMenu.projects(projects, row: r)
-                        // A project this device doesn't know (4.16) still reads on its row.
-                        if !menu.contains(where: { $0.id == r.projectID }) { Text(name(r.projectID)).tag(Pick.project(r.projectID)) }
+                        // A group this device doesn't know (4.16) still reads on its row.
+                        if !menu.contains(where: { $0.id == r.projectID }) { Text(name(r.projectID!)).tag(Pick.project(r.projectID!)) }
                         ForEach(menu) { Text($0.name).tag(Pick.project($0.id)) }
                         Divider()
                         Text("Move part").tag(Pick.part)
                     }.labelsHidden().onTheLine(menu: true)
+                  }
                     if stuck == r { Text(cantSave).font(.stint(15)).foregroundStyle(Theme.error) }
                 } value: { Text(spentText(r.totals.focusedSec)) }
             }
@@ -125,7 +130,7 @@ private extension Part {
 /// Moves a range of one row (spec §2).
 struct MovePartForm: View {
     let row: Part
-    /// Where it can go: not the project it is shown on (review M2).
+    /// Where it can go: not the group it is shown on (review M2).
     let projects: [Project]
     let movable: (Part, DateInterval) -> SessionTotals?
     let move: (Part, DateInterval, UUID) -> MoveResult?
@@ -144,8 +149,8 @@ struct MovePartForm: View {
             Row("Stint", opens: true, bold: false) { Text("\(clockText(row.start)) to \(clockText(row.end))") }
             Row("From") { picker("From", $from, row.start) }
             Row("To") { toPicker }
-            Row("Project") {
-                Picker("Project", selection: Binding(get: { project }, set: { target = $0 })) {
+            Row("Group") {
+                Picker("Group", selection: Binding(get: { project }, set: { target = $0 })) {
                     ForEach(projects) { Text($0.name).tag(Optional($0.id)) }
                 }.labelsHidden().onTheLine(menu: true)
             }

@@ -19,7 +19,7 @@ struct SpeakKey: View {
 }
 
 /// Speak, in place of the task list: listen, then check the new tasks (the phone's Speak, spec 2026-11-30 §4).
-/// ponytail: no new-project naming or time pickers here; a sheet would close the panel. Say the project, or fix the row on the phone.
+/// ponytail: no new-group naming or time pickers here; a sheet would close the panel. Say the group, or fix the row on the phone.
 struct MacSpeakForm: View {
     let projects: [Project]
     let close: () -> Void
@@ -111,14 +111,12 @@ struct MacSpeakForm: View {
     @ViewBuilder private func check(_ m: DictateModel) -> some View {
         @Bindable var model = m
         let n = VoiceTasks.checkedCount(m.rows)
-        let missing = m.rows.filter { $0.checked && projectName($0) == nil }.count
         let past = AddTimeCheck.spoken(m.rows, taken: app.taken(now: .now), now: .now, name: projectTitle)
         VStack(alignment: .leading, spacing: 12) {
             top("New tasks") { Button("Say more") { Task { await m.record() } }.buttonStyle(WordStyle(weight: .regular, size: 15)) }
                 .padding(.bottom, -12)
             VStack(spacing: 0) { ForEach($model.rows) { $d in row($d, past[d.id]); Theme.line.frame(height: 1) } }
             if let msg = m.message { Text(msg).font(.stint(13)).foregroundStyle(Theme.error) }
-            if missing > 0 { Text(missing == 1 ? "1 task needs a project" : "\(missing) tasks need a project").font(.stint(13)).foregroundStyle(Theme.error) }
             Button("Add \(n) \(n == 1 ? "task" : "tasks")") { save(m, shown: past) }
                 .buttonStyle(BlockStyle(filled: true, height: 40))
                 .disabled(m.sorting || !VoiceTasks.canSave(m.rows))
@@ -142,16 +140,16 @@ struct MacSpeakForm: View {
                     if !v.checked {
                         Text("Left out").foregroundStyle(Theme.soft)
                     } else if v.taskID != nil {
-                        Text("\(projectName(v) ?? ""), already on your board").foregroundStyle(Theme.soft)
+                        Text("\(projectName(v) ?? WidgetSnapshot.noGroupName), already on your board").foregroundStyle(Theme.soft)
                     } else {
-                        let colour = projectName(v) == nil ? Theme.error : Theme.soft
                         Menu {
                             ForEach(projects) { p in Button(p.name) { d.wrappedValue.projectID = p.id } }
+                            Button(WidgetSnapshot.noGroupName) { d.wrappedValue.projectID = nil; d.wrappedValue.newProject = nil }
                         } label: {
                             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                                Text(v.projectID == nil ? VoiceTasks.newProjectName(v).map { "New project: \($0)" } ?? "Choose project" : projectName(v) ?? "Choose project")
-                                    .font(.stint(13, projectName(v) == nil ? .semibold : .regular)).foregroundStyle(colour)
-                                Chevron.choice(size: 13, color: colour)
+                                Text(v.projectID == nil ? VoiceTasks.newProjectName(v).map { "New group: \($0)" } ?? WidgetSnapshot.noGroupName : projectName(v) ?? WidgetSnapshot.noGroupName)
+                                    .font(.stint(13)).foregroundStyle(Theme.soft)
+                                Chevron.choice(size: 13, color: Theme.soft)
                             }
                         }
                         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
@@ -168,7 +166,7 @@ struct MacSpeakForm: View {
     }
 
     private func projectName(_ d: DraftTask) -> String? { projects.first { $0.id == d.projectID }?.name ?? VoiceTasks.newProjectName(d) }
-    private func projectTitle(_ id: UUID) -> String { projects.first { $0.id == id }?.name ?? "A project" }
+    private func projectTitle(_ id: UUID) -> String { app.name(id) }
 
     /// Tasks first, then the time of past rows, through Add time, as the phone saves them. Amounts that changed since shown save nothing.
     private func save(_ m: DictateModel, shown: [UUID: AddTimeCheck]) {
@@ -186,7 +184,7 @@ struct MacSpeakForm: View {
             guard !ids.isEmpty || !pasts.isEmpty else { m.message = "Those tasks are already done. Say or add another."; return }
             var lost = false
             for p in pasts where p.span.start < now {
-                if !app.addTime(p.projectID, DateInterval(start: p.span.start, end: min(p.span.end, now))) { lost = true }
+                if !app.addTime(p.projectID, DateInterval(start: p.span.start, end: min(p.span.end, now)), taskID: p.taskID) { lost = true }
             }
             if lost { m.rows.removeAll(where: \.checked); m.message = "Couldn't add the time. Use Add time."; return }
             close()

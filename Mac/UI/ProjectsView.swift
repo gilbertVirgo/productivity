@@ -23,7 +23,7 @@ struct ProjectEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            TextField("Project name", text: edit(\.name)).font(.stint(26, .bold))
+            TextField("Group name", text: edit(\.name)).font(.stint(26, .bold))
             VStack(spacing: 0) {
                 Row("Menu bar", opens: true, bold: false) {
                     TextField("Short name", text: Binding(
@@ -61,9 +61,9 @@ struct ProjectEditor: View {
                 Rule().padding(.bottom, 12)
                 IconPicker(selection: edit(\.icon))
             }
-            Button("Archive project") { confirmArchive = true }.buttonStyle(WordStyle(size: 15, color: Theme.error))
+            Button("Archive group") { confirmArchive = true }.buttonStyle(WordStyle(size: 15, color: Theme.error))
                 .confirmationDialog("Archive \(project.name)?", isPresented: $confirmArchive) {
-                    Button("Archive project", role: .destructive) {
+                    Button("Archive group", role: .destructive) {
                         project.archivedAt = .now; project.updatedAt = .now; ctx.saveLogged(); onArchive()
                     }
                 } message: { Text("Its tasks leave your day. Time already tracked stays.") }

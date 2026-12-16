@@ -24,20 +24,20 @@ import StintData
         let (app, p, keep) = try make(); defer { withExtendedLifetime(keep) {} }
         #expect(!SyncCoordinator.perform(.stop, on: app))
         #expect(!SyncCoordinator.perform(.breakStart, on: app))
-        #expect(SyncCoordinator.perform(.switchTo(projectID: p.id), on: app))
+        #expect(SyncCoordinator.perform(.switchTo(taskID: app.groupTask(p).id), on: app))
         #expect(app.isTracking && app.tracker.currentID == p.id)
-        #expect(SyncCoordinator.perform(.switchTo(projectID: p.id), on: app)) // already current: accepted, no-op
+        #expect(SyncCoordinator.perform(.switchTo(taskID: app.groupTask(p).id), on: app)) // already current: accepted, no-op
         #expect(SyncCoordinator.perform(.breakStart, on: app) && app.tracker.onBreak)
         #expect(!SyncCoordinator.perform(.breakEnd, on: app, attended: false) && app.tracker.onBreak) // nobody here: the phone records
-        #expect(!SyncCoordinator.perform(.switchTo(projectID: p.id), on: app, attended: false) && app.tracker.currentID == p.id)
+        #expect(!SyncCoordinator.perform(.switchTo(taskID: app.groupTask(p).id), on: app, attended: false) && app.tracker.currentID == p.id)
         #expect(SyncCoordinator.perform(.breakEnd, on: app) && !app.tracker.onBreak)
         let record = try #require(app.record)
         #expect(SyncCoordinator.perform(.stop, on: app))
         #expect(!app.isTracking && record.endKind == "stopped")
-        #expect(!SyncCoordinator.perform(.switchTo(projectID: UUID()), on: app))
+        #expect(!SyncCoordinator.perform(.switchTo(taskID: UUID()), on: app))
         #expect(!SyncCoordinator.perform(.legacy, on: app))
         p.archivedAt = .now
-        #expect(!SyncCoordinator.perform(.switchTo(projectID: p.id), on: app))
+        #expect(!SyncCoordinator.perform(.switchTo(taskID: app.groupTask(p).id), on: app))
     }
 
     @Test func dispositionProtocol() {
@@ -75,7 +75,7 @@ import StintData
 
     @Test func rejectionReasons() {
         #expect(SyncCoordinator.rejectionReason(.legacy, isTracking: false) == "Update Stint on your phone.")
-        #expect(SyncCoordinator.rejectionReason(.switchTo(projectID: UUID()), isTracking: false) == "Your Mac doesn't have that project, or it's archived. If you just created it, try again in a minute.")
+        #expect(SyncCoordinator.rejectionReason(.switchTo(taskID: UUID()), isTracking: false) == "Your Mac doesn't have that task, or its group is archived. If you just created it, try again in a minute.")
         #expect(SyncCoordinator.rejectionReason(.stop, isTracking: false) == "Your Mac isn't tracking anything.")
         #expect(SyncCoordinator.rejectionReason(nil, isTracking: false) == "Your Mac couldn't read that request. Update Stint on both devices.")
     }

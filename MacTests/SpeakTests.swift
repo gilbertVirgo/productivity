@@ -39,8 +39,8 @@ import StintData
         #expect(await wait(s, for: "New tasks"))
         shot(s, "\(name)-2-check")
         #expect(s.says.contains("Sign in to sort tasks automatically. Edit the task below."))
-        #expect(s.says.contains("1 task needs a project") && s.enabled("Add 1 task") == false)
-        // ponytail: picking the row's project needs the SwiftUI menu, which this harness can't open; the save is the phone's, shared.
+        #expect(s.says.contains("No group") && s.enabled("Add 1 task") == true) // a task needs no group
+        // ponytail: picking the row's group needs the SwiftUI menu, which this harness can't open; the save is the phone's, shared.
         #expect(s.press("Cancel") && s.buttons.contains("Speak") && !s.says.contains("New tasks"))
         #expect(try keep.mainContext.fetch(FetchDescriptor<TaskItem>()).isEmpty)
     }

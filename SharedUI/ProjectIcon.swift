@@ -33,7 +33,7 @@ extension Project {
     /// A new project with the next default colour and share alias. The caller saves.
     static func makeNew(in ctx: ModelContext, now: Date = .now) -> Project {
         let total = (try? ctx.fetchCount(FetchDescriptor<Project>())) ?? 0
-        let p = Project(name: "Untitled", shareAlias: "Project \(total + 1)", colorHex: ProjectColor.all[total % ProjectColor.all.count], now: now)
+        let p = Project(name: "Untitled", shareAlias: "Group \(total + 1)", colorHex: ProjectColor.all[total % ProjectColor.all.count], now: now)
         ctx.insert(p)
         return p
     }
