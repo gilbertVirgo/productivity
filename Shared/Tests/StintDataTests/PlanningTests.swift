@@ -100,4 +100,15 @@ import Core
         let c2 = try ctx(), made = Mapping.insert(newer, in: c2)
         #expect(made.day == "2026-12-16" && !made.isDirty)
     }
+
+    @Test func doneStartsTheNextAndFifteenMoreStretchesOnlyThisBlock() throws {
+        let c = try ctx(), a = task(c, "A", planned: 540, minutes: 45), b = task(c, "B", planned: 585, minutes: 30)
+        let gone = task(c, "Gone", planned: 600); gone.deletedAt = at(0)
+        _ = Planning.answer(.more, task: a.id, c, now: at(585), workday: workday)
+        #expect(a.estimateMin == 60 && b.plannedAt == at(585) && b.estimateMin == 30)
+        #expect(Planning.alerts(c, running: a.id, now: at(590)).map(\.task) == [a.id]) // b began; the deleted one never nudges
+        #expect(Planning.answer(.done, task: a.id, c, now: at(600), workday: workday)?.id == b.id)
+        #expect(a.doneAt == at(600) && Planning.alerts(c, running: a.id, now: at(500)).map(\.task) == [b.id])
+        #expect(Planning.opener(c, task: b.id, now: at(615), workday: workday) == "How much longer?")
+    }
 }

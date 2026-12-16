@@ -69,6 +69,36 @@ public enum Planning {
         return !gone.isEmpty
     }
 
+    /// Nudges and the running block's check-in still to come (spec §5), for every open planned task on any day.
+    public static func alerts(_ ctx: ModelContext, running: UUID?, now: Date) -> [PlanAlert] {
+        let all = (try? ctx.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { $0.plannedAt != nil && $0.deletedAt == nil && $0.doneAt == nil }))) ?? []
+        return CheckIn.alerts(all.filter { $0.project?.archivedAt == nil }.map { ($0.id, $0.shownTitle, $0.plannedAt!, $0.estimateMin ?? defaultMinutes) },
+                              running: running, now: now, clock: clock)
+    }
+
+    /// A check-in answered: Done marks the task done and gives the next block's task to start; 15 more stretches only its block.
+    @discardableResult
+    public static func answer(_ a: CheckIn.Answer, task: UUID, _ ctx: ModelContext, now: Date, workday: (start: Int, end: Int)) -> TaskItem? {
+        guard let t = Ledger.task(ctx, task), let at = t.plannedAt else { return nil }
+        let day = Calendar.current.startOfDay(for: at)
+        let r = CheckIn.answer(a, task: task.uuidString, plan: plan(ctx, day: day, workday: workday))
+        if a == .done { Board.complete(t, now: now) }
+        write(r.plan, ctx, day: day, workday: workday, now: now)
+        return r.next.flatMap { UUID(uuidString: $0.task) }.flatMap { Ledger.task(ctx, $0) }
+    }
+
+    /// Talk's first words at `task`'s check-in.
+    public static func opener(_ ctx: ModelContext, task: UUID, now: Date, workday: (start: Int, end: Int)) -> String {
+        let at = Ledger.task(ctx, task)?.plannedAt ?? now, day = Calendar.current.startOfDay(for: at), p = plan(ctx, day: day, workday: workday)
+        let me = p.blocks.first { $0.task == task.uuidString }
+        let next = p.blocks.filter { $0.task != task.uuidString && $0.start >= me?.start ?? Planned.minute(now) }.min { $0.start < $1.start }
+        var named: (title: String, start: Date)?
+        if let next, let t = UUID(uuidString: next.task).flatMap({ Ledger.task(ctx, $0) }) { named = (t.shownTitle, Planned.date(next.start, day: day)) }
+        return CheckIn.opener(next: named, now: now, clock: clock)
+    }
+
+    private static func clock(_ d: Date) -> String { d.formatted(date: .omitted, time: .shortened) }
+
     /// What one reply did, for Cancel and for the panel.
     public struct Applied: Equatable, Sendable {
         public var created: [UUID] = [], edits: [TimelineEdit] = [], offerStart: UUID?, picture = false
