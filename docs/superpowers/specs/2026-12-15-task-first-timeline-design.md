@@ -1,5 +1,5 @@
 # Task first, on a timeline
-**Date:** 2026-12-15 · **Status:** approved, not built · **Mockups:** https://claude.ai/artifact/7N8bbNh9d4VGQYqeuVFeu6
+**Date:** 2026-12-15 · **Status:** approved, not built · **Updated:** 2026-12-16, planning by conversation · **Mockups:** https://claude.ai/artifact/7N8bbNh9d4VGQYqeuVFeu6
 
 > "I started a task on my desktop and assumed it would keep going on my phone, but it stopped after 10 minutes. Now I can't track the time I did because I accidentally started the task a few more times."
 > "I always prefer visual elements to date/time inputs."
@@ -33,10 +33,37 @@ Proposed with the design, approved with it:
 19. Dragging snaps to 5 minutes and to the edges of nearby bars and the now line.
 20. Stretches under a minute stay hidden behind "Show".
 21. A planned block whose time passes unstarted goes back to Not planned. Planned tasks don't carry over to tomorrow.
-22. Plan my day opens the Day screen with Not planned showing; its separate picking screen goes.
-23. A spoken task with a time ("invoice at 2") lands on the timeline; without one, in Not planned.
+22. Plan my day opens the planning conversation (§4.2); its separate picking screen goes. (Replaced on 2026-12-16; was: opens Day with Not planned showing.)
+23. Whatever Speak hears goes through the conversation (§4.2). (Replaced on 2026-12-16; was: a spoken task with a time lands on the timeline.)
 24. Week, Settings and the share pictures keep their layout; "project" becomes "group" in their words.
 25. Later, not in these stages: visual controls in place of the remaining pickers (Settings ping times), and the Mac noticing iPhone use so a Mac stint isn't marked idle.
+
+Added 2026-12-16, planning by conversation, chosen by the user:
+
+26. Stint helps plan the day in a conversation, with the timeline on screen, filling in and stretching as you talk.
+27. It talks both ways: you speak, it answers out loud and in words on screen. Typing works at any point.
+28. iPhone and Mac.
+29. Stint asks one question at a time (what first, how long, lunch); you can say anything else at any point and it follows.
+30. It suggests each length from your past stints when it can, else its own guess; you confirm or give another.
+31. It plans, then checks in at each block's end.
+32. Lunch and breaks are break blocks: when one starts, tracking goes on break.
+33. When the tasks don't fit the day, it says so and asks: drop, shorten, or work later.
+34. After your ramble it offers tasks you already have.
+35. It guesses each task's group from past tasks and says which; it asks only when it can't tell.
+36. Blocks sit back to back unless you ask for a gap.
+37. At a check-in, if the task isn't done, it asks how to make room; nothing moves until you say.
+38. The workday is 09:00 to 17:00. A change in the conversation is for today only; the default is a Setting.
+39. Hands-free turns: it listens again after speaking, a pause ends your turn, a tap interrupts it, Mute is one tap.
+40. The Speak key opens the conversation, morning or mid-day.
+41. Check-ins away from the app are a notification (iPhone) or panel (Mac) with Done, 15 more, and Talk.
+42. Planning by conversation is part of stage 3; check-ins are part of stage 4.
+
+Proposed with it:
+
+43. Before 09:00 the plan starts at 09:00; later, at the next 5 minutes from now.
+44. Stint's voice is the system's on-device voice. Your speech is heard on the device, as Speak is today; only the words go to the server.
+45. The conversation is not kept after the day's plan is done; the plan is.
+46. Without a connection the conversation can't run; Day says so and planning is by dragging.
 
 ## 2. Stage 1: task first, groups optional
 ### 2.1 Words
@@ -91,6 +118,7 @@ Day screen, iPhone and Mac (mockups: boards A/B and 1 to 5).
 - Gone: the horizontal day line, the Stints screen, Add time's From/To and Day pickers, Move part.
 
 ## 4. Stage 3: planning on the timeline
+### 4.1 Planned blocks
 - `task.planned_at` (timestamptz, null = not planned), synced. A block's length is `estimate_min`, 30 if none.
 - Future blocks: white with a 2 pt ink outline. Drag to move, drag edges to change the estimate, drag back to Not planned to unplan.
 - **Not planned** under the timeline: every open task, each with a six-dot grip (44 pt target, read "Drag onto the day").
@@ -100,17 +128,46 @@ Day screen, iPhone and Mac (mockups: boards A/B and 1 to 5).
 - Past its end and never started: `planned_at` cleared, back to Not planned.
 - iPhone folds time before the running stint into "Earlier today, 1h 23m ⌄". Mac shows the whole day.
 - Next, Later and the Plan my day picking screen go; done tasks are the past bars.
-- Migration: `task.planned_at`.
+- Migration: `task.planned_at`, and `day_plan` (§4.2).
 
-## 5. Stage 4: nudges
+### 4.2 Planning by conversation
+Mockups: the "Plan by talking" page (an iPhone prototype you step through, the Mac window, check-ins).
+
+**Screen.** iPhone: a full-screen cover, Cancel, "Plan today" and Done at the top (Cancel is not in the mockup yet); Stint's latest words large (21 pt semibold) with your last words above them in soft text; the day's timeline from the day's start to its end, with a dashed "Day ends" line; at the bottom the voice level, Listening or Speaking, Mute and Type. Mac: in the window, the timeline in the middle column and the conversation as a thread on the right, latest at the bottom.
+
+**Flow.** Opened by the morning ping, Plan my day, or Speak.
+1. "Morning. What do you want to get done today? Ramble, I'm listening." (Mid-day: "What's changed?")
+2. After the ramble: the tasks it heard, then "You also have Book the dentist and Renew domain. Any of those today?"
+3. "What do you want to start with?" The answer appears on the timeline at once, at the plan's start, with a suggested length.
+4. "Invoice December took about 50 minutes last time. An hour?" The block stretches to the length agreed.
+5. It carries on through the tasks, asks when lunch is ("45 minutes, like usual?" once there is a usual), and places it.
+6. Too much: "Tidy receipts would run to 17:45, past 17:00. Shorten it, or work later today?" The block shows past the Day ends line, its bottom edge dashed.
+7. Done: "6h 15m of work, finishing at 16:00. Start Invoice December now?" with Start and Not yet.
+You can drag blocks while it talks; it sees the change and says so in a few words.
+
+**How it works.**
+- A new edge function, `plan-day`, calls Claude with the conversation so far, the day's plan as it stands (blocks, breaks, day start and end, now), open tasks, groups, and for each task title seen before its usual length (median focused minutes of its past stints).
+- Claude answers with words to say and a list of changes: add task (title, group guess), place (task, start, minutes), set length, remove, add break (start, minutes), set day (start, end). The app applies each change to the timeline as it arrives, then speaks the words.
+- Changes are ordinary planned blocks (`planned_at`, `estimate_min`) and `day_plan` rows: nothing is saved that dragging couldn't save. Done keeps them; Cancel puts the day back as it was when the conversation opened.
+- Speech in: the on-device recogniser Speak already uses; a pause of about 1.2 s ends your turn. Speech out: the system voice; a tap stops it and listens.
+- Same model as `parse-tasks` to start; switch if answers are slow or poor. No key: the function returns 503 and the app says planning by talking is unavailable.
+
+**`day_plan`** (synced, one row per user and day): `day` (date), `starts_at`, `ends_at` (today's hours; absent = the Setting), `breaks` (jsonb list of start and minutes, each named, Lunch by default). Replaces the phone-only DayPlan. Break blocks are grey, labelled, draggable like tasks; when one starts, tracking goes on break (the existing break), and ends with it.
+
+**Settings.** Workday, 09:00 to 17:00 by default (Settings › Reminders gains Workday).
+
+## 5. Stage 4: nudges and check-ins
 - At a block's `planned_at`: iPhone local notification, Mac menu bar banner: "Invoice December, planned for now", with **Start** (switches if something is running). Ignored, nothing changes.
 - Rescheduled whenever `planned_at` changes or syncs; one nudge per block; none for blocks planned in the past.
+- **Check-in** at the end of a block that is running: "Invoice December's time is up. Write the outline is next, at 10:00." Done (marks it done and starts the next block), 15 more (stretches this block; later blocks stay, per decision 8), Talk (opens the conversation: "How much longer? 20 minutes means Write the outline starts at 10:20 … or we can shorten it."; nothing moves until you say). In the app, the same three on the dial.
 
 ## 6. Tests
 - Core: Credit vectors for each move kind, overlaps, undo, group-follows-task, taskless old stints. Same vectors in pgTAP.
 - Timeline push rules (pure): stretch into a neighbour, cover it, shrink back while dragging restores it, snapping.
 - Undo: every gesture undoes to identical credited totals.
 - Planning: missed block returns to Not planned; overlap layout; nudge scheduling on change and sync.
+- Conversation: `plan-day` with recorded transcripts and a fixed plan state gives changes that apply cleanly (Deno tests with a stubbed Claude, like parse-tasks); the app applies a change list to a plan (pure, Core); Cancel restores the opening plan; too-much detection; day start rule (decision 43).
+- Check-ins: Done starts the next block; 15 more stretches only this block.
 - Mac UI tests per the existing harness (alt bundle id); iPhone on simulator, then hardware.
 
 ## 7. Limits
@@ -118,3 +175,4 @@ Day screen, iPhone and Mac (mockups: boards A/B and 1 to 5).
 - Storage keeps "project" names.
 - A Mac stint with no input is still marked idle; Count it fixes it after the fact (decision 25 prevents it later).
 - Moves on a running stint: none, as today; only its start moves.
+- Planning by talking needs a connection and Claude; its cost has no per-user cap yet (as parse-tasks).
