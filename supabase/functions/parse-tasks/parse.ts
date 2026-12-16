@@ -1,4 +1,5 @@
 import { role } from "../_shared/auth.ts";
+import { json, pastOk, validNow } from "../_shared/wire.ts";
 export const MAX_TRANSCRIPT = 4000; // Unicode scalars; the apps count the same way
 export type Project = { id: string; name: string };
 export type Card = { id: string; title: string; project_id: string | null };
@@ -18,28 +19,14 @@ export type ParsedTask = {
 };
 export type Caller = (transcript: string, projects: Project[], board?: Card[], now?: string) => Promise<unknown>;
 
-const WIRE = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/;
-/** Day number and minute, read as if UTC: only dates and differences are compared. null unless a real date and time. */
-function wire(s: unknown): { day: number; min: number } | null {
-  const m = typeof s === "string" ? WIRE.exec(s) : null;
-  if (!m) return null;
-  const [y, mo, d, h, mi] = m.slice(1).map(Number);
-  const t = Date.UTC(y, mo - 1, d, h, mi), back = new Date(t);
-  if (h > 23 || mi > 59 || back.getUTCDate() !== d || back.getUTCMonth() !== mo - 1) return null;
-  return { day: Math.floor(t / 86_400_000), min: t / 60_000 };
-}
-export const validNow = (s: unknown): s is string => wire(s) !== null;
+export { validNow };
 
 /** Kept only when both ends are on `now`'s date or the day before, the same date, end after start, at most 12 h. */
 function past(o: Record<string, unknown>, now: string) {
-  const f = wire(o.past_from), t = wire(o.past_to), n = wire(now)!;
-  const ok = f && t && f.day === t.day && (f.day === n.day ? f.min < n.min : f.day === n.day - 1) && t.min > f.min && t.min - f.min <= 720;
-  return ok ? { past_from: o.past_from as string, past_to: o.past_to as string, past_guessed: o.past_guessed === true }
+  return pastOk(o.past_from, o.past_to, now)
+    ? { past_from: o.past_from as string, past_to: o.past_to as string, past_guessed: o.past_guessed === true }
     : { past_from: null, past_to: null, past_guessed: false };
 }
-
-const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 /** Keeps well-formed tasks: non-empty title, known project or null (else a suggested new project name or null), whole-minute estimate 1–1440 or null. */
 export function clean(raw: unknown, projects: Project[], board?: Card[], now?: string): ParsedTask[] {
