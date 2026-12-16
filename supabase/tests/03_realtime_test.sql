@@ -5,7 +5,7 @@ select has_column('public', 'time_move', 'server_updated_at', 'moves carry a ser
 select is(
   (select array_agg(tablename::text order by tablename) from pg_publication_tables
     where pubname = 'supabase_realtime' and schemaname = 'public'),
-  array['goal_result','point_event','project','project_allow','session','session_command','task','time_move','treat'],
+  array['day_plan','goal_result','point_event','project','project_allow','session','session_command','task','time_move','treat'],
   'user tables are published for realtime');
 select * from finish();
 rollback;

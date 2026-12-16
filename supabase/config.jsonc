@@ -474,6 +474,7 @@
     // role() in _shared/auth.ts trusts the JWT payload only because the gateway verifies the signature.
     // Never set these to false.
     "parse-tasks": { "verify_jwt": true },
+    "plan-day": { "verify_jwt": true },
     "push-activity": { "verify_jwt": true },
   },
 
