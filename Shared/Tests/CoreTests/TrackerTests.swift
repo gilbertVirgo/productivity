@@ -5,8 +5,8 @@ import Testing
 @Suite struct TrackerTests {
     let utc = PeriodCalendar(timeZone: TimeZone(identifier: "UTC")!)
     let t0 = ISO8601DateFormatter().date(from: "2026-11-26T10:00:00Z")!
-    let a = TrackedProject(id: UUID(), allowlist: Allowlist(entries: [AllowEntry(.app, "com.microsoft.VSCode")], ownBundleID: "dev.stint.mac"))
-    let b = TrackedProject(id: UUID(), allowlist: Allowlist(entries: [AllowEntry(.domain, "figma.com")], ownBundleID: "dev.stint.mac"))
+    let a = TrackedTask(id: UUID(), allowlist: Allowlist(entries: [AllowEntry(.app, "com.microsoft.VSCode")], ownBundleID: "dev.stint.mac"))
+    let b = TrackedTask(id: UUID(), allowlist: Allowlist(entries: [AllowEntry(.domain, "figma.com")], ownBundleID: "dev.stint.mac"))
 
     func ended(_ out: [Tracker.Output]) -> [StretchResult] {
         out.compactMap { if case let .ended(r) = $0 { r } else { nil } }
@@ -14,12 +14,12 @@ import Testing
 
     @Test func switchEndsTheOldStretchAndStartsTheNext() {
         var t = Tracker(calendar: utc)
-        #expect(t.switchTo(a, at: t0) == [.started(projectID: a.id, at: t0)])
+        #expect(t.switchTo(a, at: t0) == [.started(taskID: a.id, at: t0)])
         let out = t.switchTo(b, at: t0 + 120)
         let r = ended(out)
-        #expect(r.count == 1 && r[0].projectID == a.id && r[0].end == .switched && r[0].endedAt == t0 + 120)
+        #expect(r.count == 1 && r[0].taskID == a.id && r[0].end == .switched && r[0].endedAt == t0 + 120)
         #expect(r[0].totals.focusedSec == 120)
-        #expect(out.last == .started(projectID: b.id, at: t0 + 120))
+        #expect(out.last == .started(taskID: b.id, at: t0 + 120))
         #expect(t.currentID == b.id && t.previousID == a.id)
     }
 
@@ -55,7 +55,7 @@ import Testing
         let out = t.tick(at: midnight + 300)
         #expect(ended(out).first?.endedAt == midnight)
         #expect(ended(out).first?.end == .switched)
-        #expect(out.contains(.started(projectID: a.id, at: midnight)))
+        #expect(out.contains(.started(taskID: a.id, at: midnight)))
         #expect(t.engine?.startedAt == midnight && t.previousID == nil)
     }
 
@@ -145,4 +145,15 @@ import Testing
         let out = t.tick(at: midnight + 60)
         #expect(!out.contains { if case .offTaskStarted = $0 { true } else { false } } && !t.isOffTask)
     }
+
+    @Test func aTaskWithNoGroupIsNeverOffTaskButGoesIdle() { // spec 2026-12-15 §2.6
+        var t = Tracker(calendar: utc)
+        _ = t.switchTo(TrackedTask(id: UUID(), allowlist: nil), at: t0)
+        _ = t.observe(bundleID: "com.apple.Music", host: nil, at: t0 + 1)
+        _ = t.tick(at: t0 + 600)
+        #expect(!t.isOffTask)
+        _ = t.setIdle(true, at: t0 + 600)
+        #expect(ended(t.stop(at: t0 + 900))[0].totals == SessionTotals(focusedSec: 600, idleSec: 300))
+    }
 }
+

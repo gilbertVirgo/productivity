@@ -38,10 +38,10 @@ import Foundation
         #expect(VoiceTasks.fallback(String(repeating: "x", count: 500))[0].title.count == 200)
     }
 
-    @Test func canSaveNeedsACheckedTaskAndProjectsOnEveryCheckedTask() {
+    @Test func canSaveNeedsACheckedTaskWithATitle() { // a group is optional (spec 2026-12-15 §2.3)
         var d = VoiceTasks.drafts([ParsedTask(title: "A", projectID: a, estimateMin: nil, estimateGuessed: false),
                                    ParsedTask(title: "B", projectID: nil, estimateMin: nil, estimateGuessed: false)], projectIDs: [a])
-        #expect(!VoiceTasks.canSave(d))              // B has no project
+        #expect(VoiceTasks.canSave(d))               // B has no group: fine
         d[1].checked = false
         #expect(VoiceTasks.canSave(d) && VoiceTasks.checkedCount(d) == 1)
         d[0].title = "  "
@@ -57,8 +57,6 @@ import Foundation
                                   projectIDs: [a])
         #expect(d.map(\.newProject) == ["Acme", nil])
         #expect(VoiceTasks.canSave(d))
-        d[0].newProject = "  "
-        #expect(!VoiceTasks.canSave(d))
     }
 
     func london() -> Calendar { var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "Europe/London")!; return c }

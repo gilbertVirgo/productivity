@@ -68,7 +68,7 @@ public enum VoiceTasks {
         return .success(t)
     }
 
-    /// Projects the phone or Mac doesn't know become "Choose project", or the suggested new project.
+    /// Groups the phone or Mac doesn't know become no group, or the suggested new group.
     public static func drafts(_ parsed: [ParsedTask], projectIDs: Set<UUID>, calendar: Calendar = .current) -> [DraftTask] {
         parsed.compactMap { p in
             let range = past(p.pastFrom, p.pastTo, calendar: calendar)
@@ -115,8 +115,6 @@ public enum VoiceTasks {
 
     public static func canSave(_ drafts: [DraftTask]) -> Bool {
         let checked = drafts.filter(\.checked)
-        return !checked.isEmpty && checked.allSatisfy {
-            ($0.projectID != nil || newProjectName($0) != nil) && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+        return !checked.isEmpty && checked.allSatisfy { !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } // a group is optional
     }
 }

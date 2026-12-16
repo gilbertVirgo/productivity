@@ -71,7 +71,7 @@ import Testing
             }
             let parts = Credit.parts(s, moves: moves)
             let sum = parts.reduce(SessionTotals()) { $0 + $1.totals }
-            let split = Credit.segments(project: P, start: s.start, end: s.end, moves: moves).count > 1
+            let split = Credit.isSplit(task: nil, project: P, start: s.start, end: s.end, moves: moves)
             #expect(sum == (split ? sessionTotals(start: Credit.date(Credit.ms(s.start)), end: Credit.date(Credit.ms(s.end)), events: ev) : s.totals))
             #expect(parts.allSatisfy { [$0.totals.focusedSec, $0.totals.breakSec, $0.totals.idleSec, $0.totals.offtaskSec, $0.totals.sleepSec].allSatisfy { $0 >= 0 } })
             #expect(zip(parts, parts.dropFirst()).allSatisfy { $0.end <= $1.start })
@@ -79,6 +79,38 @@ import Testing
             let back = Move(fromProject: P, toProject: P, start: s.start, end: s.end, createdAt: t0 + 1)
             #expect(Credit.parts(s, moves: moves + [back]).map(\.projectID) == [P])
         }
+    }
+}
+
+extension Credit { // stints with no task: groups never asked
+    static func parts(_ r: Recorded, moves: [Move]) -> [Part] { parts(r, moves: moves, group: { _ in nil }) }
+}
+
+@Suite struct MoveKindsTests: MoveCases {
+    @Test func aRemovalWithoutEventsShowsWhole() { // R1
+        var s = tstint(20, 1); s.events = nil
+        let p = Credit.parts(s, moves: [km(20, .remove, "09:00:00.000", "09:30:00.000")], group: { groups[$0] })
+        #expect(p.count == 1 && p[0].taskID == T(1) && p[0].projectID == P && p[0].totals == s.totals && !p[0].exact)
+        #expect(Credit.parts(s, moves: [km(20, .remove, "08:40:00.000", "09:52:00.000")], group: { groups[$0] }).isEmpty) // all of it: none
+    }
+
+    @Test func cancellingWhatIsntThereDoesNothing() {
+        let m = [km(17, .task, "09:00:00.000", "09:30:00.000", task: 2)]
+        #expect(told(tstint(17, 1), m + [km(17, .cancel, "09:00:00.000", "09:30:00.000", cancels: UUID())]) == told(tstint(17, 1), m))
+        #expect(told(tstint(17, 1), m + [km(17, .cancel, "09:00:00.000", "09:30:00.000", cancels: m[0].id)]) == told(tstint(17, 1), []))
+    }
+
+    @Test func aTaskMoveOverAWholeStintNeedsNoEvents() {
+        var s = tstint(17, 1); s.events = nil
+        let p = Credit.parts(s, moves: [km(17, .task, "08:40:00.000", "09:52:00.000", task: 2)], group: { groups[$0] })
+        #expect(p.map(\.taskID) == [T(2)] && p[0].projectID == F && p[0].totals == s.totals)
+    }
+
+    @Test func undoGivesBackTheSameTotals() { // spec §6: every gesture undoes to identical credited totals
+        let before = [km(17, .task, "08:40:00.000", "09:20:00.000", task: 2)]
+        let gesture = [km(17, .task, "09:00:00.000", "09:40:00.000", "10:01:00.000", task: 4), km(17, .remove, "09:40:00.000", "09:52:00.000", "10:01:00.000")]
+        let undo = gesture.map { km(17, .cancel, "08:40:00.000", "09:52:00.000", "10:02:00.000", cancels: $0.id) }
+        #expect(told(tstint(17, 1, idle: true), before + gesture + undo) == told(tstint(17, 1, idle: true), before))
     }
 }
 

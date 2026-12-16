@@ -29,6 +29,15 @@ import Foundation
         #expect(s.todayFocusedSec == 2400 && s.todayGoalSec == 10800 && s.pointsToday == 42)
     }
 
+    @Test func timeWithNoGroupIsItsOwnLine() { // spec 2026-12-15 decision 14
+        let s = WidgetSnapshot.build(projects: projects, sessions: [
+            SessionSummary(projectID: nil, startedAt: date("2026-11-24T09:00:00Z"), focusedSec: 900, breakSec: 0),
+        ], pointsToday: 0, now: now, calendar: cal)
+        #expect(s.lines.map(\.name) == ["Alpha", "Beta", "No group"] && s.lines.last?.weekFocusedSec == 900)
+        #expect(s.todayFocusedSec == 900)
+        #expect(build().lines.count == 2) // none: no line
+    }
+
     @Test func startPicksMostTimeLeft() {
         #expect(build().startProjectID == a)          // Alpha 5400 s left, Beta 3000 s
         #expect(build(7200, 0).startProjectID == b)   // Alpha met

@@ -26,6 +26,9 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         }
     }
 
+    /// The "No group" line's id, name and colour (spec 2026-12-15 decision 14).
+    public static let noGroup = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!, noGroupName = "No group", noGroupColor = "#8E8E93"
+
     public var generatedAt: Date
     public var lines: [Line]
     public var pointsToday: Int
@@ -51,7 +54,10 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
     public static func build(projects: [ProjectGoals], sessions: [SessionSummary], pointsToday: Int,
                              now: Date, calendar: PeriodCalendar) -> WidgetSnapshot {
         let day = calendar.dayInterval(containing: now), week = calendar.weekInterval(containing: now)
-        let lines = projects.map { p in
+        let sessions = sessions.map { s -> SessionSummary in var s = s; s.projectID = s.projectID ?? noGroup; return s }
+        let loose = focusedSec(sessions, projectID: noGroup, in: week) > 0
+            ? [ProjectGoals(id: noGroup, name: noGroupName, colorHex: noGroupColor, weeklyHoursGoal: nil, dailyHoursGoal: nil, dailyGoalDays: [])] : []
+        let lines = (projects + loose).map { p in
             var l = Line(id: p.id, name: p.name, colorHex: p.colorHex,
                          weekFocusedSec: focusedSec(sessions, projectID: p.id, in: week),
                          weeklyGoalSec: sec(p.weeklyHoursGoal),
