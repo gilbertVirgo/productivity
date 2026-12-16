@@ -89,8 +89,8 @@ import Core
         var truth: [(stint: StretchResult, merged: Bool)] = [], merging = false
         /// Stops of `truth` that the merge took back: the stint went on (AppState.goOn).
         var wentOn: Set<Int> = []
-        func tracked(_ id: UUID) -> TrackedProject {
-            TrackedProject(id: id, allowlist: Allowlist(entries: [], ownBundleID: "x"), offMac: id == AddedSyncFuzzTests.projects[2])
+        func tracked(_ id: UUID) -> TrackedTask {
+            TrackedTask(id: id, allowlist: Allowlist(entries: [], ownBundleID: "x"), offMac: id == AddedSyncFuzzTests.projects[2])
         }
         func apply(_ out: [Tracker.Output], now: Date) throws {
             for o in out {
@@ -100,7 +100,7 @@ import Core
                     guard let rec = record else { continue }
                     try Ledger.closeStretch(ctx, record: rec, result: r, day: AddedSyncFuzzTests.cal.dayInterval(containing: r.startedAt), allowanceSec: 3600, now: now)
                     record = nil
-                case let .started(id, at): record = try Ledger.openStretch(ctx, projectID: id, startedAt: at)
+                case let .started(id, at): record = try Ledger.openStretch(ctx, projectID: id, startedAt: at) // old stints: on projects
                 default: break
                 }
             }
@@ -114,7 +114,7 @@ import Core
         func stop(_ now: Date) throws {
             if tracker.isTracking { try apply(tracker.stop(at: now), now: now) }
             else if let p = phone { // stopPhone
-                let m = try Ledger.openStretch(ctx, projectID: p.projectID, startedAt: now)
+                let m = try Ledger.openStretch(ctx, taskID: nil, projectID: p.projectID, startedAt: now)
                 m.endedAt = m.startedAt; m.endKind = StretchEnd.stopped.rawValue
                 try ctx.save(); try refreshPhone(now)
             }
@@ -152,7 +152,7 @@ import Core
                 else { try apply(out, now: now); try switchTo(y.project, at: now, now: now) }
             }
             _ = try trim(recorded(now, sure: true), now: now)
-            if attended, let p = phone, now.timeIntervalSince(p.startedAt) < 60, p.events.isEmpty { try switchTo(p.projectID, at: p.startedAt, now: now) }
+            if attended, let p = phone, let pid = p.projectID, now.timeIntervalSince(p.startedAt) < 60, p.events.isEmpty { try switchTo(pid, at: p.startedAt, now: now) }
         }
     }
 
@@ -241,11 +241,11 @@ import Core
                 case ..<5: try mac.stop(now); note("mac stop")
                 case ..<7.5: try mac.apply(mac.tracker.setAsleep(true, at: now), now: now); mac.asleep = true; note("mac sleeps"); if rnd.flip(0.5) { try mac.push() }
                 case ..<8.5: let on = !(mac.tracker.engine?.idle ?? false); try mac.apply(mac.tracker.setIdle(on, at: now), now: now); note("mac idle \(on)")
-                default: if let r = mac.phone { try mac.switchTo(r.projectID, at: now, now: now); note("mac continue here") }
+                default: if let r = mac.phone, let p = r.projectID { try mac.switchTo(p, at: now, now: now); note("mac continue here") }
                 }
             } else {
                 switch rnd.upTo(10) {
-                case ..<4: try phone.act(.switchTo(projectID: p), now); note("phone switch")
+                case ..<4: try phone.act(.switchTo(taskID: p), now); note("phone switch")
                 case ..<7: try phone.act(.stop, now); note("phone stop")
                 case ..<8.5: try phone.act(.breakStart, now); note("phone break")
                 default: try phone.act(.breakEnd, now); note("phone resume")
@@ -275,7 +275,7 @@ import Core
             for _ in 0..<Int(1 + rnd.upTo(4)) {
                 now += 1 + 1800 * rnd.unit()
                 let stop = rnd.flip(0.5)
-                try phone.act(stop ? .stop : .switchTo(projectID: p()), now); note(stop ? "phone stop" : "phone switch")
+                try phone.act(stop ? .stop : .switchTo(taskID: p()), now); note(stop ? "phone stop" : "phone switch")
                 if stop { // added in the gap, before the phone goes on, in whole seconds as the forms give it
                     func s(_ d: Date) -> Date { Date(timeIntervalSinceReferenceDate: d.timeIntervalSinceReferenceDate.rounded()) }
                     let from = s(now + 30 + 300 * rnd.unit()); now = from + 60 + 1800 * rnd.unit()
@@ -286,7 +286,7 @@ import Core
                 if rnd.flip(0.5) { for _ in 0..<5 { now += 1; try phoneSync() } }
             }
             if rnd.flip(0.5) { // still on the phone: one stint, then the next
-                for _ in 0..<2 { now += 1 + 1800 * rnd.unit(); try phone.act(.switchTo(projectID: p()), now); note("phone switch") }
+                for _ in 0..<2 { now += 1 + 1800 * rnd.unit(); try phone.act(.switchTo(taskID: p()), now); note("phone switch") }
                 for _ in 0..<5 { now += 1; try phoneSync() }
             }
             now += rnd.flip(0.7) ? 1 + 3600 * rnd.unit() : 86400 * (1 + rnd.unit())

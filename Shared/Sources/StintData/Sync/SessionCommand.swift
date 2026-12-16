@@ -1,7 +1,8 @@
 import Foundation
 
 public enum SessionCommand: Equatable, Sendable {
-    case switchTo(projectID: UUID)
+    /// Track this task (spec 2026-12-15 §2.2).
+    case switchTo(taskID: UUID)
     case stop
     case breakStart, breakEnd
     /// A kind from a phone that predates switch-first tracking; the Mac rejects it.
@@ -11,7 +12,8 @@ public enum SessionCommand: Equatable, Sendable {
 
     public static func parse(kind: String, payload: [String: String]) -> SessionCommand? {
         switch kind {
-        case "switch": return payload["project_id"].flatMap(UUID.init(uuidString:)).map { .switchTo(projectID: $0) }
+        // A switch to a project comes from a phone that predates task-first tracking.
+        case "switch": return payload["task_id"].flatMap(UUID.init(uuidString:)).map { .switchTo(taskID: $0) } ?? (payload["project_id"] == nil ? nil : .legacy)
         case "stop": return .stop
         case "break_start": return .breakStart
         case "break_end": return .breakEnd
@@ -25,7 +27,7 @@ public extension SessionCommand {
     /// Wire form for a `session_command` row; `parse` is its inverse. `.legacy` is never sent.
     var wire: (kind: String, payload: [String: String]) {
         switch self {
-        case let .switchTo(id): return ("switch", ["project_id": id.uuidString])
+        case let .switchTo(id): return ("switch", ["task_id": id.uuidString])
         case .stop: return ("stop", [:])
         case .breakStart: return ("break_start", [:])
         case .breakEnd: return ("break_end", [:])

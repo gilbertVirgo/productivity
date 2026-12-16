@@ -83,7 +83,7 @@ import Core
                     // (over the whole stint: segments snap to the edges they are given)
                     let lo = Credit.ms(max(range.start, row.start)), hi = Credit.ms(min(range.end, row.end)), id = row.sessionID
                     let st = try #require(try c.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })).first)
-                    let segs = Credit.segments(project: st.projectID, start: st.startedAt, end: st.endedAt!, moves: Ledger.moves(c))
+                    let segs = Credit.segments(project: st.projectID!, start: st.startedAt, end: st.endedAt!, moves: Ledger.moves(c))
                     #expect(segs.filter { $0.start < hi && $0.end > lo }.allSatisfy { $0.project == to }, "seed \(seed) case \(n): \(lo)-\(hi) \(segs)")
                     checked += 1
                 }

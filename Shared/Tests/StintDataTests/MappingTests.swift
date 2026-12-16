@@ -24,6 +24,19 @@ import Core
         #expect(j["daily_goal_days"] as? [Int] == [1, 2, 3, 4, 5])
     }
 
+    @Test func aTaskWithNoGroupSendsNullAndComesBack() throws { // spec 2026-12-15 §2.3
+        let c = try ctx(), p = Project(name: "A"), t = TaskItem(title: "")
+        c.insert(p); c.insert(t)
+        let row = try #require(Mapping.row(t, userID: uid))
+        #expect(try json(row)["project_id"] is NSNull) // moving a task out of its group must clear it on the server
+        t.project = p
+        var back = try #require(Mapping.row(t, userID: uid)); back.projectID = nil; back.updatedAt = .now + 1
+        _ = Mapping.apply(back, to: t)
+        #expect(t.project == nil)
+        let fresh = try #require(Mapping.insert(TaskRow(id: UUID(), userID: uid, updatedAt: .now, projectID: nil, title: "x", estimateMin: nil, estimateGuessed: false, doneAt: nil, source: "manual", sort: 0), in: c))
+        #expect(fresh.project == nil)
+    }
+
     @Test func roundTripAndServerUpdatedAtNeverEncoded() throws {
         let p = Project(name: "A", now: Date(timeIntervalSince1970: 1_800_000_000.123))
         p.archivedAt = Date(timeIntervalSince1970: 1_800_000_100.5)

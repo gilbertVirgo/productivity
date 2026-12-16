@@ -19,13 +19,21 @@ public enum Ledger {
         try ctx.save()
     }
 
-    private static func projectName(_ ctx: ModelContext, _ id: UUID) -> String {
-        (try? ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.id == id })))?.first?.name ?? ""
+    public static func task(_ ctx: ModelContext, _ id: UUID?) -> TaskItem? {
+        guard let id else { return nil }
+        return (try? ctx.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { $0.id == id })))?.first
     }
 
-    /// Opens a stretch (spec 2026-11-26 §3): no planned length (stored as 0, sent as null), no allowlist snapshot.
-    public static func openStretch(_ ctx: ModelContext, projectID: UUID, startedAt: Date) throws -> SessionRecord {
-        let r = SessionRecord(projectID: projectID, firstTaskID: nil, plannedMin: 0, startedAt: startedAt, allowData: Data("[]".utf8))
+    /// Each task's current group, for `Credit.parts` (spec 2026-12-15 §2.2). Tasks not here yet have none.
+    public static func groups(_ ctx: ModelContext) -> (UUID) -> UUID? {
+        let byTask = Dictionary(((try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? []).map { ($0.id, $0.project?.id) }, uniquingKeysWith: { a, _ in a })
+        return { byTask[$0] ?? nil }
+    }
+
+    /// Opens a stretch on a task (spec 2026-11-26 §3, 2026-12-15 §2.2): no project, no planned length (stored as 0, sent as null),
+    /// no allowlist snapshot. `projectID` only for a marker that stands for an old stint.
+    public static func openStretch(_ ctx: ModelContext, taskID: UUID?, projectID: UUID? = nil, startedAt: Date) throws -> SessionRecord {
+        let r = SessionRecord(projectID: projectID, firstTaskID: taskID, plannedMin: 0, startedAt: startedAt, allowData: Data("[]".utf8))
         ctx.insert(r)
         try ctx.save()
         return r
@@ -59,7 +67,7 @@ public enum Ledger {
         }
         let lines = dayPoints(today: today, allowanceSec: allowanceSec, written: written)
         let at = min(result.endedAt, end.addingTimeInterval(-1)) // a midnight split ends at the next day's first second
-        let note = projectName(ctx, record.projectID)
+        let note = task(ctx, record.firstTaskID)?.project?.name ?? ""
         for l in lines { ctx.insert(PointEvent(at: at, delta: l.delta, kind: l.kind.rawValue, refID: record.id, note: note)) }
         try ctx.save()
         return lines
@@ -75,7 +83,7 @@ public enum Ledger {
         for r in open {
             let end = r.updatedAt
             let events = (dec(r.eventsData) as [SessionEvent]).filter { $0.at <= end }
-            let result = StretchResult(projectID: r.projectID, startedAt: r.startedAt, endedAt: end, end: .stopped,
+            let result = StretchResult(taskID: r.firstTaskID ?? r.id, startedAt: r.startedAt, endedAt: end, end: .stopped,
                                        events: events, totals: sessionTotals(start: r.startedAt, end: end, events: events))
             do {
                 try closeStretch(ctx, record: r, result: result, day: cal.dayInterval(containing: r.startedAt),

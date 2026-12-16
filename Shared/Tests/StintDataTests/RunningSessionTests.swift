@@ -12,7 +12,7 @@ import Core
 
     @Test func summaryExcludesBreakFromFocus() {
         let r = make([SessionEvent(.breakStart, at: at(300)), SessionEvent(.breakEnd, at: at(420))])
-        #expect(r.summary(at: at(600)).focusedSec == 480 && r.summary(at: at(600)).breakSec == 120)
+        #expect(r.summary(at: at(600), group: { _ in nil }).focusedSec == 480 && r.summary(at: at(600), group: { _ in nil }).breakSec == 120)
         #expect(!r.onBreak)
     }
 
@@ -39,7 +39,14 @@ import Core
     @Test func totalsRowDecodesNullEnd() throws {
         let json = #"[{"session_id":"\#(UUID())","project_id":"\#(UUID())","started_at":"2026-11-24T09:00:00+00:00","ended_at":null,"focused_sec":60,"break_sec":0}]"#
         let rows = try SyncCoding.decoder.decode([SessionTotalsRow].self, from: Data(json.utf8))
-        #expect(rows.first?.endedAt == nil && rows.first?.summary.focusedSec == 60)
+        #expect(rows.first?.endedAt == nil && rows.first?.focusedSec == 60 && rows.first?.firstTaskID == nil) // an older view has no first_task_id
+    }
+
+    @Test func aStintsGroupIsItsTasks() { // spec 2026-12-15 §2.2
+        let task = UUID(), group = UUID()
+        let r = RunningSession(id: UUID(), projectID: nil, firstTaskID: task, startedAt: start, lastSeen: at(600), events: [])
+        #expect(r.summary(at: at(60), group: { $0 == task ? group : nil }).projectID == group)
+        #expect(r.summary(at: at(60), group: { _ in nil }).projectID == nil)
     }
 
     /// Read before the totals: a stint they list closed since is no longer running.

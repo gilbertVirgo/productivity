@@ -4,8 +4,8 @@ import Core
 
 /// A past row's task and the range to add for it (spec 2026-12-03).
 public struct PastTime: Equatable, Sendable {
-    public let taskID: UUID, projectID: UUID, span: DateInterval
-    public init(taskID: UUID, projectID: UUID, span: DateInterval) { self.taskID = taskID; self.projectID = projectID; self.span = span }
+    public let taskID: UUID, projectID: UUID?, span: DateInterval
+    public init(taskID: UUID, projectID: UUID?, span: DateInterval) { self.taskID = taskID; self.projectID = projectID; self.span = span }
 }
 
 /// Turning a ramble into today's plan (spec 2026-11-30 §4).
@@ -13,7 +13,7 @@ public struct PastTime: Equatable, Sendable {
 public enum DayPlanning {
     /// Active and Pending cards, in board order.
     public static func open(_ tasks: [TaskItem]) -> [TaskItem] {
-        tasks.filter { $0.deletedAt == nil && $0.state != .done && $0.project != nil && $0.project?.archivedAt == nil }
+        tasks.filter { $0.deletedAt == nil && $0.state != .done && $0.project?.archivedAt == nil }
             .sorted { ($0.state == .active ? 0 : 1, $0.sort, $0.createdAt) < ($1.state == .active ? 0 : 1, $1.sort, $1.createdAt) }
     }
 
@@ -49,7 +49,8 @@ public enum DayPlanning {
                 continue
             }
             let title = d.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !title.isEmpty, let p = d.projectID.flatMap({ byID[$0] }) else { continue }
+            let p = d.projectID.flatMap { byID[$0] }
+            guard !title.isEmpty, p != nil || d.projectID == nil else { continue }
             let t = TaskItem(title: title, estimateMin: d.estimateMin, estimateGuessed: d.estimateMin != nil && d.estimateGuessed,
                              source: "voice", now: now)
             ctx.insert(t)
@@ -77,12 +78,13 @@ public enum DayPlanning {
                 t = c
             } else {
                 let title = d.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !title.isEmpty, let p = d.projectID.flatMap({ byID[$0] }) else { continue }
+                let p = d.projectID.flatMap { byID[$0] }
+                guard !title.isEmpty, p != nil || d.projectID == nil else { continue }
                 t = TaskItem(title: title, source: "voice", now: now)
                 ctx.insert(t); t.project = p
             }
             t.doneAt = min(span.end, now); t.updatedAt = now
-            if let pid = t.project?.id { out.append(PastTime(taskID: t.id, projectID: pid, span: span)) }
+            out.append(PastTime(taskID: t.id, projectID: t.project?.id, span: span))
         }
         try ctx.save()
         return out
@@ -91,7 +93,7 @@ public enum DayPlanning {
     /// The plan's live cards, in plan order.
     public static func tasks(_ plan: DayPlan, in all: [TaskItem]) -> [TaskItem] {
         let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        return plan.taskIDs.compactMap { byID[$0] }.filter { $0.deletedAt == nil && $0.project != nil && $0.project?.archivedAt == nil }
+        return plan.taskIDs.compactMap { byID[$0] }.filter { $0.deletedAt == nil && $0.project?.archivedAt == nil }
     }
 }
 
@@ -154,9 +156,9 @@ public struct Rundown {
     public static func make(done: [TaskItem], lines: [WidgetSnapshot.Line]) -> Rundown {
         var groups = lines.map { Group(id: $0.id, name: $0.name, colorHex: $0.colorHex, sec: $0.todayFocusedSec, tasks: []) }
         for t in done {
-            guard let p = t.project else { continue }
-            if let i = groups.firstIndex(where: { $0.id == p.id }) { groups[i].tasks.append(t.title) }
-            else { groups.append(Group(id: p.id, name: p.name, colorHex: p.colorHex, sec: 0, tasks: [t.title])) }
+            let id = t.project?.id ?? WidgetSnapshot.noGroup
+            if let i = groups.firstIndex(where: { $0.id == id }) { groups[i].tasks.append(t.shownTitle) }
+            else { groups.append(Group(id: id, name: t.project?.name ?? WidgetSnapshot.noGroupName, colorHex: t.project?.colorHex ?? WidgetSnapshot.noGroupColor, sec: 0, tasks: [t.shownTitle])) }
         }
         groups = groups.filter { $0.sec >= 60 || !$0.tasks.isEmpty }.sorted { ($1.sec, $0.name) < ($0.sec, $1.name) }
         var room = maxTasks
@@ -166,6 +168,6 @@ public struct Rundown {
         }
         groups = groups.filter { $0.sec >= 60 || !$0.tasks.isEmpty }
         return Rundown(totalSec: lines.reduce(0) { $0 + $1.todayFocusedSec }, doneCount: done.count, groups: groups,
-                       titles: done.prefix(maxTasks).map(\.title), more: max(0, done.count - maxTasks))
+                       titles: done.prefix(maxTasks).map(\.shownTitle), more: max(0, done.count - maxTasks))
     }
 }

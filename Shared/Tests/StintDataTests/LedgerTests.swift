@@ -60,7 +60,7 @@ import Core
         for _ in 0..<3 {
             let r = try Ledger.openStretch(ctx, projectID: p.id, startedAt: t)
             #expect(r.plannedMin == 0)
-            let res = StretchResult(projectID: p.id, startedAt: t, endedAt: t + 90, end: .switched, events: [],
+            let res = StretchResult(taskID: p.id, startedAt: t, endedAt: t + 90, end: .switched, events: [],
                                     totals: SessionTotals(focusedSec: 90))
             lines += try Ledger.closeStretch(ctx, record: r, result: res, day: day, allowanceSec: 3600, now: t + 90)
             #expect(r.endKind == "switched")
@@ -102,7 +102,7 @@ import Core
         let t0 = Date(timeIntervalSinceReferenceDate: 1_000_000)
         let day = DateInterval(start: t0 - 3600, end: t0 + 86_400)
         let a = try Ledger.openStretch(ctx, projectID: p.id, startedAt: t0)
-        let r = StretchResult(projectID: p.id, startedAt: t0, endedAt: t0 + 600, end: .switched, events: [],
+        let r = StretchResult(taskID: p.id, startedAt: t0, endedAt: t0 + 600, end: .switched, events: [],
                               totals: SessionTotals(focusedSec: 600))
         try Ledger.closeStretch(ctx, record: a, result: r, day: day, allowanceSec: 3600, now: t0 + 600)
         _ = try Ledger.openStretch(ctx, projectID: p.id, startedAt: t0 + 1000)
@@ -118,7 +118,7 @@ import Core
         let t0 = Date(timeIntervalSinceReferenceDate: 1_000_000)
         let day = DateInterval(start: t0 - 3600, end: t0 + 86_400)
         let rec = try Ledger.openStretch(ctx, projectID: p.id, startedAt: t0)
-        let r = StretchResult(projectID: p.id, startedAt: t0, endedAt: t0 + 600, end: .switched, events: [],
+        let r = StretchResult(taskID: p.id, startedAt: t0, endedAt: t0 + 600, end: .switched, events: [],
                               totals: SessionTotals(focusedSec: 600))
         try Ledger.closeStretch(ctx, record: rec, result: r, day: day, allowanceSec: 3600, now: t0 + 600)
         try Ledger.closeStretch(ctx, record: rec, result: r, day: day, allowanceSec: 3600, now: t0 + 700)
@@ -135,7 +135,7 @@ import Core
             try Ledger.checkpoint(ctx, record: r, events: [], allowAdded: [], at: t + 60)
             #expect(try Ledger.recoverOrphans(ctx, now: t + 90) == [r.id])
         } else {
-            let res = StretchResult(projectID: p.id, startedAt: t, endedAt: t + 60, end: .stopped, events: [], totals: sessionTotals(start: t, end: t + 60, events: []))
+            let res = StretchResult(taskID: p.id, startedAt: t, endedAt: t + 60, end: .stopped, events: [], totals: sessionTotals(start: t, end: t + 60, events: []))
             try Ledger.closeStretch(ctx, record: r, result: res, day: day, allowanceSec: 3600, now: t + 60)
         }
         let points = try ctx.fetch(FetchDescriptor<PointEvent>())

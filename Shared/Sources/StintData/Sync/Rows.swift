@@ -55,7 +55,7 @@ public struct ProjectAllowRow: Codable, Sendable, Equatable {
 }
 
 public struct TaskRow: Codable, Sendable, Equatable {
-    public var id: UUID, userID: UUID, updatedAt: Date, projectID: UUID
+    public var id: UUID, userID: UUID, updatedAt: Date, projectID: UUID?
     public var title: String
     public var estimateMin: Int?
     public var estimateGuessed: Bool
@@ -83,7 +83,7 @@ public struct TaskRow: Codable, Sendable, Equatable {
 }
 
 public struct SessionRow: Codable, Sendable, Equatable {
-    public var id: UUID, userID: UUID, createdAt: Date, updatedAt: Date, projectID: UUID
+    public var id: UUID, userID: UUID, createdAt: Date, updatedAt: Date, projectID: UUID?
     public var firstTaskID: UUID?
     public var plannedMin: Int?
     public var startedAt: Date
@@ -107,19 +107,22 @@ public struct SessionRow: Codable, Sendable, Equatable {
     }
 }
 
-/// A move of recorded time (migration 14). Never updated: pushed with ignoreDuplicates. `created_at` is the client's (rule 1).
+/// A move of recorded time (migrations 14, 17). Never updated: pushed with ignoreDuplicates. `created_at` is the client's (rule 1).
 public struct TimeMoveRow: Codable, Sendable, Equatable {
-    public var id: UUID, userID: UUID, fromProject: UUID, toProject: UUID
+    public var id: UUID, userID: UUID, kind: String = "project", fromProject: UUID?, toProject: UUID?
+    public var taskID: UUID? = nil, cancels: UUID? = nil
     public var startedAt: Date, endedAt: Date, createdAt: Date, updatedAt: Date
     public var serverUpdatedAt: Date? = nil
     enum CodingKeys: String, CodingKey {
-        case id, userID = "user_id", fromProject = "from_project", toProject = "to_project", startedAt = "started_at", endedAt = "ended_at"
+        case id, userID = "user_id", kind, fromProject = "from_project", toProject = "to_project", taskID = "task_id", cancels
+        case startedAt = "started_at", endedAt = "ended_at"
         case createdAt = "created_at", updatedAt = "updated_at", serverUpdatedAt = "server_updated_at"
     }
     public func encode(to e: Encoder) throws {
         var c = e.container(keyedBy: CodingKeys.self)
-        try c.encode(id, forKey: .id); try c.encode(userID, forKey: .userID)
+        try c.encode(id, forKey: .id); try c.encode(userID, forKey: .userID); try c.encode(kind, forKey: .kind)
         try c.encode(fromProject, forKey: .fromProject); try c.encode(toProject, forKey: .toProject)
+        try c.encode(taskID, forKey: .taskID); try c.encode(cancels, forKey: .cancels)
         try c.encode(startedAt, forKey: .startedAt); try c.encode(endedAt, forKey: .endedAt)
         try c.encode(createdAt, forKey: .createdAt); try c.encode(updatedAt, forKey: .updatedAt)
     }
@@ -249,21 +252,18 @@ public struct NewSessionCommandRow: Encodable, Sendable {
     enum CodingKeys: String, CodingKey { case id, userID = "user_id", kind, payload }
 }
 
-/// `session_totals` view row (read by the phone).
+/// `session_totals` view row (read by the phone). `projectID`: the recorded project (old stints); `firstTaskID`: the task.
 public struct SessionTotalsRow: Codable, Sendable, Equatable {
-    public var sessionID: UUID, projectID: UUID
+    public var sessionID: UUID, projectID: UUID?, firstTaskID: UUID?
     public var startedAt: Date, endedAt: Date?
     public var focusedSec: Int, breakSec: Int
     enum CodingKeys: String, CodingKey {
-        case sessionID = "session_id", projectID = "project_id", startedAt = "started_at", endedAt = "ended_at"
+        case sessionID = "session_id", projectID = "project_id", firstTaskID = "first_task_id", startedAt = "started_at", endedAt = "ended_at"
         case focusedSec = "focused_sec", breakSec = "break_sec"
     }
-    public init(sessionID: UUID, projectID: UUID, startedAt: Date, endedAt: Date?, focusedSec: Int, breakSec: Int) {
-        self.sessionID = sessionID; self.projectID = projectID; self.startedAt = startedAt; self.endedAt = endedAt
+    public init(sessionID: UUID, projectID: UUID?, firstTaskID: UUID? = nil, startedAt: Date, endedAt: Date?, focusedSec: Int, breakSec: Int) {
+        self.sessionID = sessionID; self.projectID = projectID; self.firstTaskID = firstTaskID; self.startedAt = startedAt; self.endedAt = endedAt
         self.focusedSec = focusedSec; self.breakSec = breakSec
-    }
-    public var summary: SessionSummary {
-        SessionSummary(projectID: projectID, startedAt: startedAt, focusedSec: focusedSec, breakSec: breakSec)
     }
 }
 

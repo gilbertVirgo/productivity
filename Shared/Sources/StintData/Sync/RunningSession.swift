@@ -3,7 +3,8 @@ import Core
 
 /// An open session as the phone sees it: the Mac's (the server row plus its events, as of the Mac's last checkpoint) or the phone's own.
 public struct RunningSession: Sendable, Equatable, Codable {
-    public var id: UUID, projectID: UUID, firstTaskID: UUID?
+    /// `projectID`: recorded project (old stints only); `firstTaskID`: its task.
+    public var id: UUID, projectID: UUID?, firstTaskID: UUID?
     public var startedAt: Date
     /// The row's `updated_at`: the Mac's last checkpoint (every ~15 s while running).
     public var lastSeen: Date
@@ -12,7 +13,7 @@ public struct RunningSession: Sendable, Equatable, Codable {
     public var device: String
     public var onPhone: Bool { device == Ledger.phone }
 
-    public init(id: UUID, projectID: UUID, firstTaskID: UUID?, startedAt: Date, lastSeen: Date, events: [SessionEvent],
+    public init(id: UUID, projectID: UUID?, firstTaskID: UUID?, startedAt: Date, lastSeen: Date, events: [SessionEvent],
                 device: String = Ledger.mac) {
         self.id = id; self.projectID = projectID; self.firstTaskID = firstTaskID
         self.startedAt = startedAt; self.lastSeen = lastSeen; self.events = events; self.device = device
@@ -30,9 +31,10 @@ public struct RunningSession: Sendable, Equatable, Codable {
     }
 
     public func totals(at now: Date) -> SessionTotals { sessionTotals(start: startedAt, end: now, events: events) }
-    public func summary(at now: Date) -> SessionSummary {
+    /// `group`: a task's current group (spec 2026-12-15 §2.2).
+    public func summary(at now: Date, group: (UUID) -> UUID?) -> SessionSummary {
         let t = totals(at: now)
-        return SessionSummary(projectID: projectID, startedAt: startedAt, focusedSec: t.focusedSec, breakSec: t.breakSec)
+        return SessionSummary(projectID: firstTaskID.map(group) ?? projectID, startedAt: startedAt, focusedSec: t.focusedSec, breakSec: t.breakSec)
     }
 
     /// Focused stretches up to `now`, or to the Mac's last checkpoint once it has gone quiet.
@@ -108,7 +110,7 @@ public struct SessionFeed: Codable, Sendable {
     /// A finished row as the parts see it; events only if read.
     public func recorded(_ r: SessionTotalsRow) -> Recorded? {
         guard let end = r.endedAt else { return nil }
-        return Recorded(id: r.sessionID, projectID: r.projectID, start: r.startedAt, end: end,
+        return Recorded(id: r.sessionID, projectID: r.projectID, taskID: r.firstTaskID, start: r.startedAt, end: end,
                         events: fetched[r.sessionID] == nil ? nil : SessionEvent.list(events.filter { $0.sessionID == r.sessionID }),
                         totals: SessionTotals(focusedSec: r.focusedSec, breakSec: r.breakSec))
     }

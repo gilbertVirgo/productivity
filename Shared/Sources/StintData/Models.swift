@@ -91,7 +91,9 @@ public extension Syncable {
     public var createdAt: Date
     public var updatedAt: Date
     public var syncedAt: Date? = nil
-    public var projectID: UUID
+    /// The project it was recorded under: old stints only, new ones write nil (spec 2026-12-15 §2.2).
+    public var projectID: UUID?
+    /// Its task. Every new stint has one.
     public var firstTaskID: UUID?
     public var plannedMin: Int
     public var startedAt: Date
@@ -111,7 +113,7 @@ public extension Syncable {
     /// Which device owns this row: only it changes the row (spec 2026-11-30 track from phone §3).
     public var device: String = "mac"
 
-    public init(projectID: UUID, firstTaskID: UUID?, plannedMin: Int, startedAt: Date, allowData: Data) {
+    public init(projectID: UUID?, firstTaskID: UUID?, plannedMin: Int, startedAt: Date, allowData: Data) {
         id = UUID(); createdAt = startedAt; updatedAt = startedAt
         self.projectID = projectID; self.firstTaskID = firstTaskID
         self.plannedMin = plannedMin; self.startedAt = startedAt
@@ -119,9 +121,6 @@ public extension Syncable {
         eventsData = Data("[]".utf8); self.allowData = allowData
     }
 
-    public var summary: SessionSummary {
-        SessionSummary(projectID: projectID, startedAt: startedAt, focusedSec: focusedSec, breakSec: breakSec)
-    }
 }
 
 @Model public final class PointEvent: Syncable {
@@ -184,22 +183,34 @@ public extension Syncable {
     }
 }
 
-/// Recorded time given to another project (spec 2026-12-01 change project §3). Never edited or deleted: a later one is laid over it.
-/// Plain ids, not relationships: a move must not need its projects to be local, nor cascade.
+/// Laid over recorded time (spec 2026-12-01 change project §3, 2026-12-15 §2.4). Never edited or deleted: a later one is laid over it.
+/// Plain ids, not relationships: a move must not need its projects or task to be local, nor cascade.
 @Model public final class TimeMove: Syncable {
     @Attribute(.unique) public var id: UUID
     public var createdAt: Date
     public var updatedAt: Date
     public var syncedAt: Date? = nil
-    public var fromProject: UUID
-    public var toProject: UUID
+    /// `MoveKind`'s raw value.
+    public var kind: String = "project"
+    public var fromProject: UUID?
+    public var toProject: UUID?
+    public var taskID: UUID? = nil
+    public var cancels: UUID? = nil
     public var startedAt: Date
     public var endedAt: Date
     public init(fromProject: UUID, toProject: UUID, startedAt: Date, endedAt: Date, createdAt: Date) {
         id = UUID(); self.createdAt = createdAt; updatedAt = createdAt
         self.fromProject = fromProject; self.toProject = toProject; self.startedAt = startedAt; self.endedAt = endedAt
     }
-    public var move: Move { Move(id: id, fromProject: fromProject, toProject: toProject, start: startedAt, end: endedAt, createdAt: createdAt) }
+    public init(_ m: Move) {
+        id = m.id; createdAt = m.createdAt; updatedAt = m.createdAt; kind = m.kind.rawValue
+        fromProject = m.fromProject; toProject = m.toProject; taskID = m.taskID; cancels = m.cancels; startedAt = m.start; endedAt = m.end
+    }
+    /// A kind this build doesn't know counts for nothing (a cancel of nothing).
+    public var move: Move {
+        Move(id: id, kind: MoveKind(rawValue: kind) ?? .cancel, fromProject: fromProject, toProject: toProject, taskID: taskID, cancels: cancels,
+             start: startedAt, end: endedAt, createdAt: createdAt)
+    }
 }
 
 public enum StintSchema {

@@ -3,13 +3,17 @@ import SwiftData
 import Core
 import os
 
-/// Time that is already somebody's, with its project, for the forms.
+/// Time that is already somebody's, with its task and group (or recorded project), for the forms.
 public struct Taken: Equatable, Sendable {
-    public var projectID: UUID, span: DateInterval
+    public var projectID: UUID?, taskID: UUID?, span: DateInterval
     /// A Mac stint that isn't responding and that nothing here has ended: when it was last seen. It runs on to now, and no time
     /// after this can be added until it is stopped, because when the Mac wakes its stint covers the sleep too.
     public var seen: Date?
-    public init(projectID: UUID, span: DateInterval, seen: Date? = nil) { self.projectID = projectID; self.span = span; self.seen = seen }
+    public init(projectID: UUID?, taskID: UUID? = nil, span: DateInterval, seen: Date? = nil) {
+        self.projectID = projectID; self.taskID = taskID; self.span = span; self.seen = seen
+    }
+    /// What it is named for: its task, else its group. A zero id (named as nothing known) when neither.
+    public var who: UUID { taskID ?? projectID ?? WidgetSnapshot.noGroup }
 }
 
 // MARK: what is recorded (spec 2026-11-30 add time §4)
@@ -64,8 +68,8 @@ public extension Ledger {
             }
             return DateInterval(start: r.startedAt, end: max(r.startedAt, first))
         }
-        return (own.map { Taken(projectID: $0.projectID, span: mine($0)) }
-                + phones.flatMap { r in left(r).map { Taken(projectID: r.projectID, span: $0) } }).filter { $0.span.duration > 0 }
+        return (own.map { Taken(projectID: $0.projectID, taskID: $0.firstTaskID, span: mine($0)) }
+                + phones.flatMap { r in left(r).map { Taken(projectID: r.projectID, taskID: r.firstTaskID, span: $0) } }).filter { $0.span.duration > 0 }
     }
 
     /// Everything recorded, on the phone. Whether the Mac was used enough to keep a piece after a stint of the phone's can't be told
@@ -74,29 +78,29 @@ public extension Ledger {
     static func recordedOnPhone(_ ctx: ModelContext, feed: SessionFeed, mine: Set<UUID>, sure: Bool, now: Date, calendar cal: PeriodCalendar) -> [Taken] {
         let own = records(ctx, device: phone, since: .distantPast), ours = own.map { $0.stint(asOf: now, cal) }
         let rows = feed.rows.filter { !mine.contains($0.sessionID) }
-        func origin(_ start: Date, _ project: UUID) -> Date { // as Ledger.origin, from the feed
+        func origin(_ start: Date, _ project: UUID?, _ task: UUID?) -> Date { // as Ledger.origin, from the feed
             var start = start
             while start == cal.dayInterval(containing: start).start,
-                  let before = rows.filter({ $0.projectID == project && $0.startedAt < start }).max(by: { $0.startedAt < $1.startedAt }) { start = before.startedAt }
+                  let before = rows.filter({ $0.projectID == project && $0.firstTaskID == task && $0.startedAt < start }).max(by: { $0.startedAt < $1.startedAt }) { start = before.startedAt }
             return start
         }
-        var out = own.map { Taken(projectID: $0.projectID, span: DateInterval(start: $0.startedAt, end: max($0.startedAt, $0.end(asOf: now, cal) ?? now))) }
+        var out = own.map { Taken(projectID: $0.projectID, taskID: $0.firstTaskID, span: DateInterval(start: $0.startedAt, end: max($0.startedAt, $0.end(asOf: now, cal) ?? now))) }
         for r in rows {
             guard var end = r.endedAt else { continue }
             // The Mac ends its rows at midnight, so one ended past a midnight was ended here (superseded) while it was quiet. Only up
             // to that midnight is sure: what it keeps after reaches here as rows of their own.
             if sure { end = min(end, max(r.startedAt, cal.dayInterval(containing: r.startedAt).end)) }
-            out += settled(Stint(id: r.sessionID, startedAt: r.startedAt, endedAt: end), origin: origin(r.startedAt, r.projectID), ours: ours, now: now,
-                           auto: sure || atMidnight(end, cal), othersWinTies: false).map { Taken(projectID: r.projectID, span: $0) }
+            out += settled(Stint(id: r.sessionID, startedAt: r.startedAt, endedAt: end), origin: origin(r.startedAt, r.projectID, r.firstTaskID), ours: ours, now: now,
+                           auto: sure || atMidnight(end, cal), othersWinTies: false).map { Taken(projectID: r.projectID, taskID: r.firstTaskID, span: $0) }
         }
         if let r = feed.running, !mine.contains(r.id),
-           let left = settled(Stint(id: r.id, startedAt: r.startedAt, endedAt: nil), origin: origin(r.startedAt, r.projectID), ours: ours, now: now,
+           let left = settled(Stint(id: r.id, startedAt: r.startedAt, endedAt: nil), origin: origin(r.startedAt, r.projectID, r.firstTaskID), ours: ours, now: now,
                               auto: true, othersWinTies: false).first {
             // To trim: it may have gone quiet long before that, or have been stopped since it was last heard of. To add: it covers
             // the sleep once it wakes, so it runs on until something here ends it, where the merge will end it (spec §4).
             let end = sure ? min(left.end, r.lastSeen) : left.end
             let seen = !sure && r.isStale(at: now) && left.end >= now ? r.lastSeen : nil
-            out.append(Taken(projectID: r.projectID, span: DateInterval(start: r.startedAt, end: max(r.startedAt, end)), seen: seen))
+            out.append(Taken(projectID: r.projectID, taskID: r.firstTaskID, span: DateInterval(start: r.startedAt, end: max(r.startedAt, end)), seen: seen))
         }
         return out.filter { $0.span.duration > 0 }
     }
@@ -131,27 +135,41 @@ public extension Ledger {
     }
 
     @discardableResult
-    /// - taskID: the task the time was spent on (a spoken past task), kept in `first_task_id` by every piece.
-    static func addTime(_ ctx: ModelContext, projectID: UUID, in asked: DateInterval, taken: [DateInterval], device: String, now: Date,
+    /// - taskID: the task the time was spent on (Started earlier, a spoken past task), kept in `first_task_id` by every piece; then
+    ///   `projectID` is left out (spec 2026-12-15 §2.2). Without one, the rows are the group's (Add time's form).
+    static func addTime(_ ctx: ModelContext, projectID: UUID?, in asked: DateInterval, taken: [DateInterval], device: String, now: Date,
                         taskID: UUID? = nil) throws -> [SessionRecord] {
+        let projectID = taskID == nil ? projectID : nil
         let rows = freeTime(in: asked, occupied: taken + addedRows(ctx).map(span)).map { insert(ctx, projectID, $0, taskID: taskID, createdAt: now, device: device, now: now) }
         // A move laid over this time before (moved, removed and added again; or the stint it moved was cut away) would catch it:
-        // a move back in the same save keeps it on the project it was added to (R2). Only over the pieces caught: moves apply by time
-        // to every row of the project, so a wider one would undo a move of a stint not heard of yet (review I1). Rows and pieces are
-        // disjoint, so each stamp sees only the moves from before.
-        let known = Self.moves(ctx)
+        // a move back in the same save keeps it as it was added (R2): to its task, or back to its project. Only over the pieces caught:
+        // moves apply by time to every row there, so a wider one would undo a move of a stint not heard of yet (review I1). Rows and
+        // pieces are disjoint, so each stamp sees only the moves from before. A `focus` move changes nothing in added time.
+        var known = Self.moves(ctx)
+        let group = groups(ctx)
         for r in rows {
-            for seg in Credit.segments(project: projectID, start: r.startedAt, end: r.endedAt!, moves: known) where seg.project != projectID {
-                let span = DateInterval(start: Credit.date(seg.start), end: Credit.date(seg.end))
-                ctx.insert(TimeMove(fromProject: projectID, toProject: projectID, startedAt: span.start, endedAt: span.end,
-                                    createdAt: stamp(known, from: projectID, range: span, device: device, now: now)))
+            let a = Credit.ms(r.startedAt), b = Credit.ms(r.endedAt!)
+            let own = Credit.segments(task: taskID, project: projectID, start: r.startedAt, end: r.endedAt!, moves: [], group: group).first
+            var caught: [(Int64, Int64)] = [], at = a
+            func catchUp(_ x: Int64, _ y: Int64) { if caught.last?.1 == x { caught[caught.count - 1].1 = y } else { caught.append((x, y)) } }
+            for seg in Credit.segments(task: taskID, project: projectID, start: r.startedAt, end: r.endedAt!, moves: known, group: group) {
+                if seg.start > at { catchUp(at, seg.start) } // removed
+                if seg.task != own?.task || seg.project != own?.project { catchUp(seg.start, seg.end) }
+                at = seg.end
+            }
+            if b > at { catchUp(at, b) }
+            for (x, y) in caught {
+                let span = DateInterval(start: Credit.date(x), end: Credit.date(y)), c = stamp(known, range: span, device: device, now: now)
+                let m = taskID.map { Move(kind: .task, taskID: $0, start: span.start, end: span.end, createdAt: c) }
+                    ?? projectID.map { Move(fromProject: $0, toProject: $0, start: span.start, end: span.end, createdAt: c) }
+                if let m { ctx.insert(TimeMove(m)); known.append(m) }
             }
         }
         try ctx.save()
         return rows
     }
 
-    private static func insert(_ ctx: ModelContext, _ projectID: UUID, _ s: DateInterval, taskID: UUID?, createdAt: Date, device: String, now: Date) -> SessionRecord {
+    private static func insert(_ ctx: ModelContext, _ projectID: UUID?, _ s: DateInterval, taskID: UUID?, createdAt: Date, device: String, now: Date) -> SessionRecord {
         let r = SessionRecord(projectID: projectID, firstTaskID: taskID, plannedMin: 0, startedAt: s.start, allowData: Data("[]".utf8))
         r.device = added; r.endKind = StretchEnd.stopped.rawValue; r.createdAt = createdAt
         set(r, s, device: device, now: now)
@@ -212,12 +230,13 @@ public extension Ledger {
         return changed
     }
 
-    /// Where the chain of added rows leading straight into a stint of the same project begins: the earliest such row's start,
-    /// or `startedAt` when nothing adjoins. Only rows whose time all counts for that project, whichever project they were added to
-    /// (spec 2026-12-01, B12: credited to it).
-    static func chainStart(_ ctx: ModelContext, projectID: UUID, startedAt: Date) -> Date {
-        let moves = Self.moves(ctx)
-        let rows = addedRows(ctx).filter { creditedProjects($0, moves: moves) == [projectID] }
+    /// Where the chain of added rows leading straight into a stint of the same task (an old stint: project) begins: the earliest such
+    /// row's start, or `startedAt` when nothing adjoins. Only rows whose time all counts for that task (or project), whatever they were
+    /// added to (spec 2026-12-01, B12: credited to it).
+    static func chainStart(_ ctx: ModelContext, taskID: UUID?, projectID: UUID?, startedAt: Date) -> Date {
+        let moves = Self.moves(ctx), group = groups(ctx)
+        guard let key = taskID ?? projectID else { return startedAt }
+        let rows = addedRows(ctx).filter { creditedProjects($0, moves: moves, group: group) == [key] }
         var start = startedAt
         while let r = rows.first(where: { abs($0.endedAt!.timeIntervalSince(start)) <= Stint.tie && $0.startedAt < start }) { start = r.startedAt }
         return start
@@ -225,13 +244,13 @@ public extension Ledger {
 
     /// Seconds from `chainStart` to the stint's start, fractions kept: for showing where the time really begins ("since").
     /// Never add it to a total; use `leadSec`.
-    static func adjoining(_ ctx: ModelContext, projectID: UUID, startedAt: Date) -> TimeInterval {
-        startedAt.timeIntervalSince(chainStart(ctx, projectID: projectID, startedAt: startedAt))
+    static func adjoining(_ ctx: ModelContext, taskID: UUID?, projectID: UUID?, startedAt: Date) -> TimeInterval {
+        startedAt.timeIntervalSince(chainStart(ctx, taskID: taskID, projectID: projectID, startedAt: startedAt))
     }
 
     /// Whole seconds of added time to add to a running stint's totals (dial, Live Activity, any running figure). Core's
     /// whole-second rule floors both ends, so the stint's totals plus this are exactly the span from the chain's start.
-    static func leadSec(_ ctx: ModelContext, projectID: UUID, startedAt: Date) -> Int {
-        sessionTotals(start: chainStart(ctx, projectID: projectID, startedAt: startedAt), end: startedAt, events: []).focusedSec
+    static func leadSec(_ ctx: ModelContext, taskID: UUID?, projectID: UUID?, startedAt: Date) -> Int {
+        sessionTotals(start: chainStart(ctx, taskID: taskID, projectID: projectID, startedAt: startedAt), end: startedAt, events: []).focusedSec
     }
 }

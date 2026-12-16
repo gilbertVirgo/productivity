@@ -9,16 +9,17 @@ import Foundation
 
     @Test func parsesSwitchFirstKinds() {
         let id = UUID()
-        #expect(SessionCommand.parse(row("switch", ["project_id": id.uuidString])) == .switchTo(projectID: id))
-        #expect(SessionCommand.parse(row("switch", ["project_id": "nope"])) == nil)
+        #expect(SessionCommand.parse(row("switch", ["task_id": id.uuidString])) == .switchTo(taskID: id))
+        #expect(SessionCommand.parse(row("switch", ["task_id": "nope"])) == nil)
+        #expect(SessionCommand.parse(row("switch", ["project_id": id.uuidString])) == .legacy) // a phone from before tasks
         #expect(SessionCommand.parse(row("stop")) == .stop)
         #expect(SessionCommand.parse(row("break_start")) == .breakStart)
         #expect(SessionCommand.parse(row("break_end")) == .breakEnd)
         for old in ["start", "break", "resume", "end_early_request"] { #expect(SessionCommand.parse(row(old)) == .legacy) }
         #expect(SessionCommand.parse(row("dance")) == nil)
-        let w = SessionCommand.switchTo(projectID: id).wire
-        #expect(w.kind == "switch" && w.payload == ["project_id": id.uuidString])
-        for c in [SessionCommand.switchTo(projectID: id), .stop, .breakStart, .breakEnd] {
+        let w = SessionCommand.switchTo(taskID: id).wire
+        #expect(w.kind == "switch" && w.payload == ["task_id": id.uuidString])
+        for c in [SessionCommand.switchTo(taskID: id), .stop, .breakStart, .breakEnd] {
             let w = c.wire
             #expect(SessionCommand.parse(row(w.kind, w.payload)) == c)
         }

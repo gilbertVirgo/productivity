@@ -19,10 +19,9 @@ public enum Mapping {
         return ProjectAllowRow(id: r.id, userID: userID, updatedAt: r.updatedAt, projectID: pid, kind: r.kind, value: r.value, label: r.label)
     }
 
-    /// nil when the task has no project (orphan); the schema requires project_id.
+    /// A task needs no group (spec 2026-12-15 §2.3). Optional for `pushEditable`'s shape.
     public static func row(_ t: TaskItem, userID: UUID) -> TaskRow? {
-        guard let pid = t.project?.id else { return nil }
-        return TaskRow(id: t.id, userID: userID, updatedAt: t.updatedAt, projectID: pid, title: t.title, estimateMin: t.estimateMin,
+        TaskRow(id: t.id, userID: userID, updatedAt: t.updatedAt, projectID: t.project?.id, title: t.title, estimateMin: t.estimateMin,
                        estimateGuessed: t.estimateGuessed, doneAt: t.doneAt, source: t.source, sort: t.sort,
                        activeAt: t.activeAt, currentAt: t.currentAt, deletedAt: t.deletedAt)
     }
@@ -42,8 +41,8 @@ public enum Mapping {
     }
 
     public static func row(_ m: TimeMove, userID: UUID) -> TimeMoveRow {
-        TimeMoveRow(id: m.id, userID: userID, fromProject: m.fromProject, toProject: m.toProject, startedAt: m.startedAt, endedAt: m.endedAt,
-                    createdAt: m.createdAt, updatedAt: m.updatedAt)
+        TimeMoveRow(id: m.id, userID: userID, kind: m.kind, fromProject: m.fromProject, toProject: m.toProject, taskID: m.taskID, cancels: m.cancels,
+                    startedAt: m.startedAt, endedAt: m.endedAt, createdAt: m.createdAt, updatedAt: m.updatedAt)
     }
 
     public static func sessionChildren(_ s: SessionRecord, userID: UUID) -> (allow: [SessionAllowRow], events: [SessionEventRow]) {
@@ -90,7 +89,9 @@ public enum Mapping {
         t.title = r.title; t.estimateMin = r.estimateMin; t.estimateGuessed = r.estimateGuessed
         t.doneAt = r.doneAt; t.source = r.source; t.sort = r.sort
         t.activeAt = r.activeAt; t.currentAt = r.currentAt; t.deletedAt = r.deletedAt
-        if r.projectID != t.project?.id, let ctx = t.modelContext, let p = project(r.projectID, ctx) { t.project = p }
+        if r.projectID != t.project?.id, let ctx = t.modelContext {
+            if let id = r.projectID { if let p = project(id, ctx) { t.project = p } } else { t.project = nil }
+        }
         t.updatedAt = r.updatedAt; t.syncedAt = r.updatedAt
         return true
     }
@@ -144,9 +145,10 @@ public enum Mapping {
         return a
     }
 
-    /// nil when the parent project is not local yet.
+    /// nil when its group is not local yet.
     public static func insert(_ r: TaskRow, in ctx: ModelContext) -> TaskItem? {
-        guard let p = project(r.projectID, ctx) else { return nil }
+        let p = r.projectID.flatMap { project($0, ctx) }
+        guard p != nil || r.projectID == nil else { return nil }
         let t = TaskItem(title: r.title, estimateMin: r.estimateMin, estimateGuessed: r.estimateGuessed, source: r.source, sort: r.sort, now: r.updatedAt)
         t.id = r.id; t.doneAt = r.doneAt; t.syncedAt = r.updatedAt
         t.activeAt = r.activeAt; t.currentAt = r.currentAt; t.deletedAt = r.deletedAt
@@ -172,8 +174,9 @@ public enum Mapping {
 
     /// Kept even when its projects aren't local yet: the cursor moves past it.
     public static func insert(_ r: TimeMoveRow, in ctx: ModelContext) -> TimeMove {
-        let m = TimeMove(fromProject: r.fromProject, toProject: r.toProject, startedAt: r.startedAt, endedAt: r.endedAt, createdAt: r.createdAt)
-        m.id = r.id; m.updatedAt = r.updatedAt; m.syncedAt = r.updatedAt
+        let m = TimeMove(Move(id: r.id, kind: .project, start: r.startedAt, end: r.endedAt, createdAt: r.createdAt))
+        m.kind = r.kind; m.fromProject = r.fromProject; m.toProject = r.toProject; m.taskID = r.taskID; m.cancels = r.cancels
+        m.updatedAt = r.updatedAt; m.syncedAt = r.updatedAt
         ctx.insert(m)
         return m
     }

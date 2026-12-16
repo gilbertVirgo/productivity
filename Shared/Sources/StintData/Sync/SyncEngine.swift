@@ -299,7 +299,7 @@ public final class SyncEngine {
 
     /// Unpaged: callers keep the window short (a week); PostgREST caps a response at 1000 rows.
     public func sessionTotals(since: Date) async throws -> [SessionTotalsRow] {
-        try await client.from("session_totals").select("session_id,project_id,started_at,ended_at,focused_sec,break_sec")
+        try await client.from("session_totals").select("session_id,project_id,first_task_id,started_at,ended_at,focused_sec,break_sec")
             .gte("started_at", value: Self.iso(since)).order("started_at", ascending: true).execute().value
     }
 

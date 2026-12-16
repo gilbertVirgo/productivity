@@ -63,7 +63,7 @@ import Core
         try p.mac.switchTo(a, at: at(0), now: at(0))
         try p.sleep(true, at(60)); try p.mac.push()
         try p.phoneSync(at(60.5))
-        try p.phone.act(how == .stop ? .stop : .switchTo(projectID: b), at(61))
+        try p.phone.act(how == .stop ? .stop : .switchTo(taskID: b), at(61))
         if how == .stint { try p.phone.act(.stop, at(180)) }
         try p.phoneSync(at(how == .stint ? 181 : 62))
         return p
@@ -167,9 +167,9 @@ import Core
     @Test func aTakeoverDaysLaterIsNoEndByHand() throws {
         let p = try away(.stop)
         try p.sleep(false, at(100)); try p.sleep(true, at(101))
-        try p.phone.act(.switchTo(projectID: b), at(200)); try p.phone.act(.stop, at(210))
+        try p.phone.act(.switchTo(taskID: b), at(200)); try p.phone.act(.stop, at(210))
         try p.sleep(false, at(1440)); try p.sleep(true, at(1446))
-        try p.phone.act(.switchTo(projectID: b), at(1450)); try p.phoneSync(at(1451))
+        try p.phone.act(.switchTo(taskID: b), at(1450)); try p.phoneSync(at(1451))
         try p.sleep(false, at(1455))
         try p.sync(at(1456))
         #expect(p.held == [[0, 61], [900, 1450]], "\(p.macs) \(p.phones)")
@@ -180,7 +180,7 @@ import Core
     /// MergeFuzz seed 60 case 254), so the phone's stint stays newer and a morning slept through isn't kept.
     @Test func aDayAfterAnEmptiedOneIsStillJudged() throws {
         let p = try away(.open)
-        try p.phone.act(.switchTo(projectID: b), at(2400)); try p.phone.act(.stop, at(2500)); try p.phoneSync(at(2500.5))
+        try p.phone.act(.switchTo(taskID: b), at(2400)); try p.phone.act(.stop, at(2500)); try p.phoneSync(at(2500.5))
         try p.sleep(false, at(2501))
         try p.sync(at(2502)) // 5 minutes since the phone's Stop haven't gone by: the running row waits
         try p.sync(at(2503))
@@ -194,7 +194,7 @@ import Core
     @Test func anUndoneSwitchIsNoStop() throws {
         let p = try Pair(t0)
         try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1))
-        try p.phone.act(.switchTo(projectID: b), at(10)); try p.phoneSync(at(11))
+        try p.phone.act(.switchTo(taskID: b), at(10)); try p.phoneSync(at(11))
         try p.mac.switchTo(offMac, at: at(30), now: at(30)); try p.mac.switchTo(a, at: at(30), now: at(30, 5)) // taken back
         try p.mac.stop(at(40))
         try p.phone.act(.stop, at(180))
@@ -210,8 +210,8 @@ import Core
     @Test func goingOnAfterAYieldIsNoNewStart() throws {
         let p = try Pair(t0)
         try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1))
-        try p.phone.act(.switchTo(projectID: b), at(10)); try p.phone.act(.stop, at(20)); try p.phoneSync(at(21))
-        try p.phone.act(.switchTo(projectID: b), at(30))
+        try p.phone.act(.switchTo(taskID: b), at(10)); try p.phone.act(.stop, at(20)); try p.phoneSync(at(21))
+        try p.phone.act(.switchTo(taskID: b), at(30))
         try p.macSync(at(40)) // hears of P1 only
         #expect(p.mac.tracker.isTracking && p.held.first == [0, 10])
         try p.phone.act(.stop, at(100)); try p.mac.stop(at(100))
@@ -225,7 +225,7 @@ import Core
     @Test func anEndGivenHereWaitsForThePhonesOwn() throws {
         let p = try Pair(t0)
         try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1))
-        try p.phone.act(.switchTo(projectID: b), at(60)); try p.phoneSync(at(61))
+        try p.phone.act(.switchTo(taskID: b), at(60)); try p.phoneSync(at(61))
         try p.phone.act(.stop, at(100)) // no signal
         try p.mac.switchTo(offMac, at: at(120), now: at(120)) // offline, in use all along
         try p.macSync(at(121)); try p.macSync(at(122)) // ends the phone's stint at 120 itself
@@ -240,7 +240,7 @@ import Core
     @Test func aMidnightGivenHereWaitsForThePhonesOwn() throws {
         let p = try Pair(t0)
         try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1))
-        try p.phone.act(.switchTo(projectID: b), at(63)); try p.phoneSync(at(64))
+        try p.phone.act(.switchTo(taskID: b), at(63)); try p.phoneSync(at(64))
         try p.phone.act(.stop, at(91)) // no signal
         try p.mac.stop(at(113)); try p.macSync(at(117))
         try p.mac.switchTo(b, at: at(1315), now: at(1315)) // continue here, the next day
@@ -255,7 +255,7 @@ import Core
     @Test func anEndGivenHereThatWasRightStillCuts() throws {
         let p = try Pair(t0)
         try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1))
-        try p.phone.act(.switchTo(projectID: b), at(60)); try p.phoneSync(at(61))
+        try p.phone.act(.switchTo(taskID: b), at(60)); try p.phoneSync(at(61))
         try p.mac.switchTo(offMac, at: at(120), now: at(120))
         try p.macSync(at(121)); try p.macSync(at(122))
         try p.phoneSync(at(125)); try p.macSync(at(126)); try p.phoneSync(at(127)); try p.macSync(at(128))
@@ -269,9 +269,9 @@ import Core
     @Test func goingOnAfterAYieldStillNeedsFiveMinutes() throws {
         let p = try Pair(t0)
         try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1))
-        try p.phone.act(.switchTo(projectID: b), at(10)); try p.phone.act(.stop, at(20)); try p.phoneSync(at(21))
+        try p.phone.act(.switchTo(taskID: b), at(10)); try p.phone.act(.stop, at(20)); try p.phoneSync(at(21))
         try p.sleep(true, at(50))
-        try p.phone.act(.switchTo(projectID: b), at(60)); try p.phone.act(.stop, at(70)) // P2, not heard of yet
+        try p.phone.act(.switchTo(taskID: b), at(60)); try p.phone.act(.stop, at(70)) // P2, not heard of yet
         try p.sleep(false, at(72))
         try p.macSync(at(74.4)) // hears of P1 only, and goes on
         try p.phoneSync(at(75))
@@ -308,8 +308,8 @@ import Core
             try p.mac.switchTo(mac, at: at(0), now: at(0))
             if lid == .asleep { try p.sleep(true, at(60)) }
             try p.mac.push()
-            try p.phone.act(.switchTo(projectID: b), at(60))
-            try p.phone.act(.switchTo(projectID: a), at(70))
+            try p.phone.act(.switchTo(taskID: b), at(60))
+            try p.phone.act(.switchTo(taskID: a), at(70))
             try p.phoneSync(at(71))
             if stopped == 100 { try p.phone.act(.stop, at(100)) } // not heard of: no signal
             if lid == .asleep { try p.sleep(false, at(118)) }
@@ -343,7 +343,7 @@ import Core
             let p = try Pair(t0), what = "\(form), Stop at \(stop), lid closed: \(lid)"
             try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1)); try p.phoneSync(at(2))
             if lid { try p.sleep(true, at(60)) }
-            try p.phone.act(.switchTo(projectID: b), at(60)); try p.phone.act(.switchTo(projectID: a), at(70))
+            try p.phone.act(.switchTo(taskID: b), at(60)); try p.phone.act(.switchTo(taskID: a), at(70))
             try p.phoneSync(at(71)) // then no signal
             try p.phone.act(.stop, at(stop))
             if lid { try p.sleep(false, at(105)) }
@@ -366,8 +366,8 @@ import Core
             let p = try Pair(t0)
             try p.mac.switchTo(a, at: at(0), now: at(0)); try p.macSync(at(1)); try p.phoneSync(at(2))
             try p.sleep(true, at(5)); try p.mac.push()
-            try p.phone.act(.switchTo(projectID: b), at(10)); try p.phone.act(.stop, at(20)); try p.phoneSync(at(21))
-            try p.phone.act(.switchTo(projectID: a), at(50)); try p.phone.act(.switchTo(projectID: b), at(70)); try p.phoneSync(at(71))
+            try p.phone.act(.switchTo(taskID: b), at(10)); try p.phone.act(.stop, at(20)); try p.phoneSync(at(21))
+            try p.phone.act(.switchTo(taskID: a), at(50)); try p.phone.act(.switchTo(taskID: b), at(70)); try p.phoneSync(at(71))
             try add(p, iv(25, 45), at(75))
             try p.sleep(false, at(118)); try p.mac.tick(at(120))
             if switched { try p.mac.switchTo(b, at: at(120), now: at(120)) } else { try p.mac.stop(at(120)) }
@@ -382,7 +382,7 @@ import Core
     /// The Mac's app is an older one and has cut a piece off that begins where P2 did: P2 goes on. Once the Mac has this version the piece gives way.
     @Test func aPieceOfTheMacsIsNoNewStart() throws {
         let p = try Pair(t0), m = UUID(), tail = SyncIDs.derived(m, "tail", Int(at(70).timeIntervalSince1970))
-        try p.phone.act(.switchTo(projectID: b), at(60)); try p.phone.act(.switchTo(projectID: a), at(70))
+        try p.phone.act(.switchTo(taskID: b), at(60)); try p.phone.act(.switchTo(taskID: a), at(70))
         for (id, x, y) in [(m, 0.0, 60.0), (tail, 70, 120)] {
             let r = try Ledger.openStretch(p.mac.ctx, projectID: a, startedAt: at(x))
             r.id = id; r.endedAt = at(y); r.endKind = "stopped"; r.updatedAt = at(121)
@@ -415,7 +415,7 @@ import Core
         #expect(quiet.map(\.span) == [DateInterval(start: at(0), end: at(200))] && quiet.map { p.min($0.seen) } == [60], "\(what)")
         #expect(refused(iv(100, 110), at(200)) && refused(iv(190, 199), at(200)), "\(what)")
         try add(p, iv(-30, -10), at(200)) // before it began
-        try p.phone.act(how == .stop ? .stop : .switchTo(projectID: b), at(210))
+        try p.phone.act(how == .stop ? .stop : .switchTo(taskID: b), at(210))
         if how == .stint { try p.phone.act(.stop, at(230)) }
         try p.phoneSync(at(231))
         #expect(p.phone.recorded(at(231), sure: false).allSatisfy { $0.seen == nil }, "\(what)")
@@ -452,7 +452,7 @@ import Core
         try p.mac.switchTo(offMac, at: at(600), now: at(600))
         try p.sleep(true, at(870)); try p.mac.push()
         #expect(try p.phone.add(iv(950, 960), project: b, taken: p.phone.recorded(at(970), sure: false), now: at(970)) == [iv(950, 960)])
-        try p.phone.act(.switchTo(projectID: b), at(1000))
+        try p.phone.act(.switchTo(taskID: b), at(1000))
         try p.phoneSync(at(1001)) // hears of the Mac's stint and ends it at 1000
         try p.phoneSync(at(1002))
         try p.phone.act(.stop, at(1010))
@@ -490,10 +490,10 @@ import Core
         try p.mac.switchTo(a, at: at(2520), now: at(2520))
         try p.sleep(true, at(2660)); try p.mac.push()
         try p.phoneSync(at(2700))
-        try p.phone.act(.switchTo(projectID: b), at(2850))
+        try p.phone.act(.switchTo(taskID: b), at(2850))
         try p.phoneSync(at(2851)) // closes the Mac's stint at 2850 on the server; the phone's runs to midnight (3780)
         try add(p, iv(4130, 4240), at(4250))
-        try p.phone.act(.switchTo(projectID: b), at(4370))
+        try p.phone.act(.switchTo(taskID: b), at(4370))
         try p.phoneSync(at(4371))
         try p.sleep(false, at(4840)) // cut at midnight, a piece from 3780 runs
         try p.phoneSync(at(4960)) { try p.mac.tick(at(4960)); try p.mac.push() }

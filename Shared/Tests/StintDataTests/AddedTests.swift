@@ -160,15 +160,15 @@ import Core
         let c = try ctx()
         _ = try Ledger.addTime(c, projectID: a, in: iv(0, 20), taken: [], device: Ledger.mac, now: at(90))
         _ = try Ledger.addTime(c, projectID: a, in: iv(20, 42), taken: [], device: Ledger.mac, now: at(91))
-        #expect(abs(Ledger.adjoining(c, projectID: a, startedAt: at(42) + 0.001) - 2520) < 0.01)
-        #expect(Ledger.adjoining(c, projectID: b, startedAt: at(42)) == 0)
-        #expect(Ledger.adjoining(c, projectID: a, startedAt: at(43)) == 0)
+        #expect(abs(Ledger.adjoining(c, taskID: nil, projectID: a, startedAt: at(42) + 0.001) - 2520) < 0.01)
+        #expect(Ledger.adjoining(c, taskID: nil, projectID: b, startedAt: at(42)) == 0)
+        #expect(Ledger.adjoining(c, taskID: nil, projectID: a, startedAt: at(43)) == 0)
     }
 
     /// The merge must not see added rows: not inside a running stint, not zero-length, not ending at midnight.
     @Test func invisibleToTheMerge() throws {
         let c = try ctx()
-        _ = try PhoneLedger.act(c, .switchTo(projectID: a), now: at(0), calendar: cal)
+        _ = try PhoneLedger.act(c, .switchTo(taskID: a), now: at(0), calendar: cal)
         for (x, y) in [(-30.0, -10.0), (10.0, 20.0), (30.0, 30.0), (60.0, 15 * 60.0)] {
             let r = SessionRecord(projectID: b, firstTaskID: nil, plannedMin: 0, startedAt: at(x), allowData: Data("[]".utf8))
             r.device = Ledger.added; r.endedAt = at(y); r.endKind = "stopped"
@@ -195,7 +195,7 @@ import Core
         let s = at(10) + 0.4567
         _ = try Ledger.addTime(c, projectID: a, in: DateInterval(start: s, end: at(30)), taken: [], device: Ledger.mac, now: at(90))
         let running = at(30) + 0.001
-        #expect(abs(running.addingTimeInterval(-Ledger.adjoining(c, projectID: a, startedAt: running)).timeIntervalSince(s)) < 0.01)
+        #expect(abs(running.addingTimeInterval(-Ledger.adjoining(c, taskID: nil, projectID: a, startedAt: running)).timeIntervalSince(s)) < 0.01)
     }
 
     /// Stint plus lead is the true span from where the added time begins, by Core's whole-second rule, whatever the fractions.
@@ -206,12 +206,12 @@ import Core
             let from = at(10) + frac, mid = at(20) + other, start = at(30) + other.squareRoot() // two rows, then the stint
             _ = try Ledger.addTime(c, projectID: a, in: DateInterval(start: from, end: mid), taken: [], device: Ledger.mac, now: at(90))
             _ = try Ledger.addTime(c, projectID: a, in: DateInterval(start: mid, end: start), taken: [], device: Ledger.mac, now: at(91))
-            #expect(Ledger.chainStart(c, projectID: a, startedAt: start) == from)
+            #expect(Ledger.chainStart(c, taskID: nil, projectID: a, startedAt: start) == from)
             for now in [start + 100, start + 100.5, at(40) + frac] {
                 let stint = sessionTotals(start: start, end: now, events: []).focusedSec
-                #expect(stint + Ledger.leadSec(c, projectID: a, startedAt: start) == whole(now) - whole(from), "\(frac) \(other) \(now)")
+                #expect(stint + Ledger.leadSec(c, taskID: nil, projectID: a, startedAt: start) == whole(now) - whole(from), "\(frac) \(other) \(now)")
             }
-            #expect(Ledger.leadSec(c, projectID: b, startedAt: start) == 0)
+            #expect(Ledger.leadSec(c, taskID: nil, projectID: b, startedAt: start) == 0)
         }
     }
 
@@ -453,7 +453,7 @@ import Core
         let cut = DateInterval(start: at(40) + 0.1234, end: at(50) + 0.4321)
         _ = try Ledger.trimAdded(one, recorded: [cut], device: Ledger.mac, now: at(91))
         try exchange(one, two)
-        #expect(abs(Ledger.adjoining(two, projectID: a, startedAt: cut.start) - (40 * 60 + 0.1234)) < 0.01)
+        #expect(abs(Ledger.adjoining(two, taskID: nil, projectID: a, startedAt: cut.start) - (40 * 60 + 0.1234)) < 0.01)
     }
 
     @Test func aCoveredRowUnderAMinuteGoesToZero() throws {

@@ -216,7 +216,7 @@ struct SyncIntegrationTests {
 
         // The Mac was left running at 0; the phone works 60…120 with a break, unseen.
         func phoneAct(_ c: SessionCommand, _ m: Double) throws { try PhoneLedger.act(phone, c, now: at(m), calendar: cal) }
-        try phoneAct(.switchTo(projectID: p.id), 60)
+        try phoneAct(.switchTo(taskID: p.id), 60)
         try phoneAct(.breakStart, 80); try phoneAct(.breakEnd, 90)
         try await pe.push(userID: uid)
         try await me.pull()
@@ -532,7 +532,7 @@ struct SyncIntegrationTests {
     }
 
     private struct CreditedRow: Decodable {
-        let sessionID: UUID, projectID: UUID, partStart: Date, partEnd: Date
+        let sessionID: UUID, projectID: UUID?, partStart: Date, partEnd: Date
         let focusedSec: Int, offtaskSec: Int, breakSec: Int, idleSec: Int, sleepSec: Int
         enum CodingKeys: String, CodingKey {
             case sessionID = "session_id", projectID = "project_id", partStart = "part_start", partEnd = "part_end"
@@ -597,8 +597,8 @@ struct SyncIntegrationTests {
             .select("session_id,project_id,part_start,part_end,focused_sec,offtask_sec,break_sec,idle_sec,sleep_sec")
             .in("session_id", values: ids).order("part_start").execute().value
         let name = [p.id: "P", f.id: "F", q.id: "Q"]
-        func line(_ pr: UUID, _ a: Date, _ b: Date, _ t: SessionTotals) -> String {
-            "\(name[pr] ?? "?") \(Credit.ms(a))-\(Credit.ms(b)) \(t.focusedSec)/\(t.offtaskSec)/\(t.breakSec)/\(t.idleSec)/\(t.sleepSec)"
+        func line(_ pr: UUID?, _ a: Date, _ b: Date, _ t: SessionTotals) -> String {
+            "\(pr.flatMap { name[$0] } ?? "?") \(Credit.ms(a))-\(Credit.ms(b)) \(t.focusedSec)/\(t.offtaskSec)/\(t.breakSec)/\(t.idleSec)/\(t.sleepSec)"
         }
         #expect(sessions.count == 40)
         var parts = 0

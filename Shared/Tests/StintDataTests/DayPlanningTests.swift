@@ -49,7 +49,7 @@ import Core
         let titles = DayPlanning.tasks(DayPlan(day: "d", taskIDs: ids), in: try all(ctx)).map(\.title)
         #expect(titles == ["new", "matched", "active", "extra"])
         #expect(try all(ctx).count == 6)
-        let board = Board.make(tasks: try all(ctx), trackedProjectID: nil, now: t0, calendar: cal)
+        let board = Board.make(tasks: try all(ctx), trackedTaskID: nil, now: t0, calendar: cal)
         #expect(board.pending.map(\.title) == ["new", "matched", "extra", "unplanned"])
         #expect(active.sort == 7 && first.sort == -5 && matched.updatedAt == t0 + 60)
     }
@@ -106,7 +106,7 @@ import Core
         let p1 = card(ctx, a, "p1"), p2 = card(ctx, a, "p2"), extra = card(ctx, a, "extra"), gone = card(ctx, a, "gone")
         let active = card(ctx, a, "active"); Board.makeCurrent(active, now: t0)
         Board.complete(p1, now: t0); Board.complete(extra, now: t0); Board.delete(gone, now: t0)
-        let tasks = try all(ctx), board = Board.make(tasks: tasks, trackedProjectID: nil, now: t0, calendar: cal)
+        let tasks = try all(ctx), board = Board.make(tasks: tasks, trackedTaskID: nil, now: t0, calendar: cal)
         let plan = DayPlan(day: "x", taskIDs: [p1.id, p2.id, gone.id])
         #expect(DayPlanning.counts(plan, tasks: tasks, board: board) == (2, 3))
         #expect(DayPlanning.counts(DayPlan(day: "x"), tasks: tasks, board: board) == (2, 3)) // Active + completed

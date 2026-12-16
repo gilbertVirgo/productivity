@@ -69,16 +69,17 @@ public extension Ledger {
         func midnight(_ d: Date) -> Bool { d == cal.dayInterval(containing: d).start }
         func stint(_ r: SessionRecord) -> Stint { Stint(id: r.id, startedAt: r.startedAt, endedAt: r.endedAt, events: r.events) }
         var o = Stint.Origin(start: r.startedAt, before: []), end = r.endedAt
-        // Only a stint that ran into it makes a row begin at midnight: this project's last row begun before, even once a cut has
+        func same(_ x: SessionRecord) -> Bool { x.id != r.id && x.projectID == r.projectID && x.firstTaskID == r.firstTaskID }
+        // Only a stint that ran into it makes a row begin at midnight: this task's last row begun before, even once a cut has
         // moved its end (a day emptied, or ended where the other device's stint began) or no end at all.
-        while midnight(o.start), let b = own.filter({ $0.id != r.id && $0.projectID == r.projectID && $0.startedAt < o.start }).max(by: { $0.startedAt < $1.startedAt }) {
+        while midnight(o.start), let b = own.filter({ same($0) && $0.startedAt < o.start }).max(by: { $0.startedAt < $1.startedAt }) {
             o.before?.append(stint(b)); o.start = b.startedAt
         }
         // And on to the next midnight row, also past a day emptied by a cut: it held the day before it began. Not an empty row
         // beside it (a Stop).
         func key(_ x: SessionRecord) -> (Date, Int) { (x.startedAt, x.endedAt == x.startedAt ? 1 : 0) }
         var at = r
-        while let e = end, let a = own.filter({ $0.id != r.id && $0.projectID == r.projectID && $0.startedAt > at.startedAt }).min(by: { key($0) < key($1) }),
+        while let e = end, let a = own.filter({ same($0) && $0.startedAt > at.startedAt }).min(by: { key($0) < key($1) }),
               midnight(a.startedAt), a.startedAt == e || (e == at.startedAt && midnight(e)) {
             o.after.append(stint(a)); end = a.endedAt; at = a
         }
@@ -109,7 +110,7 @@ public extension Ledger {
         for p in pieces.dropFirst() {
             let id = SyncIDs.derived(r.id, "tail", Int(p.start.timeIntervalSince1970))
             guard try ctx.fetchCount(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })) == 0 else { continue }
-            let t = SessionRecord(projectID: r.projectID, firstTaskID: nil, plannedMin: 0, startedAt: p.start, allowData: Data("[]".utf8))
+            let t = SessionRecord(projectID: r.projectID, firstTaskID: r.firstTaskID, plannedMin: 0, startedAt: p.start, allowData: Data("[]".utf8))
             t.id = id; t.device = r.device; t.endKind = r.endKind
             try fill(t, p)
             ctx.insert(t)
@@ -140,16 +141,16 @@ public enum PhoneLedger {
         // Never earlier than what it follows: a clock set back mid-stint mustn't end it before it began.
         let now = max(now, own?.startedAt ?? now, own?.events.last?.at ?? now)
         switch cmd {
-        case let .switchTo(pid):
-            if own?.projectID == pid { return true }
+        case let .switchTo(tid):
+            if own?.firstTaskID == tid { return true }
             if let own { end(own, at: now, .switched) }
-            _ = start(ctx, pid, at: now)
+            _ = start(ctx, tid, nil, at: now)
         case .stop:
             if let own { end(own, at: now, .stopped) }
-            else if let mac { end(start(ctx, mac.projectID, at: now), at: now, .stopped) }
+            else if let mac { end(start(ctx, mac.firstTaskID, mac.projectID, at: now), at: now, .stopped) }
             else { return false }
         case .breakStart, .breakEnd:
-            guard let r = own ?? mac.map({ start(ctx, $0.projectID, at: now) }) else { return false }
+            guard let r = own ?? mac.map({ start(ctx, $0.firstTaskID, $0.projectID, at: now) }) else { return false }
             let type: SessionEventType = cmd == .breakStart ? .breakStart : .breakEnd
             var ev = r.events
             if RunningSession(r).onBreak != (type == .breakStart) {
@@ -163,8 +164,9 @@ public enum PhoneLedger {
         return true
     }
 
-    private static func start(_ ctx: ModelContext, _ pid: UUID, at now: Date) -> SessionRecord {
-        let r = SessionRecord(projectID: pid, firstTaskID: nil, plannedMin: 0, startedAt: now, allowData: Data("[]".utf8))
+    /// On a task; a project only when it takes over an old stint that has none.
+    private static func start(_ ctx: ModelContext, _ task: UUID?, _ project: UUID?, at now: Date) -> SessionRecord {
+        let r = SessionRecord(projectID: task == nil ? project : nil, firstTaskID: task, plannedMin: 0, startedAt: now, allowData: Data("[]".utf8))
         r.device = Ledger.phone
         ctx.insert(r)
         return r

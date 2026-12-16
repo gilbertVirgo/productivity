@@ -6,6 +6,8 @@ public enum CardState: Equatable, Sendable { case pending, active, done }
 
 public extension TaskItem {
     var state: CardState { doneAt != nil ? .done : activeAt != nil ? .active : .pending }
+    /// Its title, or "Untitled" for one started without a name (spec 2026-12-15 §2.2).
+    var shownTitle: String { title.isEmpty ? "Untitled" : title }
 }
 
 /// The task board (spec 2026-11-27 §3–4): one column of cards grouped by state.
@@ -14,12 +16,13 @@ public struct Board {
     public var pending: [TaskItem]
     /// Completed since midnight, newest first.
     public var doneToday: [TaskItem]
-    /// Latest-tapped card, only while it is Active and its project is the tracked one.
+    /// The tracked task, while it isn't done.
     public var current: TaskItem?
 
-    public static func make(tasks: [TaskItem], trackedProjectID: UUID?, now: Date, calendar: PeriodCalendar) -> Board {
-        let live = tasks.filter { $0.deletedAt == nil && $0.project != nil && $0.project?.archivedAt == nil }
-        let current = currentCard(live, trackedProjectID: trackedProjectID)
+    /// Tasks with no group too (spec 2026-12-15 §2.3); not those of an archived group.
+    public static func make(tasks: [TaskItem], trackedTaskID: UUID?, now: Date, calendar: PeriodCalendar) -> Board {
+        let live = tasks.filter { $0.deletedAt == nil && $0.project?.archivedAt == nil }
+        let current = live.first { $0.id == trackedTaskID && $0.state != .done }
         let byOrder: (TaskItem, TaskItem) -> Bool = { ($0.sort, $0.createdAt) < ($1.sort, $1.createdAt) }
         var active = live.filter { $0.state == .active }.sorted(by: byOrder)
         if let c = current, let i = active.firstIndex(where: { $0.id == c.id }) { active.insert(active.remove(at: i), at: 0) }
@@ -27,13 +30,6 @@ public struct Board {
         let done = live.filter { t in t.doneAt.map { $0 >= today.start && $0 < today.end } ?? false }
             .sorted { $0.doneAt! > $1.doneAt! }
         return Board(active: active, pending: live.filter { $0.state == .pending }.sorted(by: byOrder), doneToday: done, current: current)
-    }
-
-    static func currentCard(_ tasks: [TaskItem], trackedProjectID: UUID?) -> TaskItem? {
-        guard let tracked = trackedProjectID,
-              let latest = tasks.filter({ $0.currentAt != nil }).max(by: { $0.currentAt! < $1.currentAt! }),
-              latest.state == .active, latest.project?.id == tracked else { return nil }
-        return latest
     }
 
     // MARK: mutations — each stamps updatedAt; the caller saves and syncs.
@@ -58,20 +54,30 @@ public struct Board {
         t.title = s; t.updatedAt = now
     }
 
-    public static func move(_ t: TaskItem, to p: Project, now: Date) {
-        guard t.project?.id != p.id else { return }
+    /// nil: no group. All its time goes with it (decision 11).
+    public static func move(_ t: TaskItem, to p: Project?, now: Date) {
+        guard t.project?.id != p?.id else { return }
         t.project = p; t.updatedAt = now
     }
 
     /// New card on top of Pending. nil for a blank title.
     @discardableResult
-    public static func add(title: String, project: Project, in ctx: ModelContext, now: Date) -> TaskItem? {
+    public static func add(title: String, project: Project?, in ctx: ModelContext, now: Date) -> TaskItem? {
         let s = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return nil }
         let all = (try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? []
         let t = TaskItem(title: s, sort: (all.map(\.sort).min() ?? 1) - 1, now: now)
         ctx.insert(t)
         t.project = project
+        return t
+    }
+
+    /// Start without a task: a new one titled "" (shown as Untitled), active and current, named later (spec 2026-12-15 §2.2).
+    public static func untitled(project: Project? = nil, in ctx: ModelContext, now: Date) -> TaskItem {
+        let t = TaskItem(title: "", now: now)
+        ctx.insert(t)
+        t.project = project
+        makeCurrent(t, now: now)
         return t
     }
 

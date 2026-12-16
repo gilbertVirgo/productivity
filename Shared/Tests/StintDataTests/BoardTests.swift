@@ -28,35 +28,30 @@ import Core
         let done = card(ctx, a, "done"); Board.complete(done, now: t0 + 10)
         let old = card(ctx, a, "old"); Board.complete(old, now: t0 - 86_400)
         let gone = card(ctx, a, "gone"); Board.delete(gone, now: t0)
-        let b = Board.make(tasks: [p1, p2, act, done, old, gone], trackedProjectID: nil, now: t0 + 20, calendar: cal)
+        let b = Board.make(tasks: [p1, p2, act, done, old, gone], trackedTaskID: nil, now: t0 + 20, calendar: cal)
         #expect(b.pending.map(\.title) == ["p2", "p1"])
         #expect(b.active.map(\.title) == ["act"])
         #expect(b.doneToday.map(\.title) == ["done"])
         #expect(act.state == .active && p1.state == .pending && done.state == .done)
     }
 
-    @Test func currentIsLatestTapOnTrackedProject() throws {
+    @Test func currentIsTheTrackedTask() throws { // spec 2026-12-15 §2.2
         let (ctx, a, bp) = try setup()
         let x = card(ctx, a, "x", sort: 0), y = card(ctx, a, "y", sort: 1), z = card(ctx, bp, "z")
         Board.makeCurrent(x, now: t0); Board.makeCurrent(y, now: t0 + 1)
         let all = [x, y, z]
-        var b = Board.make(tasks: all, trackedProjectID: a.id, now: t0, calendar: cal)
-        #expect(b.current?.title == "y")
-        #expect(b.active.map(\.title) == ["y", "x"]) // current first
-        // Tracking elsewhere or stopped: no current card.
-        #expect(Board.make(tasks: all, trackedProjectID: bp.id, now: t0, calendar: cal).current == nil)
-        #expect(Board.make(tasks: all, trackedProjectID: nil, now: t0, calendar: cal).current == nil)
-        // Completing the current card leaves none current (not the older tap).
-        Board.complete(y, now: t0 + 2)
-        b = Board.make(tasks: all, trackedProjectID: a.id, now: t0 + 3, calendar: cal)
-        #expect(b.current == nil)
-        // Tapping a card on another project moves current there.
-        Board.makeCurrent(z, now: t0 + 4)
-        #expect(Board.make(tasks: all, trackedProjectID: bp.id, now: t0, calendar: cal).current?.title == "z")
-        // Back to pending: none.
-        Board.toPending(z, now: t0 + 5)
-        #expect(Board.make(tasks: all, trackedProjectID: bp.id, now: t0, calendar: cal).current == nil)
-        #expect(z.state == .pending && z.updatedAt == t0 + 5)
+        #expect(Board.make(tasks: all, trackedTaskID: y.id, now: t0, calendar: cal).current?.title == "y")
+        #expect(Board.make(tasks: all, trackedTaskID: y.id, now: t0, calendar: cal).active.map(\.title) == ["y", "x"]) // current first
+        #expect(Board.make(tasks: all, trackedTaskID: nil, now: t0, calendar: cal).current == nil)
+        Board.complete(y, now: t0 + 2) // done: not current
+        #expect(Board.make(tasks: all, trackedTaskID: y.id, now: t0 + 3, calendar: cal).current == nil)
+    }
+
+    @Test func untitledAndGrouplessTasksAreOnTheBoard() throws {
+        let (ctx, _, _) = try setup()
+        let u = Board.untitled(in: ctx, now: t0)
+        let b = Board.make(tasks: [u], trackedTaskID: u.id, now: t0, calendar: cal)
+        #expect(b.current === u && u.shownTitle == "Untitled" && u.project == nil && u.state == .active)
     }
 
     @Test func tapReopensCompleted() throws {
@@ -79,10 +74,10 @@ import Core
         let (ctx, a, _) = try setup()
         let g = [card(ctx, a, "a"), card(ctx, a, "b"), card(ctx, a, "c")] // all sort 0
         Board.reorder(g, from: [2], to: 0, now: t0 + 9)
-        let b = Board.make(tasks: g, trackedProjectID: nil, now: t0, calendar: cal)
+        let b = Board.make(tasks: g, trackedTaskID: nil, now: t0, calendar: cal)
         #expect(b.pending.map(\.title) == ["c", "a", "b"])
         Board.reorder(b.pending, from: [0], to: 3, now: t0 + 10)
-        #expect(Board.make(tasks: g, trackedProjectID: nil, now: t0, calendar: cal).pending.map(\.title) == ["a", "b", "c"])
+        #expect(Board.make(tasks: g, trackedTaskID: nil, now: t0, calendar: cal).pending.map(\.title) == ["a", "b", "c"])
     }
 
     @Test func retitleAndMove() throws {

@@ -4,6 +4,21 @@ import SwiftData
 import Core
 @testable import StintData
 
+/// Old stints and moves, recorded under a project with no task: groups are never asked.
+extension Ledger {
+    static func openStretch(_ ctx: ModelContext, projectID: UUID, startedAt: Date) throws -> SessionRecord {
+        try openStretch(ctx, taskID: nil, projectID: projectID, startedAt: startedAt)
+    }
+    static func credited(_ taken: [Taken], moves: [Move]) -> [Taken] { credited(taken, moves: moves, group: { _ in nil }) }
+    static func creditedProjects(_ r: SessionRecord, moves: [Move]) -> [UUID] { creditedProjects(r, moves: moves, group: { _ in nil }) }
+}
+extension Credit {
+    static func parts(_ r: Recorded, moves: [Move]) -> [Part] { parts(r, moves: moves, group: { _ in nil }) }
+    static func segments(project: UUID, start: Date, end: Date, moves: [Move]) -> [Segment] {
+        segments(task: nil, project: project, start: start, end: end, moves: moves, group: { _ in nil })
+    }
+}
+
 @MainActor @Suite struct LedgerMovesTests {
     static var keep: [ModelContainer] = []
     let t0 = ISO8601DateFormatter().date(from: "2026-11-30T09:00:00Z")!
@@ -54,12 +69,12 @@ import Core
 
     @Test func stampsBeatWhatTheyFollow() { // R3: a fast clock elsewhere can't make this device's tap do nothing
         let fast = Move(fromProject: P, toProject: F, start: at(0), end: at(60), createdAt: at(10))
-        let s = Ledger.stamp([fast], from: P, range: DateInterval(start: at(0), end: at(60)), device: Ledger.phone, now: at(5))
+        let s = Ledger.stamp([fast], range: DateInterval(start: at(0), end: at(60)), device: Ledger.phone, now: at(5))
         #expect(Credit.ms(s) > Credit.ms(at(10)) && Credit.ms(s) % 2 == 1)
-        let mac = Ledger.stamp([fast], from: P, range: DateInterval(start: at(0), end: at(60)), device: Ledger.mac, now: at(5))
+        let mac = Ledger.stamp([fast], range: DateInterval(start: at(0), end: at(60)), device: Ledger.mac, now: at(5))
         #expect(Credit.ms(mac) == Credit.ms(at(10)) + 2) // 1 ms after, then even
-        #expect(Credit.ms(Ledger.stamp([], from: P, range: DateInterval(start: at(0), end: at(60)), device: Ledger.mac, now: at(5))) % 2 == 0)
-        #expect(Ledger.stamp([fast], from: Q, range: DateInterval(start: at(0), end: at(60)), device: Ledger.mac, now: at(5)) < at(10)) // other project: unrelated
+        #expect(Credit.ms(Ledger.stamp([], range: DateInterval(start: at(0), end: at(60)), device: Ledger.mac, now: at(5))) % 2 == 0)
+        #expect(Ledger.stamp([fast], range: DateInterval(start: at(60), end: at(90)), device: Ledger.mac, now: at(5)) < at(10)) // elsewhere: unrelated
     }
 
     @Test func addedAgainStaysWhereItWasAdded() throws { // R2, B2, final review (a)
@@ -82,6 +97,17 @@ import Core
         c.insert(TimeMove(fromProject: P, toProject: F, startedAt: at(0), endedAt: at(60), createdAt: at(900))); try c.save()
         try Ledger.addTime(c, projectID: P, in: DateInterval(start: at(0), end: at(60)), taken: [], device: Ledger.phone, now: at(100))
         #expect(rows(c).map(\.projectID) == [P])
+    }
+
+    @Test func timeAddedToATaskStaysOnIt() throws { // spec 2026-12-15 §2.4: a removal and a task move laid over it before
+        let c = try ctx(), T = UUID()
+        c.insert(TimeMove(Move(kind: .remove, start: at(0), end: at(20), createdAt: at(50))))
+        c.insert(TimeMove(Move(kind: .task, taskID: UUID(), start: at(20), end: at(30), createdAt: at(50)))); try c.save()
+        let r = try Ledger.addTime(c, projectID: P, in: DateInterval(start: at(0), end: at(60)), taken: [], device: Ledger.mac, now: at(100), taskID: T)
+        #expect(r.count == 1 && r[0].projectID == nil && r[0].firstTaskID == T)
+        let back = try c.fetch(FetchDescriptor<TimeMove>()).filter { $0.createdAt > at(60) }
+        #expect(back.count == 1 && back[0].taskID == T && back[0].kind == "task" && back[0].startedAt == at(0) && back[0].endedAt == at(30))
+        #expect(Ledger.creditedProjects(r[0], moves: Ledger.moves(c)) == [T])
     }
 
     @Test func theWireKeepsWholeMilliseconds() throws { // review M4: a stamp 1 ms after another must reach the server 1 ms after
@@ -121,19 +147,19 @@ import Core
     @Test func leadCountsOnlyAddedTimeCreditedToTheRunningProject() throws { // B12, user: "From 09:52"
         let c = try ctx()
         try Ledger.addTime(c, projectID: P, in: DateInterval(start: at(0), end: at(60)), taken: [], device: Ledger.mac, now: at(70))
-        #expect(Ledger.chainStart(c, projectID: P, startedAt: at(60)) == at(0))
+        #expect(Ledger.chainStart(c, taskID: nil, projectID: P, startedAt: at(60)) == at(0))
         _ = try move(c, rows(c)[0], 0, 60, to: F)
-        #expect(Ledger.chainStart(c, projectID: P, startedAt: at(60)) == at(60) && Ledger.leadSec(c, projectID: P, startedAt: at(60)) == 0)
-        #expect(Ledger.chainStart(c, projectID: F, startedAt: at(60)) == at(0)) // moved onto F: it leads into a stint of F
-        #expect(Ledger.leadSec(c, projectID: F, startedAt: at(60)) == 3600 && Ledger.adjoining(c, projectID: F, startedAt: at(60)) == 3600)
+        #expect(Ledger.chainStart(c, taskID: nil, projectID: P, startedAt: at(60)) == at(60) && Ledger.leadSec(c, taskID: nil, projectID: P, startedAt: at(60)) == 0)
+        #expect(Ledger.chainStart(c, taskID: nil, projectID: F, startedAt: at(60)) == at(0)) // moved onto F: it leads into a stint of F
+        #expect(Ledger.leadSec(c, taskID: nil, projectID: F, startedAt: at(60)) == 3600 && Ledger.adjoining(c, taskID: nil, projectID: F, startedAt: at(60)) == 3600)
     }
 
     @Test func aPartlyMovedAddedRowLeadsIntoNothing() throws { // B12: only rows wholly credited to the running project
         let c = try ctx()
         try Ledger.addTime(c, projectID: P, in: DateInterval(start: at(0), end: at(60)), taken: [], device: Ledger.mac, now: at(70))
         _ = try move(c, rows(c)[0], 0, 20, to: F)
-        #expect(Ledger.chainStart(c, projectID: P, startedAt: at(60)) == at(60))
-        #expect(Ledger.chainStart(c, projectID: F, startedAt: at(60)) == at(60))
+        #expect(Ledger.chainStart(c, taskID: nil, projectID: P, startedAt: at(60)) == at(60))
+        #expect(Ledger.chainStart(c, taskID: nil, projectID: F, startedAt: at(60)) == at(60))
     }
 
     @Test func movedTimeStillCountsAsRecorded() throws { // spec §8 Add time
@@ -200,7 +226,7 @@ import Core
                     if let e = d.end { r.setTotals(sessionTotals(start: at(d.start), end: at(e), events: d.events)) }
                     c.insert(r)
                 }
-                if withMoves { moves.forEach { c.insert(TimeMove(fromProject: $0.fromProject, toProject: $0.toProject, startedAt: $0.startedAt, endedAt: $0.endedAt, createdAt: $0.createdAt)) } }
+                if withMoves { moves.forEach { c.insert(TimeMove($0.move)) } }
                 try c.save()
                 if settle {
                 let phones = Ledger.records(c, device: Ledger.phone, since: .distantPast).map { $0.stint(asOf: now, cal) }

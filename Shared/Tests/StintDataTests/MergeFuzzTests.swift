@@ -15,7 +15,7 @@ import Core
 
     @MainActor final class World {
         /// A stint as it was recorded. On the Mac it is all its days; on the phone a day is all there is.
-        struct Was { var start: Date, end: Date, focused: [DateInterval], project: UUID, byHand: Bool, id: UUID?, goesOn = false }
+        struct Was { var start: Date, end: Date, focused: [DateInterval], project: UUID?, byHand: Bool, id: UUID?, goesOn = false }
         /// Where a person began or, with nothing recorded, stopped something.
         struct Start { var id: UUID, at: Date, stop: Bool }
 
@@ -110,12 +110,12 @@ import Core
                 case ..<4.5: try mac.stop(now); note("mac stop")
                 case ..<8: try sleep(true); if rnd.flip(0.5) { try mac.push() }
                 case ..<9: let on = !(mac.tracker.engine?.idle ?? false); try mac.apply(mac.tracker.setIdle(on, at: now), now: now); note("mac idle \(on)")
-                default: if let r = mac.phone { try mac.switchTo(r.projectID, at: now, now: now); note("mac continue here") }
+                default: if let r = mac.phone, let p = r.projectID { try mac.switchTo(p, at: now, now: now); note("mac continue here") }
                 }
             } else {
                 look()
                 switch rnd.upTo(10) {
-                case ..<5: try phone.act(.switchTo(projectID: p), now); note("phone switch")
+                case ..<5: try phone.act(.switchTo(taskID: p), now); note("phone switch")
                 case ..<8: try phone.act(.stop, now); note("phone stop")
                 case ..<9: try phone.act(.breakStart, now); note("phone break")
                 default: try phone.act(.breakEnd, now); note("phone resume")
@@ -134,7 +134,7 @@ import Core
             if rnd.flip(0.7) { try sleep(true) }
             for _ in 0..<Int(1 + rnd.upTo(3)) {
                 now += 1 + 1800 * rnd.unit(); look()
-                if rnd.flip(0.3) { try phone.act(.stop, now); note("phone stop") } else { try phone.act(.switchTo(projectID: p()), now); note("phone switch") }
+                if rnd.flip(0.3) { try phone.act(.stop, now); note("phone stop") } else { try phone.act(.switchTo(taskID: p()), now); note("phone switch") }
                 look()
                 if rnd.flip(0.5) { for _ in 0..<4 { try phoneSync() } }
             }
@@ -178,7 +178,7 @@ import Core
 
         // MARK: what must hold
 
-        struct Row { var from: Date, to: Date, project: UUID }
+        struct Row { var from: Date, to: Date, project: UUID? }
         func left(_ d: Fuzz.Device) -> [Row] {
             Ledger.records(d.ctx, device: d.name, since: .distantPast).map { Row(from: $0.startedAt, to: $0.endedAt ?? now, project: $0.projectID) }.filter { $0.to > $0.from }
         }
@@ -188,13 +188,13 @@ import Core
             for (i, (r, merged)) in mac.truth.enumerated() {
                 let f = focusedStretches(start: r.startedAt, end: r.endedAt, events: r.events), hand = !merged && !midnight(r.endedAt)
                 // Stopped by the merge and gone on from the piece after the phone's stint: one stint.
-                if let j = out.lastIndex(where: { $0.goesOn && $0.project == r.projectID && $0.end >= r.startedAt }) {
+                if let j = out.lastIndex(where: { $0.goesOn && $0.project == r.taskID && $0.end >= r.startedAt }) {
                     out[j].focused = out[j].focused.compactMap { $0.start < r.startedAt ? DateInterval(start: $0.start, end: Swift.min($0.end, r.startedAt)) : nil } + f
                     out[j].end = r.endedAt; out[j].byHand = hand; out[j].goesOn = mac.wentOn.contains(i)
-                } else if midnight(r.startedAt), let k = out.lastIndex(where: { $0.end == r.startedAt && $0.project == r.projectID }) {
+                } else if midnight(r.startedAt), let k = out.lastIndex(where: { $0.end == r.startedAt && $0.project == r.taskID }) {
                     out[k].end = r.endedAt; out[k].focused += f; out[k].byHand = hand; out[k].goesOn = mac.wentOn.contains(i)
                 } else {
-                    out.append(Was(start: r.startedAt, end: r.endedAt, focused: f, project: r.projectID, byHand: hand, id: nil, goesOn: mac.wentOn.contains(i)))
+                    out.append(Was(start: r.startedAt, end: r.endedAt, focused: f, project: r.taskID, byHand: hand, id: nil, goesOn: mac.wentOn.contains(i)))
                 }
             }
             return out
