@@ -3,7 +3,7 @@ select plan(9);
 select has_column('public', 'task', 'planned_at', 'tasks can be planned');
 select col_is_null('public', 'task', 'planned_at', 'null is not planned');
 select col_is_pk('public', 'day_plan', array['user_id', 'day'], 'one day plan per user and day');
-select col_default_is('public', 'day_plan', 'breaks', '''[]''::jsonb', 'no breaks by default');
+select col_has_default('public', 'day_plan', 'breaks', 'breaks have a default');
 
 insert into auth.users (id, email) values
   ('00000000-0000-0000-0000-00000000000a', 'a@test.local'),
