@@ -61,16 +61,26 @@ public func focusedStretches(start: Date, end: Date, events: [SessionEvent]) -> 
     account(start: start, end: end, events: events).focused
 }
 
-private func account(start: Date, end: Date, events: [SessionEvent]) -> (totals: SessionTotals, focused: [DateInterval]) {
+/// When the session was idle or asleep (not on a break), by the same rules: the timeline's dashed boxes.
+public func idleStretches(start: Date, end: Date, events: [SessionEvent]) -> [(span: DateInterval, asleep: Bool)] {
+    account(start: start, end: end, events: events).idle
+}
+
+private func account(start: Date, end: Date, events: [SessionEvent]) -> (totals: SessionTotals, focused: [DateInterval], idle: [(span: DateInterval, asleep: Bool)]) {
     let start = whole(start), end = whole(end)
-    guard end > start else { return (SessionTotals(), []) }
+    guard end > start else { return (SessionTotals(), [], []) }
     var totals = SessionTotals()
     var focused: [DateInterval] = []
+    var idle: [(span: DateInterval, asleep: Bool)] = []
     var isOff = false, isBreak = false, isIdle = false, isAsleep = false
     var cursor = start
 
     func advance(to time: Date) {
         let d = Int(time.timeIntervalSince(cursor))
+        if !isBreak, isAsleep || isIdle, d > 0 {
+            if let l = idle.last, l.span.end == cursor, l.asleep == isAsleep { idle[idle.count - 1].span.end = time }
+            else { idle.append((DateInterval(start: cursor, end: time), isAsleep)) }
+        }
         if isBreak { totals.breakSec += d } else if isAsleep { totals.sleepSec += d } else if isIdle { totals.idleSec += d }
         else if isOff { totals.offtaskSec += d } else {
             totals.focusedSec += d
@@ -100,7 +110,7 @@ private func account(start: Date, end: Date, events: [SessionEvent]) -> (totals:
         }
     }
     advance(to: end)
-    return (totals, focused)
+    return (totals, focused, idle)
 }
 
 public extension SessionTotals {
