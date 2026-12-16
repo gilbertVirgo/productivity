@@ -79,18 +79,19 @@ public extension Ledger {
         return gone + (try claim(ctx, s.claim, taskID: taskID, recorded: recorded, device: device, now: now))
     }
 
-    /// A block drawn on empty past time: added time, where nothing was recorded, for a new Untitled task that is done when the
-    /// block ends (like a spoken past task). nil when none of it was free: then nothing is saved.
-    static func addBlock(_ ctx: ModelContext, _ span: DateInterval, recorded: [DateInterval], device: String, now: Date) throws -> (task: UUID, edit: TimelineEdit)? {
-        let t = TaskItem(title: "", now: now)
-        t.doneAt = min(span.end, now)
-        ctx.insert(t)
+    /// A block drawn on empty past time: added time, where nothing was recorded, for a new Untitled task (or `task`, as for spoken
+    /// past time) that is done when the block ends. nil when none of it was free: then nothing is saved.
+    static func addBlock(_ ctx: ModelContext, _ span: DateInterval, task: TaskItem? = nil, recorded: [DateInterval], device: String,
+                         now: Date) throws -> (task: UUID, edit: TimelineEdit)? {
+        let t = task ?? TaskItem(title: "", now: now)
+        if task == nil { ctx.insert(t) }
         let before = moveIDs(ctx)
         var e = TimelineEdit()
         e.added = try addTime(ctx, projectID: nil, in: onMs(span), taken: recorded, device: device, now: now, taskID: t.id).map(\.id)
-        guard !e.added.isEmpty else { ctx.delete(t); return nil }
+        guard !e.added.isEmpty else { if task == nil { ctx.delete(t) }; return nil }
+        t.doneAt = min(span.end, now); t.updatedAt = now
         e.moves = Array(moveIDs(ctx).subtracting(before))
-        e.tasks = [t.id]
+        if task == nil { e.tasks = [t.id] }
         try ctx.save()
         return (t.id, e)
     }

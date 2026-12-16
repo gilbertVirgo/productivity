@@ -77,6 +77,8 @@ public extension Syncable {
     public var currentAt: Date? = nil
     /// Soft delete: remote deletes aren't pulled, so a delete syncs as an update.
     public var deletedAt: Date? = nil
+    /// Planned on the timeline from here for `estimateMin` (30 when nil); nil is Not planned (spec 2026-12-15 §4.1).
+    public var plannedAt: Date? = nil
     public var project: Project?
 
     public init(title: String, estimateMin: Int? = nil, estimateGuessed: Bool = false, source: String = "manual", sort: Int = 0, now: Date = .now) {
@@ -213,9 +215,35 @@ public extension Syncable {
     }
 }
 
+/// One day's plan (spec 2026-12-15 §4.2): today's hours when they differ from the Setting, and its breaks. One row per day.
+@Model public final class DayPlanRecord: Syncable {
+    /// Local `yyyy-MM-dd`.
+    @Attribute(.unique) public var day: String
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var syncedAt: Date? = nil
+    public var startsAt: Date?
+    public var endsAt: Date?
+    /// JSON `[StoredBreak]`.
+    public var breaksData: Data = Data("[]".utf8)
+
+    public init(day: String, now: Date) { self.day = day; createdAt = now; updatedAt = now }
+
+    public var breaks: [StoredBreak] {
+        get { (try? SyncCoding.decoder.decode([StoredBreak].self, from: breaksData)) ?? [] }
+        set { breaksData = (try? SyncCoding.encoder.encode(newValue)) ?? Data("[]".utf8) }
+    }
+}
+
+/// A break as `day_plan.breaks` holds it.
+public struct StoredBreak: Codable, Equatable, Sendable {
+    public var name: String, start: Date, minutes: Int
+    public init(name: String, start: Date, minutes: Int) { self.name = name; self.start = start; self.minutes = minutes }
+}
+
 public enum StintSchema {
     public static let models: [any PersistentModel.Type] = [
         Project.self, AllowRule.self, TaskItem.self, SessionRecord.self, PointEvent.self, Treat.self,
-        Tombstone.self, GoalResultRecord.self, TimeMove.self,
+        Tombstone.self, GoalResultRecord.self, TimeMove.self, DayPlanRecord.self,
     ]
 }

@@ -23,7 +23,25 @@ public enum Mapping {
     public static func row(_ t: TaskItem, userID: UUID) -> TaskRow? {
         TaskRow(id: t.id, userID: userID, updatedAt: t.updatedAt, projectID: t.project?.id, title: t.title, estimateMin: t.estimateMin,
                        estimateGuessed: t.estimateGuessed, doneAt: t.doneAt, source: t.source, sort: t.sort,
-                       activeAt: t.activeAt, currentAt: t.currentAt, deletedAt: t.deletedAt)
+                       activeAt: t.activeAt, currentAt: t.currentAt, deletedAt: t.deletedAt, plannedAt: t.plannedAt)
+    }
+
+    public static func row(_ d: DayPlanRecord, userID: UUID) -> DayPlanRow {
+        DayPlanRow(userID: userID, day: d.day, updatedAt: d.updatedAt, startsAt: d.startsAt, endsAt: d.endsAt, breaks: d.breaks)
+    }
+
+    /// Last write wins, as for every editable row.
+    public static func apply(_ r: DayPlanRow, to d: DayPlanRecord) {
+        guard r.updatedAt > d.updatedAt else { return }
+        d.startsAt = r.startsAt; d.endsAt = r.endsAt; d.breaks = r.breaks
+        d.updatedAt = r.updatedAt; d.syncedAt = r.updatedAt
+    }
+
+    public static func insert(_ r: DayPlanRow, in ctx: ModelContext) -> DayPlanRecord {
+        let d = DayPlanRecord(day: r.day, now: r.updatedAt)
+        d.startsAt = r.startsAt; d.endsAt = r.endsAt; d.breaks = r.breaks; d.syncedAt = r.updatedAt
+        ctx.insert(d)
+        return d
     }
 
     public static func row(_ t: Treat, userID: UUID) -> TreatRow {
@@ -88,7 +106,7 @@ public enum Mapping {
         guard r.updatedAt > t.updatedAt else { return false }
         t.title = r.title; t.estimateMin = r.estimateMin; t.estimateGuessed = r.estimateGuessed
         t.doneAt = r.doneAt; t.source = r.source; t.sort = r.sort
-        t.activeAt = r.activeAt; t.currentAt = r.currentAt; t.deletedAt = r.deletedAt
+        t.activeAt = r.activeAt; t.currentAt = r.currentAt; t.deletedAt = r.deletedAt; t.plannedAt = r.plannedAt
         if r.projectID != t.project?.id, let ctx = t.modelContext {
             if let id = r.projectID { if let p = project(id, ctx) { t.project = p } } else { t.project = nil }
         }
@@ -151,7 +169,7 @@ public enum Mapping {
         guard p != nil || r.projectID == nil else { return nil }
         let t = TaskItem(title: r.title, estimateMin: r.estimateMin, estimateGuessed: r.estimateGuessed, source: r.source, sort: r.sort, now: r.updatedAt)
         t.id = r.id; t.doneAt = r.doneAt; t.syncedAt = r.updatedAt
-        t.activeAt = r.activeAt; t.currentAt = r.currentAt; t.deletedAt = r.deletedAt
+        t.activeAt = r.activeAt; t.currentAt = r.currentAt; t.deletedAt = r.deletedAt; t.plannedAt = r.plannedAt
         ctx.insert(t)
         t.project = p
         return t

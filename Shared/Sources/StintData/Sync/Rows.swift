@@ -65,11 +65,12 @@ public struct TaskRow: Codable, Sendable, Equatable {
     public var activeAt: Date? = nil
     public var currentAt: Date? = nil
     public var deletedAt: Date? = nil
+    public var plannedAt: Date? = nil
     public var serverUpdatedAt: Date? = nil
     enum CodingKeys: String, CodingKey {
         case id, userID = "user_id", updatedAt = "updated_at", projectID = "project_id", title
         case estimateMin = "estimate_min", estimateGuessed = "estimate_guessed", doneAt = "done_at", source, sort
-        case activeAt = "active_at", currentAt = "current_at", deletedAt = "deleted_at"
+        case activeAt = "active_at", currentAt = "current_at", deletedAt = "deleted_at", plannedAt = "planned_at"
         case serverUpdatedAt = "server_updated_at"
     }
     public func encode(to e: Encoder) throws {
@@ -79,6 +80,24 @@ public struct TaskRow: Codable, Sendable, Equatable {
         try c.encode(estimateMin, forKey: .estimateMin); try c.encode(estimateGuessed, forKey: .estimateGuessed)
         try c.encode(doneAt, forKey: .doneAt); try c.encode(source, forKey: .source); try c.encode(sort, forKey: .sort)
         try c.encode(activeAt, forKey: .activeAt); try c.encode(currentAt, forKey: .currentAt); try c.encode(deletedAt, forKey: .deletedAt)
+        try c.encode(plannedAt, forKey: .plannedAt)
+    }
+}
+
+/// One day's plan (migration 18). Keyed by user and day: both devices write the same row.
+public struct DayPlanRow: Codable, Sendable, Equatable {
+    public var userID: UUID, day: String, updatedAt: Date
+    public var startsAt: Date?, endsAt: Date?
+    public var breaks: [StoredBreak]
+    public var serverUpdatedAt: Date? = nil
+    enum CodingKeys: String, CodingKey {
+        case userID = "user_id", day, updatedAt = "updated_at", startsAt = "starts_at", endsAt = "ends_at", breaks
+        case serverUpdatedAt = "server_updated_at"
+    }
+    public func encode(to e: Encoder) throws {
+        var c = e.container(keyedBy: CodingKeys.self)
+        try c.encode(userID, forKey: .userID); try c.encode(day, forKey: .day); try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encode(startsAt, forKey: .startsAt); try c.encode(endsAt, forKey: .endsAt); try c.encode(breaks, forKey: .breaks)
     }
 }
 

@@ -19,7 +19,7 @@ public final class SyncEngine {
 
     /// Re-read this far behind the watermark: transactions can commit out of `now()` order; re-applying is idempotent.
     private static let lookback: TimeInterval = 300
-    private static let editableTables = ["project", "project_allow", "task", "treat", "session", "time_move"]
+    private static let editableTables = ["project", "project_allow", "task", "treat", "session", "time_move", "day_plan"]
 
     public init(client: SupabaseClient, context: ModelContext, defaults: UserDefaults = .standard,
                 pushesProfile: Bool = true, device: String = Ledger.mac) {
@@ -34,6 +34,7 @@ public final class SyncEngine {
         try await pushEditable("project_allow", AllowRule.self) { m in Mapping.row(m, userID: userID).map { ($0, m.updatedAt) } }
         try await pushEditable("task", TaskItem.self) { m in Mapping.row(m, userID: userID).map { ($0, m.updatedAt) } }
         try await pushEditable("treat", Treat.self) { m in (Mapping.row(m, userID: userID), m.updatedAt) }
+        try await pushEditable("day_plan", DayPlanRecord.self, onConflict: "user_id,day") { m in (Mapping.row(m, userID: userID), m.updatedAt) }
 
         let sessions = try dirty(SessionRecord.self).filter { $0.device == device || $0.device == Ledger.added } // only the owner writes a row; added time has none
         let sent = sessions.map { ($0, Mapping.row($0, userID: userID), Mapping.sessionChildren($0, userID: userID)) }
@@ -78,10 +79,10 @@ public final class SyncEngine {
     /// `build` returns the wire row plus the `updatedAt` captured at build time. syncedAt takes that value, not the
     /// model's current one, so an edit made during the await stays dirty.
     private func pushEditable<M: PersistentModel & Syncable & AnyObject, R: Encodable>(
-        _ table: String, _ type: M.Type, ignoreDuplicates: Bool = false, build: (M) -> (R, Date)?
+        _ table: String, _ type: M.Type, onConflict: String = "id", ignoreDuplicates: Bool = false, build: (M) -> (R, Date)?
     ) async throws {
         let sent = try dirty(type).compactMap { m in build(m).map { (m, $0.0, $0.1) } }
-        try await upsert(table, sent.map(\.1), ignoreDuplicates: ignoreDuplicates)
+        try await upsert(table, sent.map(\.1), onConflict: onConflict, ignoreDuplicates: ignoreDuplicates)
         for (var m, _, at) in sent { m.syncedAt = at } // `var` is required: Syncable is not class-bound, so the compiler rejects assigning through a `let`
         try context.save()
     }
@@ -170,6 +171,13 @@ public final class SyncEngine {
             if let t = tasks[r.id] { _ = Mapping.apply(r, to: t) } else if let t = Mapping.insert(r, in: context) { tasks[r.id] = t }
         }
         advance("task", trs.compactMap(\.serverUpdatedAt))
+
+        // No id: one row per day. A day's row stays small, so one page.
+        let dps: [DayPlanRow] = try await client.from("day_plan").select()
+            .gt("server_updated_at", value: Self.iso(watermark("day_plan").addingTimeInterval(-Self.lookback))).order("server_updated_at").execute().value
+        var days = Dictionary(try context.fetch(FetchDescriptor<DayPlanRecord>()).map { ($0.day, $0) }, uniquingKeysWith: { a, _ in a })
+        for r in dps { if let d = days[r.day] { Mapping.apply(r, to: d) } else { days[r.day] = Mapping.insert(r, in: context) } }
+        advance("day_plan", dps.compactMap(\.serverUpdatedAt))
 
         let tr: [TreatRow] = try await fetchAll("treat", column: "server_updated_at")
         var treats = try byID(Treat.self, \.id); dead = try deadIDs()
