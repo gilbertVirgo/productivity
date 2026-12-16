@@ -3,7 +3,7 @@ import SwiftData
 import Core
 import StintData
 
-/// Settings: projects, reminders, account.
+/// Settings, one page (decision 53): Groups, Workday, Reminders, Account.
 struct SettingsSheet: View {
     @Environment(PhoneSync.self) private var sync
     @Environment(\.dismiss) private var dismiss
@@ -38,9 +38,10 @@ struct SettingsSheet: View {
                             } label: { Row(opens: projects.isEmpty, bold: false) { Text("New group").fontWeight(.semibold).underline() }.contentShape(Rectangle()) }
                             .buttonStyle(.plain)
                         }
+                        WorkdaySection()
                         RemindersSection()
                         AccountSection()
-                        Text("On-task apps, websites and friends’ links are set on your Mac.").font(.stint(15)).foregroundStyle(Theme.soft)
+                        Text("Off Mac and on-task apps and websites are set on your Mac.").font(.stint(15)).foregroundStyle(Theme.soft)
                     }
                     .padding(16)
                 }
@@ -60,10 +61,7 @@ private struct ProjectRow: View {
         Row(opens: opens) {
             Text(project.name)
         } value: {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(project.weeklyHoursGoal.map { "\(goalText(Int($0 * 3600))) a week" } ?? "No goal")
-                Chevron.opens(size: 17)
-            }
+            Chevron.opens(size: 17)
         }
         .overlay(alignment: .leading) {
             if !type.isAccessibilitySize { ProjectIcon(name: project.name, icon: project.icon, size: 18).frame(width: 28, alignment: .leading) }
@@ -97,9 +95,6 @@ struct ProjectEditorView: View {
                             set: { project.shortName = $0.isEmpty ? nil : $0; project.updatedAt = .now }),
                                   prompt: Text(project.menuTitle).foregroundStyle(Theme.soft))
                     }
-                    WeeklyGoalRow(value: project.weeklyHoursGoal) { project.weeklyHoursGoal = $0; project.updatedAt = .now }
-                    YesNoRow(label: "Off Mac", on: edit(\.offMac), detail: "No idle or off-task checks")
-                    YesNoRow(label: "Friends", on: edit(\.shared), detail: "See its goal on your page")
                 }
                 VStack(spacing: 0) {
                     Heading("Icon")
@@ -128,53 +123,34 @@ struct ProjectEditorView: View {
     }
 }
 
-struct YesNoRow: View {
-    let label: String
-    @Binding var on: Bool
-    var detail: String
+/// Settings › Workday (decision 38): stored here; planning uses it (stage 3).
+private struct WorkdaySection: View {
+    @State private var start = Workday.start
+    @State private var end = Workday.end
+
     var body: some View {
-        Button { on.toggle() } label: {
-            Row(label) { Text(detail).foregroundStyle(Theme.soft).font(.stint(15)) } value: {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(on ? "Yes" : "No").font(.stint(17, .semibold)).foregroundStyle(Theme.ink)
-                    Chevron.choice(size: 17)
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            Heading("Workday")
+            HStack {
+                Text("Hours")
+                Spacer()
+                picker("Starts", $start, Workday.startKey)
+                Text("to")
+                picker("Ends", $end, Workday.endKey)
             }
-            .contentShape(Rectangle())
+            .padding(.vertical, 6)
+            .overlay(alignment: .top) { Rule() }
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore).accessibilityLabel("\(label): \(detail)")
-        .accessibilityValue(on ? "Yes" : "No").accessibilityAddTraits(.isToggle)
-        .accessibilityAction { on.toggle() }
-    }
-}
-
-/// Hours a week: empty = no goal. Invalid text is shown and not saved.
-private struct WeeklyGoalRow: View {
-    let set: (Double?) -> Void
-    @State private var text: String
-    @State private var error: String?
-
-    init(value: Double?, set: @escaping (Double?) -> Void) {
-        self.set = set
-        _text = State(initialValue: value.map { $0.formatted() } ?? "")
     }
 
-    var body: some View {
-        Row("Goal") {
-            VStack(alignment: .leading, spacing: 2) {
-                TextField("None", text: $text, prompt: Text("None").foregroundStyle(Theme.soft)).keyboardType(.decimalPad)
-                    .accessibilityLabel("Weekly goal in hours")
-                    .onChange(of: text) { _, t in
-                        switch GoalInput.parse(t) {
-                        case .empty: error = nil; set(nil)
-                        case .value(let v): error = nil; set(v)
-                        case .invalid(let m): error = m
-                        }
-                    }
-                if let error { Text(error).font(.stint(13)).foregroundStyle(Theme.error) }
-            }
-        } value: { Text("hours a week") }
+    private func picker(_ label: String, _ m: Binding<Int>, _ key: String) -> some View {
+        DatePicker(label, selection: Binding(
+            get: { Calendar.current.startOfDay(for: .now).addingTimeInterval(Double(m.wrappedValue) * 60) },
+            set: {
+                let c = Calendar.current.dateComponents([.hour, .minute], from: $0)
+                m.wrappedValue = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+                UserDefaults.standard.set(m.wrappedValue, forKey: key)
+            }), displayedComponents: .hourAndMinute).labelsHidden()
     }
 }
 

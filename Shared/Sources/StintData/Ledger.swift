@@ -113,3 +113,9 @@ public enum Ledger {
         Core.breakSec(summaries(ctx, since: interval.start), in: interval)
     }
 }
+
+public extension ModelContext {
+    func saveLogged() {
+        do { try save() } catch { Logger(subsystem: "dev.stint", category: "ui").error("save: \(error)") }
+    }
+}

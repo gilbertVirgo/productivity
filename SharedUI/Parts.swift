@@ -232,37 +232,3 @@ extension Row where Value == EmptyView {
         self.init(label, opens: opens, thin: thin, bold: bold, size: size, content: content) { EmptyView() }
     }
 }
-
-/// Hours against a weekly goal: the same bar on a baseline as the day line.
-struct GoalBar: View {
-    let name: String
-    let sec: Int
-    let goalSec: Int?
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(name).font(.stint(17, .bold)).lineLimit(1)
-                Spacer(minLength: 12)
-                Text(goalSec.map { "\(spentText(sec)) of \(goalText($0))" } ?? spentText(sec)).font(.stint(17)).lineLimit(1).layoutPriority(1)
-            }
-            if let g = goalSec, g > 0 { Baseline(fraction: Double(sec) / Double(g)) }
-        }
-        .foregroundStyle(Theme.ink)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-struct Baseline: View {
-    let fraction: Double
-    var height: CGFloat = 14
-    var body: some View {
-        GeometryReader { g in
-            Theme.ink.frame(width: g.size.width * min(1, max(0, fraction)))
-        }
-        .frame(height: height)
-        .overlay(alignment: .trailing) { Theme.ink.frame(width: 2) }
-        .padding(.bottom, 2)
-        .overlay(alignment: .bottom) { Rule() }
-        .accessibilityHidden(true)
-    }
-}

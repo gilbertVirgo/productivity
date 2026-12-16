@@ -613,11 +613,6 @@ extension PhoneSync {
         running.map { $0.dial(lead: lead, start: shownStart, at: $0.isStale(at: now) ? $0.lastSeen : now) }
     }
 
-    var addedRows: [SessionRecord] { Ledger.addedRows(ctx) }
-
-    /// The running stint's group.
-    var runningGroupID: UUID? { Ledger.task(ctx, running?.firstTaskID)?.project?.id ?? running?.projectID }
-
     /// A task's title, else a group's name: the forms' words.
     func name(_ id: UUID) -> String {
         Ledger.task(ctx, id)?.shownTitle ?? (try? ctx.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.id == id })))?.first?.name ?? "Another group"
@@ -628,7 +623,6 @@ extension PhoneSync {
         let now = Date.now
         return edit { _ = try Ledger.addTime($0, projectID: projectID, in: span, taken: recorded(now: now).map(\.span), device: Ledger.phone, now: now, taskID: taskID) }
     }
-    func removeAdded(_ r: SessionRecord) -> Bool { edit { try Ledger.removeAdded($0, r, device: Ledger.phone, now: .now) } }
 
     private func edit(_ f: (ModelContext) throws -> Void) -> Bool {
         guard whole(f) != nil else { return false }
@@ -666,40 +660,47 @@ extension PhoneSync {
         }.map(\.sessionID)
     }
 
-    /// The day Stints shows; its Mac stints' events are read on the next refresh (R1).
+    /// The day the timeline shows; its Mac stints' events are read on the next refresh (R1).
     var stintsDay: Date? {
         get { shownDay }
         set { let was = shownDay; shownDay = newValue; if newValue != nil, newValue != was { syncSoon() } }
     }
+}
 
-    /// The day's rows: the Mac's from the feed, this phone's and added time from the store. Reads `snapshot`, so a view
-    /// that calls it is drawn again after every refresh.
-    func stintRows(day: Date) -> [Part] {
+// MARK: the timeline (spec 2026-12-15 §3)
+
+extension PhoneSync: TimelineSource {
+    var context: ModelContext { ctx }
+    var device: String { Ledger.phone }
+
+    /// The Mac's from the feed, this phone's and added time from the store. Reads `snapshot`, so a view that calls it is drawn
+    /// again after every refresh.
+    func recorded(day: Date) -> [Recorded] {
         _ = snapshot
-        let d = cal.dayInterval(containing: day), ids = localIDs, moves = Ledger.moves(ctx), group = Ledger.groups(ctx)
+        let d = cal.dayInterval(containing: day), ids = localIDs
         let fed = feed.rows.filter { !ids.contains($0.sessionID) && $0.startedAt >= d.start && $0.startedAt < d.end }.compactMap(feed.recorded) // running ones: nil
-        return Credit.rows(fed.flatMap { Credit.parts($0, moves: moves, group: group) } + Ledger.parts(ctx, since: d.start, moves: moves).filter { $0.stintStart < d.end })
+        return fed + Ledger.recorded(ctx, day: d)
     }
 
-    /// What `range` of the row's stint holds; nil when its events aren't known here (R1).
-    func movable(_ row: Part, _ range: DateInterval) -> SessionTotals? {
-        let id = row.sessionID // this phone's and added time from the store, as `stintRows` shows them (review I1); the Mac's from the feed
-        let r = localIDs.contains(id)
-            ? (try? ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })).first).flatMap { s in
-                s.endedAt.map { s.recorded(end: $0, events: s.events) } }
-            : feed.rows.first { $0.sessionID == id }.flatMap(feed.recorded)
-        return r.flatMap { Credit.totals($0, from: range.start, to: range.end) }
+    func recordedSpans(now: Date) -> [DateInterval] { recorded(now: now).map(\.span) }
+
+    func runningBar(at now: Date) -> RunningBar? {
+        running.map { r in
+            RunningBar(start: r.startedAt, taskID: r.firstTaskID, focusedSec: r.totals(at: r.isStale(at: now) ? r.lastSeen : now).focusedSec,
+                       canStartEarlier: earlier(at: now) != nil)
+        }
     }
 
-    /// nil if it couldn't be saved; then nothing has changed.
-    func moveTime(_ row: Part, _ range: DateInterval, to project: UUID) -> MoveResult? {
-        let fresh = stintRows(day: row.stintStart)
-        guard let r = whole({ try Ledger.move($0, shown: row, range: range, to: project, fresh: fresh, device: Ledger.phone, now: .now) }) else { return nil }
-        if r == .moved { rebuild(now: .now); Task { if optimistic == nil { await show() }; await refresh() } } // `rebuild` re-sets `running`: the lead follows (B12)
-        return r
+    func save(_ f: (ModelContext) throws -> TimelineEdit) -> TimelineEdit? {
+        var out: TimelineEdit?
+        return edit { out = try f($0) } ? out : nil
     }
 
-    func addedProjects(_ r: SessionRecord) -> [UUID] { Ledger.creditedProjects(r, moves: Ledger.moves(ctx), group: Ledger.groups(ctx)) }
+    func weekTotals(now: Date) -> [(name: String, sec: Int)] { (snapshot?.lines ?? []).map { ($0.name, $0.weekFocusedSec) } }
+
+    func stopRunning() { Task { await send(.stop) } }
+    func tasksChanged() { boardChanged() }
+    func show(day: Date?) { stintsDay = day }
 }
 
 // MARK: board (spec 2026-11-27 §4)

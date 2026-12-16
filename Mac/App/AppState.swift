@@ -7,7 +7,6 @@ import os
 
 struct Nudge: Equatable { var bundleID: String; var host: String?; var startedAt: Date }
 
-struct TodayStats: Equatable { var focusedSec: Int; var breakLeftSec: Int }
 
 /// `fromID`, `toID`: tasks.
 struct SwitchUndo: Equatable { var fromID: UUID; var toID: UUID; var since: Date; var until: Date; var suggestion: SwitchSuggester.Suggestion }
@@ -15,7 +14,7 @@ struct SwitchUndo: Equatable { var fromID: UUID; var toID: UUID; var since: Date
 /// The Mac's tracking state (spec 2026-11-26 §5, 2026-12-15 §2): one current task, switched from the menu bar, hotkey,
 /// suggestions or the phone.
 @MainActor @Observable
-final class AppState {
+final class AppState: TimelineSource {
     private static let log = Logger(subsystem: "dev.stint.mac", category: "app")
     static let ownBundleID = Bundle.main.bundleIdentifier ?? "dev.stint.mac"
 
@@ -123,42 +122,10 @@ final class AppState {
         return closed + open + (phone?.firstTaskID == id ? phone?.totals(at: now).focusedSec ?? 0 : 0)
     }
 
-    func todayStats() -> TodayStats {
-        let day = calendar.dayInterval(containing: clock)
-        let sessions = Ledger.summaries(ctx, since: day.start).filter { $0.startedAt < day.end }
-        var focused = sessions.reduce(0) { $0 + $1.focusedSec }
-        var breakUsed = Core.breakSec(sessions, in: day)
-        if let e = tracker.engine {
-            let t = e.totals(at: now)
-            focused += t.focusedSec; breakUsed += t.breakSec
-        }
-        if let t = phone?.totals(at: now) { focused += t.focusedSec; breakUsed += t.breakSec }
-        return TodayStats(focusedSec: focused, breakLeftSec: max(0, allowanceSec - breakUsed))
-    }
-
-    /// Focus time is accruing right now.
-    var isFocusing: Bool { running.map { !$0.onBreak && !$0.offTask && !$0.paused } ?? false }
     /// Idle or asleep.
     var isPaused: Bool { tracker.engine.map { $0.idle || $0.asleep } ?? false }
     /// Length of the break going on now.
     var breakSec: Int { tracker.engine?.events.last { $0.type == .breakStart }.map { Int(now.timeIntervalSince($0.at)) } ?? 0 }
-
-    /// The day as a line, from both devices' sessions.
-    /// ponytail: the working day (9:00 to 17:00) and the day's plan are set on the phone and don't sync; sync them if they need to match.
-    func dayLine(_ tasks: [TaskItem], now: Date? = nil) -> DayLine {
-        _ = changes
-        let now = now ?? clock, start = calendar.dayInterval(containing: now).start
-        let closed = (try? ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.endedAt != nil && $0.startedAt >= start }))) ?? []
-        var stretches = closed.flatMap { r in
-            focusedStretches(start: r.startedAt, end: r.endedAt ?? r.startedAt,
-                             events: (try? JSONDecoder().decode([SessionEvent].self, from: r.eventsData)) ?? [])
-        }
-        if let r = running { stretches += focusedStretches(start: r.startedAt, end: now, events: r.events) }
-        let b = Board.make(tasks: tasks, trackedTaskID: running?.firstTaskID, now: now, calendar: calendar)
-        let n = DayPlanning.counts(DayPlan(day: ""), tasks: tasks, board: b)
-        return .make(stretches: stretches.map { .init(start: $0.start, end: $0.end, colorHex: "") }, ticks: [], done: n.done, total: n.total,
-                     fromMinute: 9 * 60, toMinute: 17 * 60, now: now, calendar: calendar)
-    }
 
     // MARK: actions
 
@@ -362,9 +329,6 @@ final class AppState {
         shownStart = run.map { Ledger.chainStart(ctx, taskID: $0.firstTaskID, projectID: $0.projectID, startedAt: $0.startedAt) }
     }
 
-    /// The running stint's group, whichever device records it.
-    var runningGroupID: UUID? { findTask(running?.firstTaskID)?.project?.id ?? running?.projectID }
-
     /// A task's title, else a group's name: the forms' words.
     func name(_ id: UUID) -> String { findTask(id)?.shownTitle ?? findProject(id)?.name ?? "Another group" }
 
@@ -376,8 +340,6 @@ final class AppState {
 
     /// What the dial says of the stint that runs.
     var dial: (sec: Int, since: String)? { running?.dial(lead: lead, start: shownStart, at: now) }
-
-    var addedRows: [SessionRecord] { Ledger.addedRows(ctx) }
 
     /// Everything recorded, by either device.
     private func recorded(now: Date, sure: Bool = false) -> [Taken] { Ledger.recordedOnMac(ctx, sure: sure, now: now, calendar: calendar) }
@@ -394,7 +356,6 @@ final class AppState {
         let now = Date.now
         return edit { _ = try Ledger.addTime($0, projectID: projectID, in: span, taken: recorded(now: now).map(\.span), device: Ledger.mac, now: now, taskID: taskID) }
     }
-    func removeAdded(_ r: SessionRecord) -> Bool { edit { try Ledger.removeAdded($0, r, device: Ledger.mac, now: .now) } }
 
     private func edit(_ f: (ModelContext) throws -> Void) -> Bool {
         checkpoint()
@@ -408,33 +369,40 @@ final class AppState {
         do { return try Ledger.whole(ctx, f) } catch { Self.log.error("added: \(error)"); return nil }
     }
 
-    // MARK: change the project of recorded time (spec 2026-12-01)
+    // MARK: the timeline (spec 2026-12-15 §3)
 
-    /// The day's rows for Stints: finished stints and added time that started that day, as parts (R5, R14).
-    func stintRows(day: Date) -> [Part] {
+    var context: ModelContext { ctx }
+    var device: String { Ledger.mac }
+
+    /// Every device's finished stints and added time that started on `day`. Drawn again on `changes`.
+    func recorded(day: Date) -> [Recorded] {
         _ = changes
-        let d = calendar.dayInterval(containing: day)
-        return Credit.rows(Ledger.parts(ctx, since: d.start).filter { $0.stintStart < d.end })
+        return Ledger.recorded(ctx, day: calendar.dayInterval(containing: day))
     }
 
-    /// Focused time `range` of a row would move. nil when its events aren't known here.
-    func movable(_ row: Part, _ range: DateInterval) -> SessionTotals? {
-        let id = row.sessionID
-        guard let r = try? ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.id == id })).first, let end = r.endedAt else { return nil }
-        return Credit.totals(r.recorded(end: end, events: r.events), from: range.start, to: range.end)
+    func recordedSpans(now: Date) -> [DateInterval] { recorded(now: now).map(\.span) }
+
+    /// At `now` as given: the timeline is drawn each minute, not each second.
+    func runningBar(at now: Date) -> RunningBar? {
+        running.map { RunningBar(start: $0.startedAt, taskID: $0.firstTaskID, focusedSec: $0.totals(at: now).focusedSec, canStartEarlier: earlier != nil) }
     }
 
-    /// nil if it couldn't be saved; then nothing has changed.
-    func moveTime(_ row: Part, _ range: DateInterval, to project: UUID) -> MoveResult? {
+    func save(_ f: (ModelContext) throws -> TimelineEdit) -> TimelineEdit? {
         checkpoint()
-        let fresh = stintRows(day: row.stintStart)
-        guard let r = whole({ try Ledger.move($0, shown: row, range: range, to: project, fresh: fresh, device: Ledger.mac, now: .now) }) else { return nil }
-        if r == .moved { refreshLead(); changes += 1; pushLive(); onSessionClosed?() } // the lead may change (B12); syncs soon
-        return r
+        guard let e = whole(f) else { return nil }
+        refreshLead(); changes += 1; pushLive(); onSessionClosed?()
+        return e
     }
 
-    /// What an added row's time counts for: tasks, or groups for rows with none (the Added list's words, R12).
-    func addedProjects(_ r: SessionRecord) -> [UUID] { Ledger.creditedProjects(r, moves: Ledger.moves(ctx), group: Ledger.groups(ctx)) }
+    func weekTotals(now: Date) -> [(name: String, sec: Int)] {
+        let week = calendar.weekInterval(containing: now), group = Ledger.groups(ctx)
+        var sessions = Ledger.summaries(ctx, since: week.start)
+        if let r = running { sessions.append(r.summary(at: now, group: group)) }
+        let groups = activeProjects.map { WidgetSnapshot.ProjectGoals(id: $0.id, name: $0.name, colorHex: $0.colorHex, weeklyHoursGoal: nil, dailyHoursGoal: nil, dailyGoalDays: []) }
+        return WidgetSnapshot.build(projects: groups, sessions: sessions, pointsToday: 0, now: now, calendar: calendar).lines.map { ($0.name, $0.weekFocusedSec) }
+    }
+
+    func stopRunning() { if isTracking { stop() } else if phone != nil { stopPhone() } }
 
     // MARK: plumbing
 

@@ -8,7 +8,7 @@ struct Provider: TimelineProvider {
     func placeholder(in context: Context) -> Entry { Entry(date: .now, snapshot: nil) }
     func getSnapshot(in context: Context, completion: @escaping @Sendable (Entry) -> Void) { completion(load()) }
     /// Spec §6.9: otherwise refresh via the timeline every 15 min. The app reloads timelines after each sync.
-    func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<Entry>) -> Void) {
+    func getTimeline(in context: Context, completion: @escaping @Sendable (WidgetKit.Timeline<Entry>) -> Void) {
         completion(Timeline(entries: [load()], policy: .after(.now.addingTimeInterval(15 * 60))))
     }
     private func load() -> Entry {
@@ -32,29 +32,30 @@ struct WeekWidget: Widget {
             .containerBackground(Theme.paper, for: .widget)
         }
         .configurationDisplayName("This week")
-        .description("Time per group against your weekly goals.")
+        .description("Time per group this week.")
         .supportedFamilies([.systemMedium])
     }
 }
 
+/// This week by group, as the app's pull-down shows it (decision 51). No goals (decision 52).
 private struct WeekGoalsView: View {
     let lines: [WidgetSnapshot.Line]
     var body: some View {
-        let total = lines.reduce(0) { $0 + $1.weekFocusedSec }, planned = lines.compactMap(\.weeklyGoalSec).reduce(0, +)
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text("This week").font(.stintFixed(17, .bold))
                 Spacer()
-                Text(planned > 0 ? "\(spentText(total)) of \(goalText(planned))" : spentText(total)).font(.stintFixed(17))
+                Text(spentText(lines.reduce(0) { $0 + $1.weekFocusedSec })).font(.stintFixed(17))
             }
-            // ponytail: four projects fit; the app shows the rest
+            // ponytail: four groups fit; the app shows the rest
             ForEach(lines.sorted { $0.weekFocusedSec > $1.weekFocusedSec }.prefix(4)) { l in
-                HStack(alignment: .bottom, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(l.name).lineLimit(1).frame(width: Theme.labelWidth, alignment: .leading)
-                    Baseline(fraction: l.weeklyGoalSec.map { Double(l.weekFocusedSec) / Double(max(1, $0)) } ?? 0, height: 10)
-                    Text(spentText(l.weekFocusedSec)).frame(width: 68, alignment: .trailing)
+                    Spacer()
+                    Text(spentText(l.weekFocusedSec))
                 }
                 .font(.stintFixed(15))
+                .overlay(alignment: .top) { Theme.line.frame(height: 1).offset(y: -4) }
             }
             Spacer(minLength: 0)
         }
@@ -65,7 +66,7 @@ private struct WeekGoalsView: View {
 struct DayLineProvider: TimelineProvider {
     func placeholder(in context: Context) -> Entry { Entry(date: .now, snapshot: nil) }
     func getSnapshot(in context: Context, completion: @escaping @Sendable (Entry) -> Void) { completion(entry(.now, load())) }
-    func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<Entry>) -> Void) {
+    func getTimeline(in context: Context, completion: @escaping @Sendable (WidgetKit.Timeline<Entry>) -> Void) {
         let s = load(), now = Date.now
         completion(Timeline(entries: (0..<12).map { entry(now.addingTimeInterval(Double($0) * 600), s) }, policy: .atEnd))
     }

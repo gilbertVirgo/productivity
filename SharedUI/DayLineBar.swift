@@ -60,60 +60,6 @@ struct DayLineBar: View {
     }
 }
 
-/// Total and done, what's left of the day, then the line, which opens Stints (a chevron at its end).
-struct DayLineView: View {
-    let line: DayLine
-    let now: Date
-    let running: Bool
-    /// The done count opens the plan's picture (the phone, once there is a plan).
-    var plan: (() -> Void)? = nil
-    /// The line opens Stints; nil while there are no projects.
-    let stints: (() -> Void)?
-    #if os(macOS)
-    // Shrinking text here sends AppKit into an endless layout pass.
-    private let shrink: CGFloat = 1, chevron: CGFloat = 15
-    #else
-    private let shrink: CGFloat = 0.5, chevron: CGFloat = 17
-    #endif
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(spentText(line.focusedSec)).font(.stint(26, .bold)).lineLimit(1).minimumScaleFactor(shrink)
-                Spacer(minLength: 12)
-                VStack(alignment: .trailing, spacing: 0) {
-                    Group {
-                        if let plan {
-                            Button(action: plan) {
-                                HStack(alignment: .firstTextBaseline, spacing: 4) { Text(doneText(line)); Chevron.opens(size: 17) }
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain).accessibilityHint("Shows the picture of today’s plan")
-                        } else { Text(doneText(line)) }
-                    }
-                    .font(.stint(17)).lineLimit(1).minimumScaleFactor(shrink)
-                    Text(timeLeft(line, at: now)).font(.stint(15)).foregroundStyle(Theme.soft).lineLimit(1).minimumScaleFactor(shrink)
-                }
-            }
-            Button { stints?() } label: {
-                VStack(spacing: 4) {
-                    HStack(alignment: .bottom, spacing: 6) { DayLineBar(line: line, running: running, outlined: false); Chevron.opens(size: chevron).opacity(stints == nil ? 0.4 : 1) }
-                    HStack { Text(clockText(line.from)); Spacer(minLength: 4); Text(clockText(line.to)) }
-                        .font(.stint(15)).lineLimit(1).minimumScaleFactor(shrink).padding(.trailing, chevron - 1)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(stints == nil)
-            .accessibilityLabel("Stints")
-            .accessibilityHint("Shows today’s stints, to change their groups")
-        }
-        .foregroundStyle(Theme.ink)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Today: \(spentText(line.focusedSec)) focused, \(doneText(line)), \(timeLeft(line, at: now))")
-    }
-}
-
 /// "3h 25m left", "Starts 9:00", "Past 17:00".
 func timeLeft(_ line: DayLine, at now: Date) -> String {
     guard let left = line.leftSec(at: now) else { return "Starts \(clockText(line.planFrom))" }

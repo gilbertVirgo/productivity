@@ -44,13 +44,14 @@ private struct PictureGroup: View {
 }
 
 struct GoalsPicture: View {
+    static let maxTasks = 12
     let date: Date
     let tasks: [TaskItem]
     let names: Bool
 
     /// Tasks by project, in plan order.
     private var groups: [(name: String, tasks: [String])] {
-        let shown = tasks.prefix(Rundown.maxTasks)
+        let shown = tasks.prefix(Self.maxTasks)
         guard names else { return [("", shown.map(\.title))] }
         var out: [(name: String, tasks: [String])] = []
         for t in shown {
@@ -65,29 +66,7 @@ struct GoalsPicture: View {
             DialFigure(text: "\(tasks.count)", size: 200).padding(.top, 8)
             Text(tasks.count == 1 ? "task today" : "tasks today").font(.stintFixed(26, .bold)).padding(.bottom, 18)
             ForEach(Array(groups.enumerated()), id: \.offset) { PictureGroup(name: $0.element.name, tasks: $0.element.tasks) }
-            if tasks.count > Rundown.maxTasks { PictureGroup(name: "", tasks: ["and \(tasks.count - Rundown.maxTasks) more"]) }
-        }
-    }
-}
-
-struct RundownPicture: View {
-    let date: Date
-    let rundown: Rundown
-    let line: DayLine
-    let names: Bool
-
-    var body: some View {
-        let count = "\(rundown.doneCount) \(rundown.doneCount == 1 ? "task" : "tasks") done"
-        DayPicture(date: date, ground: Theme.signal) {
-            DialFigure(text: rundown.showsTime ? spentText(rundown.totalSec) : "\(rundown.doneCount)", size: rundown.showsTime ? 128 : 200).padding(.top, 8)
-            Text(rundown.showsTime ? "focused, \(count)" : count).font(.stintFixed(26, .bold)).padding(.bottom, 18)
-            if rundown.showsTime { DayLineBar(line: line, height: 22, ticks: false).padding(.bottom, 24) }
-            if names {
-                ForEach(rundown.groups) { g in PictureGroup(name: g.sec >= 60 ? "\(g.name)\n\(spentText(g.sec))" : g.name, tasks: g.tasks) }
-            } else if !rundown.titles.isEmpty {
-                PictureGroup(name: "", tasks: rundown.titles)
-            }
-            if rundown.more > 0 { PictureGroup(name: "", tasks: ["and \(rundown.more) more"]) }
+            if tasks.count > Self.maxTasks { PictureGroup(name: "", tasks: ["and \(tasks.count - Self.maxTasks) more"]) }
         }
     }
 }

@@ -255,70 +255,11 @@ private let afternoon: Void = {
         #expect(s.taken(now: now) == [Taken(projectID: p, span: DateInterval(start: now - 7200, end: now), seen: now - 3600)])
     }
 
-    /// Lid closed at 11:00, not stopped (spec §2, §4): the form says to stop it first, and nothing after its start is added until
-    /// the phone has stopped it. Then what comes after the Stop is free.
-    @Test func aQuietMacIsStoppedFirst() throws {
-        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:]), run = mac(p.id, noon - 7200, seen: noon - 3600)
-        s.apply(week: [], running: run, now: noon)
-        func check(_ a: TimeInterval, _ b: TimeInterval, at now: Date = noon) -> AddTimeCheck {
-            .make(from: noon + a, to: noon + b, taken: s.taken(now: now), now: now) { _ in p.name }
-        }
-        let stop = "\(p.name) is still running on your Mac. Stop it first."
-        #expect(check(-9000, -7200).sec == 1800 && check(-9000, -7200).problem == nil) // before it began
-        #expect(check(-7200, -3600).problem == "All of this time is already recorded.")
-        #expect(check(-9000, -1800).problem == stop && check(-1800, -600).problem == stop)
-        // The prefill: not after its start, and before it only between stints.
-        func gap(_ more: [DateInterval]) -> DateInterval? { latestGap(in: AddTimeForm.span(of: noon), occupied: s.taken(now: noon).map(\.span) + more, now: noon) }
-        #expect(gap([]) == nil && gap([DateInterval(start: noon - 10800, end: noon - 9000)]) == DateInterval(start: noon - 9000, end: noon - 7200))
-        #expect(s.addTime(p.id, DateInterval(start: noon - 1800, end: noon - 600)) && Ledger.addedRows(c).isEmpty)
-        // Stopped here at 12:00.
-        #expect(try PhoneLedger.act(c, .stop, over: run, now: noon, calendar: PeriodCalendar(timeZone: .current)))
-        s.rebuild(now: noon + 1800)
-        #expect(check(-1800, -600, at: noon + 1800).problem == "All of this time is already recorded.") // the Mac's, once it wakes
-        #expect(check(600, 1200, at: noon + 1800).problem == nil && check(600, 1200, at: noon + 1800).sec == 600)
-    }
-
     @Test func aTakenOverMacOccupiesUpToTheTakeover() throws {
         let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
         try own(c, p.id, noon - 3600, noon - 1800)
         s.apply(week: [], running: mac(p.id, noon - 7200, seen: noon), now: noon)
         #expect(s.taken(now: noon).map(\.span) == [DateInterval(start: noon - 3600, end: noon - 1800), DateInterval(start: noon - 7200, end: noon - 3600)])
-    }
-
-    @Test func addsWhatIsFreeAndRemovesIt() throws {
-        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
-        try own(c, p.id, noon - 5400, noon - 4500)
-        s.apply(week: [macRow(p.id, noon - 2700, noon - 1800)], running: nil, now: noon)
-        #expect(s.addTime(p.id, DateInterval(start: noon - 7200, end: noon)))
-        let free = Ledger.addedRows(c)
-        #expect(free.map(\.startedAt) == [noon - 7200, noon - 4500, noon - 1800] && free.map(\.endedAt) == [noon - 5400, noon - 2700, noon])
-        #expect(free.allSatisfy { Int64(($0.updatedAt.timeIntervalSince1970 * 1000).rounded()) & 1 == 1 }) // stamped as the phone's
-        s.rebuild(now: noon); #expect(s.snapshot?.todayFocusedSec == 7200)
-        #expect(s.removeAdded(free[0]))
-        s.rebuild(now: noon); #expect(s.snapshot?.todayFocusedSec == 5400 && Ledger.addedRows(c).count == 2)
-        #expect(!c.hasChanges)
-    }
-
-    /// Stale totals, or the feed kept from before, still list a row that was removed here: at its old length, or as what would read as a Stop.
-    @Test(arguments: [1800.0, 0]) func removedTimeIsNeverTheMacs(listed: TimeInterval) throws {
-        let c = try ctx(), d = defaults(), p = try project(c)
-        let r = try added(c, p.id, noon - 5400, noon - 3600)
-        let stale = row(r, r.startedAt + listed)
-        let s = PhoneSync(context: c, defaults: d, info: [:])
-        s.apply(week: [stale], running: nil, now: noon)
-        #expect(s.removeAdded(r))
-        let mine = try own(c, p.id, noon - 7200, noon - 1800), open = try own(c, p.id, noon - 1800, nil)
-        func check(_ s: PhoneSync) {
-            #expect(s.settleOthers.isEmpty)
-            #expect(s.snapshot?.todayFocusedSec == 7200 && s.dayLine([], now: noon).focusedSec == 7200)
-            #expect(s.taken(now: noon).map(\.span) == [DateInterval(start: noon - 7200, end: noon - 1800), DateInterval(start: noon - 1800, end: noon)])
-        }
-        s.rebuild(now: noon); check(s)
-        let again = PhoneSync(context: c, defaults: d, info: [:]) // the cached feed
-        again.rebuild(now: noon); check(again)
-        #expect(try again.take([stale], running: nil, events: [], now: noon) == false) // and the next totals, read before the server heard
-        check(again)
-        #expect(mine.endedAt == noon - 1800 && open.endedAt == nil)
     }
 
     @Test func addedTimeInsideAPhoneStintDoesNotCutIt() throws {
@@ -412,34 +353,7 @@ private let afternoon: Void = {
         s.apply(week: [], running: x, now: noon); #expect(s.lead == 0)
     }
 
-    // MARK: what the screens show (spec 2026-11-30 add time §2)
-
-    @Test func sinceOpensTheStintThatRuns() throws {
-        let c = try ctx(), p = try project(c), d = defaults()
-        let s = PhoneSync(context: c, defaults: d, info: [:])
-        #expect(s.earlier(at: noon) == nil && s.shownStart == nil)
-        try added(c, p.id, noon - 5400.3, noon - 3600.4)
-        let run = mac(p.id, noon - 3600.4, seen: noon), form = TimeForm.earlier(run.id)
-        s.apply(week: [], running: run, now: noon)
-        // Exactly where the added time begins. `lead` is whole seconds, so counting it back from the start is not.
-        #expect(s.earlier(at: noon) == Earlier(id: run.id, taskID: nil, projectID: p.id, start: noon - 5400.3) && s.shownStart == noon - 5400.3)
-        #expect(form.stands(s.earlier(at: noon)) && s.shownStart != run.startedAt - Double(s.lead) && s.addedRows.count == 1)
-        #expect(EarlierCheck.make(start: noon - 5400.3, at: nil, taken: s.taken(now: noon)).before == nil)
-        // A Mac not heard of for over 2 minutes.
-        #expect(form.stands(s.earlier(at: noon + 120)) && !form.stands(s.earlier(at: noon + 121)) && TimeForm.add.stands(s.earlier(at: noon + 121)))
-        var r = run
-        r.events = [SessionEvent(.breakStart, at: noon - 60)]; s.running = r
-        #expect(s.earlier(at: noon) == nil)
-        for e in [SessionEventType.idleStart, .offtaskStart, .sleep] { // the same stint
-            r.events = [SessionEvent(e, at: noon - 60)]; s.running = r
-            #expect(form.stands(s.earlier(at: noon)))
-        }
-        // Another stint, of the same project too.
-        s.running = mac(p.id, noon - 60, seen: noon)
-        #expect(s.earlier(at: noon) != nil && !form.stands(s.earlier(at: noon)) && s.shownStart == noon - 60)
-        s.running = nil
-        #expect(s.earlier(at: noon) == nil && s.shownStart == nil)
-    }
+    // MARK: the strip and the timeline
 
     @Test func sinceOpensNothingWhileTheMacIsAsked() throws {
         let c = try ctx(), p = try project(c), d = defaults()
@@ -480,114 +394,18 @@ private let afternoon: Void = {
         #expect(s.running?.totals(at: noon).focusedSec == 600 && s.snapshot?.todayFocusedSec == 1800) // counted once
     }
 
-    /// What the sheet hands the forms.
-    @Test func theFormsAreFilled() throws {
-        let c = try ctx(), p = try project(c), gone = Project(name: "Halden"), s = PhoneSync(context: c, defaults: defaults(), info: [:])
-        gone.archivedAt = noon; c.insert(gone); try c.save()
-        let now = Date.now, run = mac(p.id, now - 3600, seen: now)
-        s.apply(week: [macRow(gone.id, now - 9000, now - 7200)], running: run, now: now)
-        var closed = 0
-        let form = AddTimeForm(s, projects: [gone, p]) { closed += 1 }
-        #expect(form.projects.map(\.id) == [p.id] && form.trackedID == p.id)
-        #expect(form.name(gone.id) == "Halden" && form.name(p.id) == "Northwind" && form.name(UUID()) == "Another group")
-        #expect(form.taken().map(\.projectID).contains(gone.id) && form.taken().count == s.taken(now: .now).count && form.added().isEmpty)
-        #expect(form.add(p.id, DateInterval(start: now - 6000, end: now - 4800)) && form.added().map(\.projectID) == [p.id] && form.taken().count == 3)
-        #expect(form.remove(form.added()[0]) && form.added().isEmpty)
-        form.close(); #expect(closed == 1)
-        let e = try #require(s.earlier(at: now)), early = StartedEarlierForm(s, e, projects: [gone, p]) { closed += 10 }
-        #expect(early.start == run.startedAt && early.name(gone.id) == "Halden" && early.taken().count == 2)
-        #expect(early.add(DateInterval(start: now - 4200, end: now - 3600)) && s.addedRows.count == 1 && s.lead == 600)
-        early.close(); #expect(closed == 11)
-    }
-
-    /// A form closes itself, not a sheet that has come up in its place.
-    @Test func aFormClosesOnlyItself() {
-        let a = UUID(), b = UUID()
-        #expect(PhoneSheet.after(.add, .time(.add)) == nil && PhoneSheet.after(.earlier(a), .time(.earlier(a))) == nil)
-        for up in [PhoneSheet.settings, .newProject, .time(.add), .time(.earlier(b))] { #expect(PhoneSheet.after(.earlier(a), up) == up) }
-        #expect(PhoneSheet.after(.add, nil) == nil)
-    }
-
-    /// DESIGN.md: 44 pt to press. Measured on the row itself: in the list there is nothing between it and its neighbours.
-    @Test func theAddTimeRowIsTallEnough() {
-        for type in [DynamicTypeSize.xSmall, .large, .accessibility3] {
-            let host = UIHostingController(rootView: AddTimeRow {}.dynamicTypeSize(type))
-            #expect(host.sizeThatFits(in: CGSize(width: 370, height: 4000)).height >= 44, "\(type)")
-        }
-    }
-
-    /// Stints opens as a sheet: the form shows today and asks for its Mac stints' events (R1).
-    @Test func theStintsSheetShowsTheForm() async throws {
-        let c = try ctx(), _ = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let w = UIWindow(windowScene: scene)
-        w.rootViewController = UIHostingController(rootView: TimeSheet(form: .stints) {}.environment(s).modelContainer(c.container))
-        w.isHidden = false
-        defer { w.isHidden = true }
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(s.stintsDay == Calendar.current.startOfDay(for: .now))
-    }
-
-    /// The Mac has switched when asked, and the feed hasn't heard of it: adding time doesn't put the old stint back on the dial.
-    @Test func anEditKeepsWhatTheMacSwitchedTo() throws {
-        let c = try ctx(), p = try project(c), q = Project(name: "Halden"), s = PhoneSync(context: c, defaults: defaults(), info: [:])
-        c.insert(q); try c.save()
-        let now = Date.now, old = mac(p.id, now - 3600, seen: now), new = mac(q.id, now - 10, seen: now)
-        s.apply(week: [], running: old, now: now)
-        s.running = new // as `ask` does once the Mac has accepted
-        #expect(s.addTime(q.id, DateInterval(start: now - 7200, end: now - 5400)))
-        #expect(s.running == new && s.dial(at: now)?.sec == 10)
-        #expect(s.dayLine([], now: now).focusedSec == 1800 + 3590 + 10) // the stint before it is still on the line
-        s.running = nil; s.stopped = (old.id, now - 300) // and the same for Stop
-        #expect(s.removeAdded(s.addedRows[0]) && s.running == nil && s.lead == 0)
-        #expect(s.dayLine([], now: now + 600).focusedSec == 3300) // the old stint ends at the Stop, not now
-        s.apply(week: [], running: new, now: now) // the refresh decides
-        #expect(s.running == new)
-    }
-
-    /// The sheet itself: its own timer closes it, with nothing redrawn from outside.
-    @Test(arguments: ["break", "asked", "quiet", "switch"]) func startedEarlierCloses(_ why: String) async throws {
+    /// What the timeline draws: the Mac's finished stints from the feed and time added here, and the week by group.
+    @Test func theTimelineDrawsBothDevices() throws {
         let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
-        var run = mac(p.id, .now - 3600, seen: .now)
-        if why == "quiet" { run.lastSeen = .now - 116 }
-        s.running = run
-        var earlier = 0, add = 0
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        func times(_ w: UIWindow) -> Int {
-            func walk(_ v: UIView) -> Int { (v is UIDatePicker ? 1 : 0) + v.subviews.reduce(0) { $0 + walk($1) } }
-            return walk(w)
-        }
-        let windows = [TimeSheet(form: .earlier(run.id)) { earlier += 1 }, TimeSheet(form: .add) { add += 1 }].map {
-            let w = UIWindow(windowScene: scene)
-            w.rootViewController = UIHostingController(rootView: $0.environment(s).modelContainer(c.container))
-            w.isHidden = false
-            return w
-        }
-        defer { windows.forEach { $0.isHidden = true } }
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(earlier == 0 && times(windows[0]) == 1)
-        switch why {
-        case "break": run.events = [SessionEvent(.breakStart, at: .now - 1)]; s.running = run
-        case "asked": s.waiting = true
-        case "switch": s.running = mac(p.id, .now, seen: .now) // the same project
-        default: break // only time passes
-        }
-        for _ in 0..<100 where earlier == 0 { try await Task.sleep(for: .milliseconds(100)) }
-        #expect(earlier == 1 && add == 0)
-        #expect(times(windows[0]) == 1) // it goes away as it was, not blank
+        let row = macRow(p.id, noon - 7200, noon - 3600)
+        _ = try s.take([row], running: mac(p.id, noon - 600, seen: noon), events: [], read: [], now: noon)
+        let a = try added(c, p.id, noon - 3000, noon - 2400)
+        #expect(Set(s.recorded(day: noon).map(\.id)) == [row.sessionID, a.id])
+        #expect(s.runningBar(at: noon)?.start == noon - 600 && s.runningBar(at: noon)?.focusedSec == 600)
+        #expect(s.weekTotals(now: noon).contains { $0.name == p.name })
     }
 
     // MARK: saves that fail
-
-    @Test func aFailedAddOrRemoveLeavesNothingBehind() throws {
-        let pid = UUID()
-        let c = try unsavable { try self.added($0, pid, self.noon - 7200, self.noon - 3600) }
-        let s = PhoneSync(context: c, defaults: defaults(), info: [:]), r = try #require(Ledger.addedRows(c).first), stamp = r.updatedAt
-        #expect(!s.addTime(pid, DateInterval(start: noon - 1800, end: noon)))
-        #expect(Ledger.addedRows(c).count == 1 && !c.hasChanges)
-        #expect(!s.removeAdded(r))
-        #expect(!c.hasChanges && r.endedAt == noon - 3600 && r.updatedAt == stamp && Ledger.addedRows(c).count == 1)
-    }
 
     @Test func aFailedTrimIsUndoneAndTheRefreshGoesOn() throws {
         let pid = UUID()
@@ -601,19 +419,6 @@ private let afternoon: Void = {
         #expect(try s.take([m], running: run, events: [], now: noon) == false) // nothing to tell, so no loop on a full disk
         #expect(!c.hasChanges && r.endedAt == noon - 1800 && r.updatedAt == stamp && Ledger.records(c, device: Ledger.added, since: .distantPast).count == 1)
         #expect(s.running == run && s.snapshot?.todayFocusedSec == 5400 + 1800 + 60) // the rest of the refresh happened
-    }
-
-    /// A project being typed into, a pull halfway: not this edit's to undo.
-    @Test func undoingAFailedEditTakesNothingElseAlong() throws {
-        let pid = UUID()
-        let c = try unsavable { try self.added($0, pid, self.noon - 7200, self.noon - 1800) }
-        let s = PhoneSync(context: c, defaults: defaults(), info: [:]), r = try #require(Ledger.addedRows(c).first)
-        c.insert(Project(name: "Halden"))
-        func there() throws -> Bool { try c.fetch(FetchDescriptor<Project>()).map(\.name) == ["Halden"] }
-        #expect(!s.addTime(pid, DateInterval(start: noon - 1800, end: noon))); #expect(try there())
-        #expect(!s.removeAdded(r)); #expect(try there())
-        _ = try s.take([macRow(pid, noon - 5400, noon - 3600)], running: nil, events: [], now: noon); #expect(try there())
-        #expect(Ledger.addedRows(c).map(\.endedAt) == [noon - 1800] && Ledger.addedRows(c).map(\.isDirty) == [true])
     }
 
     /// The same for a stint recorded on the phone: a Track that failed to save isn't written by the next save of anything else.
@@ -635,27 +440,6 @@ private let afternoon: Void = {
         #expect(try disk.fetch(FetchDescriptor<Project>()).map(\.name) == ["Halden"] && PhoneLedger.open(c) == nil)
     }
 
-    /// The disk fills up, then has room again: what was reported as not saved must not turn up later.
-    @Test func aFailedEditIsNotWrittenByTheNextSave() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("stint-\(UUID()).store")
-        let k = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(url: url)), c = k.mainContext
-        Self.containers.append(k); c.autosaveEnabled = false
-        let pid = UUID(), s = PhoneSync(context: c, defaults: defaults(), info: [:]), r = try added(c, pid, noon - 7200, noon - 1800)
-        // No file may grow, so a save fails as on a full disk. For the whole process, so nothing is awaited.
-        signal(SIGXFSZ, SIG_IGN)
-        var l = rlimit(); getrlimit(RLIMIT_FSIZE, &l)
-        var none = l; none.rlim_cur = 1
-        setrlimit(RLIMIT_FSIZE, &none)
-        let add = s.addTime(pid, DateInterval(start: noon - 1800, end: noon)), remove = s.removeAdded(r)
-        let again = try? s.take([macRow(pid, noon - 5400, noon - 3600)], running: nil, events: [], now: noon)
-        setrlimit(RLIMIT_FSIZE, &l)
-        #expect(!add && !remove && again == false)
-        r.focusedSec += 1; try c.save() // the row itself is written, with everything it holds
-        let disk = ModelContext(try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(url: url)))
-        let rows = Ledger.records(disk, device: Ledger.added, since: .distantPast)
-        #expect(rows.map(\.endedAt) == [noon - 1800] && rows.map(\.focusedSec) == [5401])
-        #expect(s.removeAdded(r) && r.endedAt == r.startedAt) // and the same edit works now, also in the row held here
-    }
 }
 
 private final class MemoryStorage: AuthLocalStorage, @unchecked Sendable {
@@ -757,34 +541,6 @@ extension PhoneSyncTests {
         #expect(line(s, p)?.weekFocusedSec == 0)
     }
 
-    /// R1: a part move without the stint's events shows it whole on its recorded project, and can't be split, until they are read.
-    @Test func aMacStintSplitWaitsForItsEvents() throws {
-        let c = try ctx(), p = try project(c), f = try freelance(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
-        let r = SessionTotalsRow(sessionID: UUID(), projectID: p.id, startedAt: noon - 7200, endedAt: noon - 3600, focusedSec: 3300, breakSec: 300)
-        let ev = [SessionEventRow(id: UUID(), userID: UUID(), sessionID: r.sessionID, at: noon - 6000, type: "break_start"),
-                  SessionEventRow(id: UUID(), userID: UUID(), sessionID: r.sessionID, at: noon - 5700, type: "break_end")]
-        try move(c, p.id, f.id, noon - 6600, noon - 5400)
-        _ = try s.take([r], running: nil, events: [], read: [], now: noon)
-        #expect(line(s, p)?.todayFocusedSec == 3300 && line(s, f)?.todayFocusedSec == 0)
-        let whole = s.stintRows(day: noon)
-        #expect(whole.map(\.projectID) == [p.id] && whole.map(\.exact) == [false])
-        #expect(s.movable(whole[0], DateInterval(start: noon - 6600, end: noon - 5400)) == nil)
-
-        _ = try s.take([r], running: nil, events: ev, read: [r.sessionID], now: noon)
-        let rows = s.stintRows(day: noon)
-        #expect(rows.map(\.projectID) == [p.id, f.id, p.id] && rows.allSatisfy(\.exact))
-        #expect(rows.map(\.totals.focusedSec) == [600, 900, 1800])
-        #expect(line(s, p)?.todayFocusedSec == 2400 && line(s, f)?.todayFocusedSec == 900)
-        #expect(s.movable(rows[1], DateInterval(start: noon - 6600, end: noon - 5400))?.focusedSec == 900)
-    }
-
-    @Test func runningMacRowsAreNoStintRows() throws {
-        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
-        let open = SessionTotalsRow(sessionID: UUID(), projectID: p.id, startedAt: noon - 600, endedAt: nil, focusedSec: 0, breakSec: 0)
-        s.apply(week: [open], running: nil, now: noon)
-        #expect(s.stintRows(day: noon).isEmpty)
-    }
-
     @Test func whichEventsAreRead() throws {
         let cal = PeriodCalendar(timeZone: .current), p = UUID(), q = UUID(), day = cal.dayInterval(containing: noon)
         let today = macRow(p, noon - 7200, noon - 3600), readLate = macRow(p, noon - 3000, noon - 2400)
@@ -805,50 +561,5 @@ extension PhoneSyncTests {
         let c = try ctx()
         try move(c, UUID(), UUID(), noon - 600, noon)
         #expect(PhoneSync.unsyncedCount(c) == 1)
-    }
-
-    @Test func movingAnOwnStint() throws {
-        let c = try ctx(), p = try project(c), f = try freelance(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
-        try own(c, p.id, noon - 7200, noon - 3600)
-        s.rebuild(now: noon)
-        let row = try #require(s.stintRows(day: noon).first)
-        #expect(s.moveTime(row, DateInterval(start: row.start, end: row.end), to: f.id) == .moved)
-        #expect(line(s, f)?.todayFocusedSec == 3600 && line(s, p)?.todayFocusedSec == 0)
-        #expect(s.stintRows(day: noon).map(\.projectID) == [f.id])
-        #expect(s.moveTime(row, DateInterval(start: row.start, end: row.end), to: f.id) == .gone) // shown as P, it is F now
-    }
-
-    /// R12: Add time's words name the project the time counts for.
-    @Test func addedTimeIsNamedForWhereItCounts() throws {
-        let c = try ctx(), p = try project(c), f = try freelance(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
-        let r = try added(c, p.id, noon - 7200, noon - 3600)
-        try move(c, p.id, f.id, noon - 5400, noon - 3600)
-        #expect(s.taken(now: noon) == [Taken(projectID: p.id, span: DateInterval(start: noon - 7200, end: noon - 5400)),
-                                       Taken(projectID: f.id, span: DateInterval(start: noon - 5400, end: noon - 3600))])
-        #expect(s.addedProjects(r) == [p.id, f.id])
-    }
-    /// Review I1: this phone's own stints and added time are read from the store, so an earlier day's can be split without the feed's events.
-    @Test func ownAndAddedRowsOfAnEarlierDayAreMovable() throws {
-        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
-        let y = noon - 86400
-        let a = try added(c, p.id, y - 7200, y - 3600), o = try own(c, p.id, y - 3000, y - 1200)
-        let listed = [a, o].map { SessionTotalsRow(sessionID: $0.id, projectID: p.id, startedAt: $0.startedAt, endedAt: $0.endedAt, focusedSec: $0.focusedSec, breakSec: 0) }
-        _ = try s.take(listed, running: nil, events: [], read: [], now: noon)
-        let rows = s.stintRows(day: y)
-        #expect(rows.count == 2 && rows.allSatisfy(\.exact))
-        for r in rows { #expect(s.movable(r, DateInterval(start: r.start, end: r.start + 600))?.focusedSec == 600) }
-    }
-
-    /// Review M3: a Mac stint that starts at 00:00:00 belongs to that day only.
-    @Test func aStintAtMidnightIsOnItsOwnDay() throws {
-        let c = try ctx(), p = try project(c), s = PhoneSync(context: c, defaults: defaults(), info: [:])
-        let cal = PeriodCalendar(timeZone: .current), today = cal.dayInterval(containing: noon), yesterday = cal.dayInterval(containing: noon - 86400)
-        let r = macRow(p.id, today.start, today.start + 3600)
-        _ = try s.take([r], running: nil, events: [], read: [], now: noon)
-        #expect(s.stintRows(day: noon - 86400).isEmpty)
-        #expect(s.stintRows(day: noon).count == 1)
-        var feed = SessionFeed(); feed.rows = [r]
-        #expect(PhoneSync.eventsWanted([r], feed: feed, moves: [], dayStart: .distantFuture, stintsDay: yesterday).isEmpty)
-        #expect(PhoneSync.eventsWanted([r], feed: feed, moves: [], dayStart: .distantFuture, stintsDay: today) == [r.sessionID])
     }
 }

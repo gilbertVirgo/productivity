@@ -4,7 +4,7 @@ import SwiftData
 import AppKit
 import Core
 
-/// Settings › a project.
+/// Settings › a group: name, menu bar name, Off Mac, on-task apps and websites, icon, archive.
 struct ProjectEditor: View {
     @Environment(\.modelContext) private var ctx
     @Bindable var project: Project
@@ -31,14 +31,7 @@ struct ProjectEditor: View {
                         set: { project.shortName = $0.isEmpty ? nil : $0; project.updatedAt = .now }),
                               prompt: Text(String(project.name.prefix(12))).foregroundStyle(Theme.soft))
                 }
-                GoalRow(initial: project.weeklyHoursGoal.map { "\($0)" } ?? "") { v in
-                    project.weeklyHoursGoal = v; project.updatedAt = .now
-                }
                 flag("Off Mac", "No idle or off-task checks while it’s current", edit(\.offMac))
-                flag("Friends", "See its goal on your shared page", edit(\.shared))
-                if project.shared {
-                    Row("Shown as") { TextField("Name friends see", text: edit(\.shareAlias)) }
-                }
             }
             VStack(spacing: 0) {
                 Heading("On task")
@@ -107,31 +100,5 @@ struct ProjectEditor: View {
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url, let id = Bundle(url: url)?.bundleIdentifier else { return }
         addRule(AllowEntry(.app, id), label: url.deletingPathExtension().lastPathComponent)
-    }
-}
-
-/// Weekly hours: empty clears the goal, positive saves, anything else shows an inline error and is not saved.
-private struct GoalRow: View {
-    let apply: (Double?) -> Void
-    @State private var text: String
-    @State private var error: String?
-
-    init(initial: String, apply: @escaping (Double?) -> Void) {
-        self.apply = apply
-        _text = State(initialValue: initial.hasSuffix(".0") ? String(initial.dropLast(2)) : initial)
-    }
-
-    var body: some View {
-        Row("Goal") {
-            TextField("None", text: $text, prompt: Text("None").foregroundStyle(Theme.soft)).accessibilityLabel("Weekly goal in hours")
-                .onChange(of: text) { _, t in
-                    switch GoalInput.parse(t) {
-                    case .empty: error = nil; apply(nil)
-                    case let .value(v): error = nil; apply(v)
-                    case let .invalid(m): error = m
-                    }
-                }
-            if let error { Text(error).font(.stint(13)).foregroundStyle(Theme.error) }
-        } value: { Text("hours a week") }
     }
 }

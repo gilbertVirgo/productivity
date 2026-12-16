@@ -21,11 +21,6 @@ import Core
         ParsedTask(title: title, projectID: project, estimateMin: nil, estimateGuessed: false, taskID: task)
     }
     func all(_ ctx: ModelContext) throws -> [TaskItem] { try ctx.fetch(FetchDescriptor<TaskItem>()) }
-    func line(_ p: Project, _ sec: Int) -> WidgetSnapshot.Line {
-        WidgetSnapshot.build(projects: [.init(id: p.id, name: p.name, colorHex: p.colorHex, weeklyHoursGoal: nil, dailyHoursGoal: nil, dailyGoalDays: [])],
-                             sessions: [SessionSummary(projectID: p.id, startedAt: t0, focusedSec: sec, breakSec: 0)],
-                             pointsToday: 0, now: t0, calendar: cal).lines[0]
-    }
 
     @Test func matchKeepsCardTitleDropsRepeatsAndUnknown() throws {
         let (ctx, a, _) = try setup()
@@ -61,44 +56,6 @@ import Core
         #expect(DayPlanning.leftovers([x, y, z], rows: [row], added: [z.id]).map(\.title) == ["y"])
         row.checked = false
         #expect(DayPlanning.leftovers([x, y], rows: [row], added: []).map(\.title) == ["x", "y"])
-    }
-
-    @Test func windDownChoices() throws {
-        let (ctx, a, _) = try setup()
-        let cards = ["later", "done", "drop", "unchosen", "elsewhere"].map { card(ctx, a, $0) }
-        cards.forEach { Board.makeCurrent($0, now: t0) }
-        let plan = DayPlan(day: "d", taskIDs: cards.map(\.id))
-        let open = WindDown.unfinished(plan, tasks: try all(ctx))
-        #expect(open.count == 5)
-        Board.complete(cards[4], now: t0 + 1)
-        WindDown.apply([cards[0].id: .tomorrow, cards[1].id: .done, cards[2].id: .drop, cards[4].id: .drop], to: open, now: t0 + 5)
-        #expect(cards[0].state == .pending && cards[3].state == .pending)
-        #expect(cards[1].doneAt == t0 + 5 && cards[2].deletedAt == t0 + 5)
-        #expect(cards[4].doneAt == t0 + 1 && cards[4].deletedAt == nil)
-        #expect(WindDown.unfinished(plan, tasks: try all(ctx)).map(\.title) == ["later", "unchosen"])
-    }
-
-    @Test func noPlanWindsDownActiveCards() throws {
-        let (ctx, a, _) = try setup()
-        _ = card(ctx, a, "pending"); let act = card(ctx, a, "active"); Board.makeCurrent(act, now: t0)
-        #expect(WindDown.unfinished(DayPlan(day: "d"), tasks: try all(ctx)).map(\.title) == ["active"])
-    }
-
-    @Test func rundownGroupsByTime() throws {
-        let (ctx, a, b) = try setup()
-        let c = Project(name: "C"); ctx.insert(c)
-        let one = card(ctx, a, "one"), two = card(ctx, b, "two")
-        let r = Rundown.make(done: [one, two], lines: [line(a, 600), line(b, 3600), line(c, 30)])
-        #expect(r.groups.map(\.name) == ["B", "A"])
-        #expect(r.totalSec == 4230 && r.doneCount == 2 && r.titles == ["one", "two"] && r.showsTime)
-    }
-
-    @Test func rundownCapsTasksAndHandlesNoTime() throws {
-        let (ctx, a, b) = try setup()
-        let done = (0..<15).map { card(ctx, $0 < 13 ? a : b, "t\($0)") }
-        let r = Rundown.make(done: done, lines: [])
-        #expect(r.groups.flatMap(\.tasks).count == 12 && r.titles.count == 12 && r.more == 3 && r.doneCount == 15)
-        #expect(r.groups.map(\.name) == ["A"] && !r.showsTime)
     }
 
     @Test func countsPlanPlusAnythingElseDone() throws {

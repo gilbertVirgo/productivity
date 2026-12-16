@@ -4,20 +4,6 @@ import Core
 import StintData
 
 /// The Speak key: ink, mic then the word. It acts; it isn't a place (DESIGN.md, "If it can be pressed").
-struct SpeakKey: View {
-    var width: CGFloat? = 96
-    var height: CGFloat = 44
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) { Image(systemName: "mic.fill").accessibilityHidden(true); Text("Speak") }
-                .font(.stint(15, .semibold)).foregroundStyle(Theme.paper)
-                .frame(maxWidth: width == nil ? .infinity : nil).frame(width: width, height: height).background(Theme.ink).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).help("Say what needs doing")
-    }
-}
-
 /// Speak, in place of the task list: listen, then check the new tasks (the phone's Speak, spec 2026-11-30 §4).
 /// ponytail: no new-group naming or time pickers here; a sheet would close the panel. Say the group, or fix the row on the phone.
 struct MacSpeakForm: View {
