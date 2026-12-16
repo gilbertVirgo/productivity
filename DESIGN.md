@@ -10,7 +10,7 @@
 2. **Nothing is large.** The dial is gone (spec 2026-12-15): everything is 13 to 26 pt; the strip's figure is the biggest thing on a screen.
 3. **Lines, no boxes.** No cards, shadows, gradients or rounded corners. A 2 pt ink line opens a group; a 1 pt line separates rows.
 4. **Two columns everywhere.** A 92 pt label column (section, group, hour) and a content column. Rows, forms and the add field share it.
-5. **One word per thing.** Task. Group (never project: storage keeps that name, the screens don't). Now, Next, Later, Done. Stint (one unbroken stretch). Week.
+5. **One word per thing.** Task. Group (never project: storage keeps that name, the screens don't). Not planned, Done. Stint (one unbroken stretch). Week.
 6. **One time format.** Finished: `1h 42m`, `37m`. Running: `37:10`, `1:02:10`. Clock: the system's format.
 7. **Groups are named, not coloured.** Name plus icon in ink. A task needs no group; without one it reads "No group".
 
@@ -58,12 +58,14 @@ State changes 120 ms ease-out. Nothing loops except the voice level. Reduce Moti
 ## Structure
 One screen on both devices (spec 2026-12-15 §3): header (day, total, gear), the strip, the day's timeline, Not planned, Speak.
 The week's totals by group sit above the day: pull down. Time is changed on the timeline itself: tap a bar, drag its edges, press
-(Mac: drag) on empty past time to add a block; the running bar's top edge is Started earlier. Settings is one page: Groups,
-Workday, Reminders (phone), Account; on the Mac its own window.
+(Mac: drag) on empty past time to add a block; the running bar's top edge is Started earlier. Planned blocks are white with a 2 pt
+ink outline, breaks grey and labelled; drag them, or a Not planned row by its six-dot grip, onto the day, and back to Not planned;
+press on empty future time to plan a new task. Speak opens the conversation: over the lower half on the phone, a right-hand thread
+column on the Mac. Settings is one page: Groups, Workday, Reminders (phone), Account; on the Mac its own window.
 
 ## Cut from the interface (stored data untouched)
 Points, treats and the break penalty; all goals; friends' share links; the dial; the Week, Stints and Wind down screens; Add time's
-form; the tab bar; the separate Dictate screen; the small Today widget.
+form; the tab bar; the separate Dictate screen; Next, Later and the Plan my day picking screen; the small Today widget.
 
 ## Never
 Dark mode, coloured rails, pills or chips, uppercase labels, em dashes or middle-dot joins in copy, a second accent.
