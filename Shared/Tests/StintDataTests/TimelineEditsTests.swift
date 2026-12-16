@@ -78,11 +78,13 @@ import Core
 
     @Test func aBlockOnEmptyTimeIsAddedTimeForANewTask() throws {
         let c = try ctx()
-        let made = try Ledger.whole(c) { try Ledger.addBlock($0, iv(0, 30), recorded: [], device: Ledger.phone, now: at(600)) }
+        let a = task(c, "Inbox"); try stint(c, a, 20, 40)
+        #expect(try Ledger.whole(c) { try Ledger.addBlock($0, iv(20, 40), recorded: recorded(c), device: Ledger.phone, now: at(600)) } == nil)
+        let made = try #require(try Ledger.whole(c) { try Ledger.addBlock($0, iv(0, 30), recorded: recorded(c), device: Ledger.phone, now: at(600)) })
         let t = try #require(Ledger.task(c, made.task))
-        #expect(t.title == "" && t.doneAt == at(30) && credited(c) == ["": 1800])
+        #expect(t.title == "" && t.doneAt == at(30) && credited(c) == ["": 1200, "Inbox": 1200]) // recorded time stays the stint's
         try Ledger.whole(c) { try Ledger.undo($0, made.edit, device: Ledger.phone, now: at(601)) }
-        #expect(credited(c).isEmpty && Ledger.task(c, made.task)?.deletedAt != nil)
+        #expect(credited(c) == ["Inbox": 1200] && Ledger.task(c, made.task)?.deletedAt != nil)
     }
 
     @Test func aBarWithNoTaskGetsOne() throws {

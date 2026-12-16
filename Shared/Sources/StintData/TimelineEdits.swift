@@ -17,6 +17,13 @@ public struct TimelineEdit: Equatable, Sendable {
 public extension Ledger {
     private static func onMs(_ d: DateInterval) -> DateInterval { DateInterval(start: Credit.date(Credit.ms(d.start)), end: Credit.date(Credit.ms(d.end))) }
 
+    /// Finished stints and added time in the store that started in `day`, with their events: what the timeline draws.
+    static func recorded(_ ctx: ModelContext, day: DateInterval) -> [Recorded] {
+        let a = day.start, b = day.end
+        return ((try? ctx.fetch(FetchDescriptor<SessionRecord>(predicate: #Predicate { $0.endedAt != nil && $0.startedAt >= a && $0.startedAt < b }))) ?? [])
+            .compactMap { r in r.endedAt.flatMap { $0 > r.startedAt ? r.recorded(end: $0, events: r.events) : nil } }
+    }
+
     /// Inserts `m`, stamped newer than every move it lies over.
     private static func lay(_ ctx: ModelContext, _ m: Move, known: inout [Move], device: String, now: Date) -> UUID {
         var m = m
@@ -72,14 +79,19 @@ public extension Ledger {
         return gone + (try claim(ctx, s.claim, taskID: taskID, recorded: recorded, device: device, now: now))
     }
 
-    /// A block drawn on empty past time: added time for a new Untitled task, done when the block ends (like a spoken past task).
-    static func addBlock(_ ctx: ModelContext, _ span: DateInterval, recorded: [DateInterval], device: String, now: Date) throws -> (task: UUID, edit: TimelineEdit) {
+    /// A block drawn on empty past time: added time, where nothing was recorded, for a new Untitled task that is done when the
+    /// block ends (like a spoken past task). nil when none of it was free: then nothing is saved.
+    static func addBlock(_ ctx: ModelContext, _ span: DateInterval, recorded: [DateInterval], device: String, now: Date) throws -> (task: UUID, edit: TimelineEdit)? {
         let t = TaskItem(title: "", source: "timeline", now: now)
         t.doneAt = min(span.end, now)
         ctx.insert(t)
+        let before = moveIDs(ctx)
+        var e = TimelineEdit()
+        e.added = try addTime(ctx, projectID: nil, in: onMs(span), taken: recorded, device: device, now: now, taskID: t.id).map(\.id)
+        guard !e.added.isEmpty else { ctx.delete(t); return nil }
+        e.moves = Array(moveIDs(ctx).subtracting(before))
+        e.tasks = [t.id]
         try ctx.save()
-        var e = try claim(ctx, [span], taskID: t.id, recorded: recorded, device: device, now: now)
-        e.tasks.append(t.id)
         return (t.id, e)
     }
 
