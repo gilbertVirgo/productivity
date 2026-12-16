@@ -9,10 +9,10 @@
 1. **Yellow means tracking.** It appears on the dial, the running stint on the day line, and the keyboard selection in the Switcher. Nowhere else inside the app. Share pictures and the icon are the brand moments and may use it as ground.
 2. **The dial is the only large thing on a screen.** One dial at most. Everything else is 13 to 26 pt.
 3. **Lines, no boxes.** No cards, shadows, gradients or rounded corners. A 2 pt ink line opens a group; a 1 pt line separates rows.
-4. **Two columns everywhere.** A 92 pt label column (group, project, hour) and a content column. Rows, forms and the add field share it.
-5. **One word per thing.** Task. Now, Next, Later, Done. Stint (one unbroken stretch). Week.
+4. **Two columns everywhere.** A 92 pt label column (section, group, hour) and a content column. Rows, forms and the add field share it.
+5. **One word per thing.** Task. Group (never project: storage keeps that name, the screens don't). Now, Next, Later, Done. Stint (one unbroken stretch). Week.
 6. **One time format.** Finished: `1h 42m`, `37m`. Running: `37:10`, `1:02:10`. Clock: the system's format.
-7. **Projects are named, not coloured.** Name plus icon in ink.
+7. **Groups are named, not coloured.** Name plus icon in ink. A task needs no group; without one it reads "No group".
 
 ## Dial states
 | State | Ground | Figure |
@@ -41,8 +41,8 @@ No box needed: an underline or a chevron is enough.
 | What it does | How it looks |
 |---|---|
 | Does something (Add, Remove, Sign out, Choose, "since 09:52", Open Stint) | underlined word, in its own colour |
-| Offers a choice (project menu, Yes/No, Turn on/off) | up and down chevrons after the value |
-| Opens a screen or pane (Settings, Friends, Account, project rows, the day line, Stints, Add time) | right chevron |
+| Offers a choice (group menu, Yes/No, Turn on/off) | up and down chevrons after the value |
+| Opens a screen or pane (Settings, Friends, Account, group rows, the day line, Stints, Add time) | right chevron |
 | Shows or hides rows (Done 3) | down chevron, up when open |
 | Block buttons, native pickers, toggles, sheets, context and swipe menus, text fields | as the system or the block draws them |
 
@@ -56,7 +56,7 @@ Share pictures, widgets and the Live Activity have no cues: nothing there is a b
 State changes 120 ms ease-out. Nothing loops except the voice level. Reduce Motion: no transitions.
 
 ## Structure
-Day and Week on both devices; Settings holds Projects, Friends and Account (Friends: Mac). Day ends with Stints and Add time; the dial's start time opens Started earlier.
+Day and Week on both devices; Settings holds Groups, Friends and Account (Friends: Mac). Day ends with Stints and Add time; the dial's start time opens Started earlier.
 Stints picks its day with "Day", as Add time does, and leaves with "Close": a choice saves at once, so there is nothing to cancel.
 
 ## Cut from the interface (stored data untouched)
