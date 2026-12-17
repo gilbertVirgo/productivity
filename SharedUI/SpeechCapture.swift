@@ -37,18 +37,18 @@ final class SpeechCapture {
             mode = .unavailable("On-device dictation isn't available here. Type your tasks instead.")
             return
         }
-        #if os(iOS)
-        try? AVAudioSession.sharedInstance().setCategory(.record, mode: .measurement, options: .duckOthers)
-        try? AVAudioSession.sharedInstance().setActive(true, options: .notifyOthersOnDeactivation)
-        #endif
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.requiresOnDeviceRecognition = true
         req.shouldReportPartialResults = true
         let engine = AVAudioEngine()
         let input = engine.inputNode
+        // It listens while Stint talks (VOICE.md rule 9), so echo cancellation is on. The audio session is TalkModel's.
+        if (try? input.setVoiceProcessingEnabled(true)) != nil {
+            // Stint's voice isn't this engine's output, so it counts as other audio: don't duck it.
+            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
-            deactivateSession()
             mode = .unavailable("No microphone available. Type your tasks instead.")
             return
         }
@@ -58,7 +58,6 @@ final class SpeechCapture {
         do { engine.prepare(); try engine.start() } catch {
             input.removeTap(onBus: 0)
             req.endAudio()
-            deactivateSession()
             mode = .unavailable("Couldn't use the microphone. Type your tasks instead.")
             return
         }
@@ -110,14 +109,7 @@ final class SpeechCapture {
         task = nil; request = nil
         level = 0
         mode = .idle
-        deactivateSession()
         if notify { onEnded?() }
-    }
-
-    private func deactivateSession() {
-        #if os(iOS)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        #endif
     }
 
     // MARK: off-main callbacks

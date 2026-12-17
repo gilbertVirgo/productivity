@@ -74,6 +74,18 @@ import Testing
         #expect(Talk.opener(.windDown, unfinished: ["A"], morning: false).hasPrefix("A isn’t finished."))
     }
 
+    @Test func echoIsStintsOwnWordsInOrder() {
+        let said = "Invoice December and Tidy receipts aren’t finished. Leave them"
+        #expect(Talk.isEcho("invoice december and tidy", said: said))
+        #expect(Talk.isEcho("Tidy receipts aren't finished leave", said: said))
+        #expect(Talk.isEcho("invoice december and tiny receipts", said: said)) // one misheard word in five
+        #expect(Talk.isEcho("", said: said))
+        #expect(!Talk.isEcho("stop", said: said))
+        #expect(!Talk.isEcho("invoice is done", said: said))
+        #expect(!Talk.isEcho("receipts invoice", said: said)) // out of order
+        #expect(!Talk.isEcho("leave them", said: "Invoice December")) // not spoken yet
+    }
+
     @Test func pastRanges() {
         let cal = Calendar(identifier: .gregorian)
         #expect(Planned.past("2026-12-16 13:30", "2026-12-16 14:10", calendar: cal)?.duration == 2400)

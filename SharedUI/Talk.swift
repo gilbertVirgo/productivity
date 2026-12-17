@@ -5,7 +5,8 @@ import Core
 import StintData
 
 /// Planning by talking (spec 2026-12-15 §4.2). Stint speaks, then listens until a pause of about 1.2 s, asks `plan-day`,
-/// puts its changes on the day at once and speaks again. Cancel puts the day back as it was when it opened; Done keeps it.
+/// puts its changes on the day at once and speaks again. It listens while it speaks too: your words cut it off (VOICE.md rule 9).
+/// Cancel puts the day back as it was when it opened; Done keeps it.
 @MainActor @Observable
 final class TalkModel: NSObject, AVSpeechSynthesizerDelegate {
     enum Phase: Equatable { case waiting, listening, thinking, speaking }
@@ -33,6 +34,8 @@ final class TalkModel: NSObject, AVSpeechSynthesizerDelegate {
     @ObservationIgnored private var asking: Task<Void, Never>?
     @ObservationIgnored private var closed = false
     @ObservationIgnored private let opener: String?
+    /// How far into `said` the voice has got (UTF-16), for telling its echo from you.
+    @ObservationIgnored private var spokenTo = 0
 
     /// `ask`: the `plan-day` call; `stints`: past stints' tasks and focused seconds, for usual lengths. `opener`: Stint's first
     /// words when not its usual ones (a check-in's Talk).
@@ -57,7 +60,7 @@ final class TalkModel: NSObject, AVSpeechSynthesizerDelegate {
     /// A tap on the panel: stops Stint talking and listens, or ends your turn.
     func tap() {
         switch phase {
-        case .speaking: voice.stopSpeaking(at: .immediate); listen()
+        case .speaking: voice.stopSpeaking(at: .immediate); speech.cancel(); listen()
         case .listening: endTurn()
         case .waiting: listen()
         case .thinking: break
@@ -78,6 +81,7 @@ final class TalkModel: NSObject, AVSpeechSynthesizerDelegate {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, phase != .thinking else { return }
         if voice.isSpeaking { voice.stopSpeaking(at: .immediate) }
+        pause?.cancel(); speech.cancel()
         heard = t; message = nil; phase = .thinking
         turns.append(PlanTurn(role: "user", text: t))
         asking = Task { await reply() }
@@ -97,32 +101,49 @@ final class TalkModel: NSObject, AVSpeechSynthesizerDelegate {
     // MARK: turns
 
     private func say(_ text: String) {
-        said = text
+        said = text; spokenTo = 0
         turns.append(PlanTurn(role: "assistant", text: text))
         phase = .speaking
         #if os(iOS)
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: .duckOthers)
+        // Play and record at once, with the system's echo cancellation, so you can cut in.
+        try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat,
+                                                         options: [.defaultToSpeaker, .duckOthers, .allowBluetoothA2DP])
         try? AVAudioSession.sharedInstance().setActive(true)
         #endif
         voice.speak(AVSpeechUtterance(string: text))
+        listen(over: true)
+    }
+
+    nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, willSpeakRangeOfSpeechString r: NSRange, utterance u: AVSpeechUtterance) {
+        Task { @MainActor in self.spokenTo = max(self.spokenTo, r.upperBound) }
     }
 
     nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
-        Task { @MainActor in if self.phase == .speaking { self.listen() } }
+        // A fresh take, so Stint's echo isn't in your words.
+        Task { @MainActor in if self.phase == .speaking { self.speech.cancel(); self.listen() } }
     }
 
-    private func listen() {
+    /// `over`: while Stint speaks, listening only for you cutting in; the phase stays `.speaking`.
+    private func listen(over: Bool = false) {
         guard !closed else { return }
-        guard !muted, !typing else { phase = .waiting; return }
-        pause?.cancel(); heard = ""; message = nil; phase = .listening
+        guard !muted, !typing else { if !over { phase = .waiting }; return }
+        pause?.cancel(); heard = ""; message = nil
+        if !over { phase = .listening }
+        let want: Phase = over ? .speaking : .listening
         Task {
             await speech.start(base: "")
-            if case let .unavailable(why) = speech.mode { message = why; typing = true; phase = .waiting }
-            else if phase != .listening || closed { speech.cancel() }
+            if case let .unavailable(why) = speech.mode { if !over { message = why; typing = true; phase = .waiting } }
+            else if closed || (phase != want && phase != .listening) { speech.cancel() } // over: you may have cut in already
         }
     }
 
     private func heard(_ text: String) {
+        if phase == .speaking {
+            let so = (said as NSString).substring(to: min(spokenTo, (said as NSString).length))
+            guard !Talk.isEcho(text, said: so) else { return }
+            voice.stopSpeaking(at: .immediate) // you cut in: this take is your turn, first words kept
+            phase = .listening
+        }
         guard phase == .listening else { return }
         heard = text
         pause?.cancel()
@@ -174,6 +195,9 @@ final class TalkModel: NSObject, AVSpeechSynthesizerDelegate {
         closed = true
         asking?.cancel(); pause?.cancel(); speech.cancel()
         if voice.isSpeaking { voice.stopSpeaking(at: .immediate) }
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
     }
 }
 
@@ -277,7 +301,7 @@ struct TalkView: View {
         switch model.phase {
         case .listening: "Listening"
         case .thinking: "Thinking"
-        case .speaking: "Speaking"
+        case .speaking: model.muted || model.typing ? "Speaking" : "Talk to cut in"
         case .waiting: model.muted ? "Muted" : model.typing ? "" : "Tap to talk"
         }
     }

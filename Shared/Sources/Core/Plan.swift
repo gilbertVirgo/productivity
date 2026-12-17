@@ -198,4 +198,20 @@ public enum Talk {
             return "\(unfinished.dropLast().joined(separator: ", ")) and \(last) aren’t finished. Leave them for another day, or are any done?"
         }
     }
+
+    /// Whether words the mic heard while Stint talked are only Stint's own voice: they follow `said` (what it has spoken so
+    /// far) in order, allowing one misheard word in four. Anything else is you cutting in.
+    public static func isEcho(_ heard: String, said: String) -> Bool {
+        let h = words(heard), s = words(said)
+        guard !h.isEmpty else { return true }
+        var at = s.startIndex, misses = 0
+        for w in h {
+            if let i = s[at...].firstIndex(of: w) { at = i + 1 } else { misses += 1 }
+        }
+        return misses <= h.count / 4
+    }
+
+    private static func words(_ s: String) -> [String] {
+        s.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
 }
