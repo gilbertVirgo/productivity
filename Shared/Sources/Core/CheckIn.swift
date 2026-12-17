@@ -17,7 +17,8 @@ public enum CheckIn {
     public static let more = 15
 
     /// What is due after `now`: a nudge at each block's start (none for the running task's), and the running block's check-in
-    /// at its end. Ignored, nothing changes; blocks in the past give none. Sorted by time.
+    /// at its end. Ignored, nothing changes; blocks in the past give none. A block starting as the running one ends gets no nudge:
+    /// the check-in already says it is next. Sorted by time.
     public static func alerts(_ blocks: [(task: UUID, title: String, start: Date, minutes: Int)], running: UUID?, now: Date,
                               clock: (Date) -> String) -> [PlanAlert] {
         let sorted = blocks.sorted { $0.start < $1.start }
@@ -33,6 +34,7 @@ public enum CheckIn {
                 out.append(PlanAlert(kind: .nudge, task: b.task, at: b.start, title: "\(b.title), planned for now", body: "\(clock(b.start)) to \(clock(end))"))
             }
         }
+        if let c = out.first(where: { $0.kind == .checkIn }) { out.removeAll { $0.kind == .nudge && $0.at == c.at } }
         return out.sorted { $0.at < $1.at }
     }
 
