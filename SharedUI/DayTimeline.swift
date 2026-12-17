@@ -577,7 +577,12 @@ struct DayTimeline: View {
         .accessibilityElement(children: .ignore).accessibilityLabel("Day ends at \(clockText(e))")
     }
 
-    private func plannedEnd(_ r: RunningBar) -> Date? { r.taskID.flatMap { model.lengths[$0] }.map { r.start.addingTimeInterval(Double($0) * 60) } }
+    /// Where the running task was planned to end, cut short where the next planned block starts so the two never overlap.
+    private func plannedEnd(_ r: RunningBar) -> Date? {
+        guard let end = r.taskID.flatMap({ model.lengths[$0] }).map({ r.start.addingTimeInterval(Double($0) * 60) }) else { return nil }
+        let next = model.planned.filter { $0.taskID == nil || $0.taskID != r.taskID }.filter { $0.end > (now ?? r.start) }.map(\.start).min()
+        return next.map { min(end, max($0, now ?? $0)) } ?? end
+    }
 
     // MARK: drawing
 
