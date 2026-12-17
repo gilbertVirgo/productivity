@@ -62,6 +62,9 @@ The week's totals by group sit above the day: pull down. Time is changed on the 
 ink outline, breaks grey and labelled; drag them, or a Not planned row by its six-dot grip, onto the day, and back to Not planned;
 press on empty future time to plan a new task. Speak opens the conversation: over the lower half on the phone, a right-hand thread
 column on the Mac. Settings is one page: Groups, Workday, Reminders (phone), Account; on the Mac its own window.
+A planned block's start nudges you ("Invoice December, planned for now": Start), and a running block's end checks in ("Invoice
+December's time is up. Write the outline is next, at 10:00.": Done, 15 more, Talk): a notification on the phone, a panel by the
+menu bar on the Mac (with Not now), and on the strip, where the three take Stop's place once the time is up.
 
 ## Cut from the interface (stored data untouched)
 Points, treats and the break penalty; all goals; friends' share links; the dial; the Week, Stints and Wind down screens; Add time's
