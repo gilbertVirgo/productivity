@@ -27,6 +27,7 @@ struct StintApp: App {
         hotkey = Hotkey { switcher.hotkeyPressed(state) }
         hotkey.register()
         state.hotkeyUnavailable = !hotkey.registered
+        state.watchPlan()
     }
 
     var body: some Scene {

@@ -97,3 +97,39 @@ struct SuggestView: View {
         .stintLook().ignoresSafeArea()
     }
 }
+
+/// A planned block's start, or the running block's time up (spec 2026-12-15 §5; boards mNudges, pCheck). Ignored, nothing changes.
+struct PlanAlertView: View {
+    @Environment(AppState.self) private var app
+
+    var body: some View {
+        if let a = app.planAlert {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(a.title).font(.stint(21, .bold)).fixedSize(horizontal: false, vertical: true)
+                let more = a.kind == .nudge ? nudgeText(a) : a.body
+                if !more.isEmpty { Text(more).fixedSize(horizontal: false, vertical: true) }
+                HStack(spacing: 8) {
+                    switch a.kind {
+                    case .nudge:
+                        Button("Start") { app.startPlanned(a.task) }.buttonStyle(BlockStyle(filled: true))
+                        Button("Not now") { app.planAlert = nil }.buttonStyle(BlockStyle())
+                    case .checkIn:
+                        Button("Done") { app.checkIn(.done, task: a.task) }.buttonStyle(BlockStyle(filled: true))
+                        Button("15 more") { app.checkIn(.more, task: a.task) }.buttonStyle(BlockStyle()).accessibilityLabel("15 more minutes")
+                        Button("Talk") { app.talkAbout(a.task) }.buttonStyle(BlockStyle()).accessibilityLabel("Talk it through")
+                    }
+                }
+            }
+            .padding(16).frame(width: 400, alignment: .leading)
+            .overlay(alignment: .top) { Rule() }.overlay(alignment: .bottom) { Rule() }
+            .stintLook().ignoresSafeArea()
+        }
+    }
+
+    /// "Personal, 12:00 to 13:00. Start ends Write the outline and starts this."
+    private func nudgeText(_ a: PlanAlert) -> String {
+        let group = app.findTask(a.task)?.project?.name ?? WidgetSnapshot.noGroupName
+        guard let now = app.findTask(app.trackedID), now.id != a.task else { return "\(group), \(a.body)." }
+        return "\(group), \(a.body). Start ends \(now.shownTitle) and starts this."
+    }
+}

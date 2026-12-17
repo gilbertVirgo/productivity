@@ -595,6 +595,57 @@ final class AppState: TimelineSource {
     @ObservationIgnored private var breaksCheckedAt = Date()
     /// The conversation open in the window, if any (spec §4.2).
     var talk: TalkMode?
+    /// Its first words, when a check-in's Talk opened it.
+    var talkOpener: String?
+    /// Opens the window; set by the menu bar, which can.
+    @ObservationIgnored var openMain: (() -> Void)?
+
+    // MARK: nudges and check-ins (spec §5)
+
+    /// The nudge or check-in on show, in a panel by the menu bar.
+    var planAlert: PlanAlert? {
+        didSet { if planAlert == nil { planPanel.hide() } else if planPanel.isShowing { planPanel.refit() } else { planPanel.show(self) } }
+    }
+    @ObservationIgnored private let planPanel = NudgePanelController { AnyView(PlanAlertView().environment($0)) }
+    @ObservationIgnored private var planCheckedAt = Date()
+    @ObservationIgnored private var planTimer: Timer?
+
+    /// Looks every 15 s, tracking or not.
+    func watchPlan() {
+        planTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in Task { @MainActor in self?.checkPlan() } }
+    }
+
+    /// Shows an alert whose time came since the last look, as the plan stands now: a moved block moves its nudge. One that no
+    /// longer applies (its task started, or stopped running) goes.
+    func checkPlan(at now: Date = .now) {
+        if let a = planAlert, (a.kind == .nudge) == (trackedID == a.task) { planAlert = nil }
+        let due = Planning.alerts(ctx, running: trackedID, now: planCheckedAt).last { $0.at <= now }
+        planCheckedAt = now
+        if let due { planAlert = due }
+    }
+
+    /// A nudge's Start: switches, if something else is running.
+    func startPlanned(_ id: UUID) {
+        planAlert = nil
+        if let t = findTask(id), t.deletedAt == nil { tap(t) }
+    }
+
+    /// Done starts the next block (or stops, with none) if the task is still the one running; 15 more stretches only its block.
+    func checkIn(_ a: CheckIn.Answer, task: UUID) {
+        planAlert = nil
+        let next = Planning.answer(a, task: task, ctx, now: .now, workday: Workday.both)
+        tasksChanged()
+        guard a == .done, trackedID == task else { return }
+        if let next { tap(next) } else { stopRunning() }
+    }
+
+    /// Talk: the conversation opens on "How much longer?" Nothing moves until you say (decision 37).
+    func talkAbout(_ task: UUID) {
+        planAlert = nil
+        talkOpener = Planning.opener(ctx, task: task, now: .now, workday: Workday.both)
+        talk = .plan
+        NSApp.activate(); openMain?()
+    }
 
     private func checkpoint() {
         guard let e = tracker.engine, let r = record else { return }

@@ -519,4 +519,27 @@ extension AppState {
         #expect(app.weekTotals(now: noon).first { $0.name == "A" }?.sec == 2400)
         #expect(app.runningBar(at: .now) == nil)
     }
+
+    // MARK: nudges and check-ins (spec 2026-12-15 §5)
+
+    /// A planned block's start nudges, Start starts it; its end checks in, and Done starts the next block.
+    @MainActor @Test func aNudgeAtItsStartThenDoneStartsTheNextBlock() throws {
+        let c = try ModelContainer(for: Schema(StintSchema.models), configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let app = AppState(context: c.mainContext)
+        let ten = Calendar.current.date(bySettingHour: 10, minute: 0, second: 0, of: .now + 86400)! // tomorrow: all ahead
+        let a = TaskItem(title: "Invoice December"), b = TaskItem(title: "Write the outline")
+        Planning.place(a, at: ten, minutes: 30, now: .now); Planning.place(b, at: ten + 1800, minutes: 30, now: .now)
+        c.mainContext.insert(a); c.mainContext.insert(b); try c.mainContext.save()
+        app.checkPlan(at: ten - 1)
+        #expect(app.planAlert == nil)
+        app.checkPlan(at: ten + 1)
+        #expect(app.planAlert?.kind == .nudge && app.planAlert?.task == a.id)
+        app.startPlanned(a.id)
+        #expect(app.planAlert == nil && app.trackedID == a.id)
+        app.checkPlan(at: ten + 1801) // b starts as a ends: one check-in, no nudge for b
+        #expect(app.planAlert?.kind == .checkIn && app.planAlert?.task == a.id)
+        app.checkIn(.done, task: a.id)
+        #expect(a.doneAt != nil && app.trackedID == b.id && app.planAlert == nil)
+        app.stop()
+    }
 }

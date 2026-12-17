@@ -5,7 +5,12 @@ import Core
 
 struct MenuBarLabel: View {
     @Environment(AppState.self) private var app
+    @Environment(\.openWindow) private var openWindow
     var body: some View {
+        label.onAppear { app.openMain = { openWindow(id: "main") } } // always there: the window can be opened from anywhere
+    }
+
+    @ViewBuilder private var label: some View {
         if let t = app.task {
             if app.tracker.onBreak {
                 Text("Break \(spentText(app.breakSec))").monospacedDigit()
@@ -86,6 +91,13 @@ struct MacStrip: View {
                       figure: runningText(Int(app.now.timeIntervalSince(e.events.last { $0.type == .offtaskStart }?.at ?? app.now)))) {
                     Button("Back to \(e.lastOnTaskBundleID.map(appName) ?? "work")") { app.backToTask() }
                     stop
+                }
+            } else if timeIsUp(t, now: app.now) {
+                // The check-in (spec §5): the same three as the panel.
+                Strip(tone: .signal, title: t.shownTitle, figure: runningText(says?.sec ?? 0, of: t)) {
+                    Button("Done") { app.checkIn(.done, task: t.id) }.accessibilityLabel("Done, start what’s next")
+                    Button("15 more") { app.checkIn(.more, task: t.id) }.accessibilityLabel("15 more minutes")
+                    Button("Talk") { app.talkAbout(t.id) }.accessibilityLabel("Talk it through")
                 }
             } else {
                 Strip(tone: .signal, title: t.shownTitle, group: group, figure: runningText(says?.sec ?? 0, of: t)) {

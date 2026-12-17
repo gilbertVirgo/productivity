@@ -27,8 +27,10 @@ struct MainWindow: View {
         .onChange(of: app.talk, initial: true) { _, mode in
             talk = mode.map { [app, sync] in
                 TalkModel(mode: $0, source: app, ask: { try await sync.planDay($0) },
-                          stints: { ((try? app.context.fetch(FetchDescriptor<SessionRecord>())) ?? []).map { ($0.firstTaskID, $0.focusedSec) } })
+                          stints: { ((try? app.context.fetch(FetchDescriptor<SessionRecord>())) ?? []).map { ($0.firstTaskID, $0.focusedSec) } },
+                          opener: app.talkOpener)
             }
+            app.talkOpener = nil
         }
     }
 }
