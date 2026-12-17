@@ -200,23 +200,20 @@ public enum Talk {
     }
 
     /// Whether words the mic heard while Stint talked are (or may yet be) only Stint's own voice: under three words is too
-    /// little to tell; otherwise they follow `said` (what it has spoken so far) in order, allowing one misheard word in three.
-    /// Anything else is you cutting in.
+    /// little to tell; otherwise at least two in three are words it has already said (`said`), in any order, since the
+    /// recogniser repeats and revises words. Anything else is you cutting in.
     public static func isEcho(_ heard: String, said: String) -> Bool {
-        let h = words(heard), s = words(said)
+        let h = words(heard), s = Set(words(said))
         guard h.count >= 3 else { return true }
-        var at = s.startIndex, misses = 0
-        for w in h {
-            if let i = s[at...].firstIndex(of: w) { at = i + 1 } else { misses += 1 }
-        }
-        return misses <= h.count / 3
+        return h.filter { !s.contains($0) }.count <= h.count / 3
     }
 
-    /// Lowercased words, numbers spelled out ("11" → "eleven"): the recogniser writes digits where Stint's text has words.
+    /// Lowercased words, numbers spelled out ("11" → "eleven", as the recogniser writes digits where Stint's text has
+    /// words), plurals singular ("invoices" → "invoice").
     private static func words(_ s: String) -> [String] {
         let spell = NumberFormatter(); spell.numberStyle = .spellOut; spell.locale = Locale(identifier: "en")
         return s.lowercased().split { !$0.isLetter && !$0.isNumber }.flatMap { w -> [String] in
-            guard let n = Int(w), let t = spell.string(from: n as NSNumber) else { return [String(w)] }
+            guard let n = Int(w), let t = spell.string(from: n as NSNumber) else { return [w.count > 3 && w.hasSuffix("s") ? String(w.dropLast()) : String(w)] }
             return t.split { !$0.isLetter }.map(String.init)
         }
     }

@@ -84,7 +84,7 @@ import Testing
         #expect(Talk.isEcho("stop", said: said))
         #expect(!Talk.isEcho("move the client call to four", said: said))
         #expect(!Talk.isEcho("invoice is done now", said: said))
-        #expect(!Talk.isEcho("minutes lunch invoice", said: said)) // out of order
+        #expect(Talk.isEcho("Invoices until until 11", said: said)) // heard on the Mac's speakers: plural, repeated
         #expect(!Talk.isEcho("leave them alone please", said: "Invoice December")) // not spoken yet
     }
 
