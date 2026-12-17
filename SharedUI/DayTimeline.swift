@@ -543,6 +543,8 @@ struct DayTimeline: View {
                 Color.clear.frame(width: 1, height: 1).id(Self.anchor).position(x: 0, y: y(now ?? model.bars.first?.start ?? r.start)).allowsHitTesting(false)
             }
             .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .topLeading)
+            // Only some hours shown: blocks reaching past them (a lunch break before) would draw over the panel's header and Speak.
+            .modifier(Apply { if around == nil { $0 } else { $0.mask { Rectangle().padding(.leading, -8) } } })
             .coordinateSpace(name: "timeline")
             .dropDestination(for: String.self) { ids, at in
                 // A block or a Not planned task, its middle where it was let go, never before now.
