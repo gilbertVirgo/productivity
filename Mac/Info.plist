@@ -34,11 +34,11 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Stint reads the website in your current Safari or Chrome tab to tell whether you're on task. It never reads page content.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Stint listens while you dictate tasks. Audio stays on this device.</string>
+	<string>Stint listens while you plan your day by talking. Audio stays on this device.</string>
 	<key>NSRequiresAquaSystemAppearance</key>
 	<true/>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Stint turns your dictation into text on this device, then into a task list.</string>
+	<string>Stint turns what you say into text on this device, then into a plan for your day.</string>
 	<key>StintShareURL</key>
 	<string>$(STINT_SHARE_URL)</string>
 	<key>StintSupabaseAnonKey</key>

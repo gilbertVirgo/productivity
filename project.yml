@@ -54,8 +54,8 @@ targets:
           NSAllowsLocalNetworking: true
         LSApplicationCategoryType: public.app-category.productivity
         NSAppleEventsUsageDescription: "Stint reads the website in your current Safari or Chrome tab to tell whether you're on task. It never reads page content."
-        NSMicrophoneUsageDescription: "Stint listens while you dictate tasks. Audio stays on this device."
-        NSSpeechRecognitionUsageDescription: "Stint turns your dictation into text on this device, then into a task list."
+        NSMicrophoneUsageDescription: "Stint listens while you plan your day by talking. Audio stays on this device."
+        NSSpeechRecognitionUsageDescription: "Stint turns what you say into text on this device, then into a plan for your day."
     entitlements:
       path: Mac/Stint.entitlements
       properties:
@@ -101,8 +101,8 @@ targets:
       path: iOS/Info.plist
       properties:
         CFBundleDisplayName: Stint
-        NSMicrophoneUsageDescription: "Stint listens while you dictate tasks. Audio stays on this device."
-        NSSpeechRecognitionUsageDescription: "Stint turns your dictation into text on this device, then into a task list."
+        NSMicrophoneUsageDescription: "Stint listens while you plan your day by talking. Audio stays on this device."
+        NSSpeechRecognitionUsageDescription: "Stint turns what you say into text on this device, then into a plan for your day."
         UILaunchScreen: {}
         UIUserInterfaceStyle: Light
         UIAppFonts: [Archivo-Regular.ttf, Archivo-SemiBold.ttf, Archivo-Bold.ttf, Archivo-Dial.ttf]

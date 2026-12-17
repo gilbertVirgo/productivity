@@ -32,11 +32,11 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Debug builds sync with the Stint server running on your Mac.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Stint listens while you dictate tasks. Audio stays on this device.</string>
+	<string>Stint listens while you plan your day by talking. Audio stays on this device.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Stint saves your goals and run-down pictures to Photos when you ask it to.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Stint turns your dictation into text on this device, then into a task list.</string>
+	<string>Stint turns what you say into text on this device, then into a plan for your day.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>StintSupabaseAnonKey</key>
