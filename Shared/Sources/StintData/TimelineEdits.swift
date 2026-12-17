@@ -79,18 +79,17 @@ public extension Ledger {
         return gone + (try claim(ctx, s.claim, taskID: taskID, recorded: recorded, device: device, now: now))
     }
 
-    /// A block drawn on empty past time: added time, where nothing was recorded, for a new Untitled task (or `task`, as for spoken
-    /// past time) that is done when the block ends. nil when none of it was free: then nothing is saved.
-    static func addBlock(_ ctx: ModelContext, _ span: DateInterval, task: TaskItem? = nil, recorded: [DateInterval], device: String,
-                         now: Date) throws -> (task: UUID, edit: TimelineEdit)? {
+    /// A block drawn on past time, on what the timeline shows empty there (`span` less what's `shown`): it counts for a new
+    /// Untitled task (or `task`) that is done when the block ends. Added time where nothing was recorded; laid over recorded time
+    /// a move took away (a deleted stint). nil when none of it looks empty: then nothing is saved, no task either.
+    static func addBlock(_ ctx: ModelContext, _ span: DateInterval, task: TaskItem? = nil, recorded: [DateInterval], shown: [DateInterval],
+                         device: String, now: Date) throws -> (task: UUID, edit: TimelineEdit)? {
+        let free = freeTime(in: span, occupied: shown).filter { $0.duration > 0 }
+        guard !free.isEmpty else { return nil }
         let t = task ?? TaskItem(title: "", now: now)
         if task == nil { ctx.insert(t) }
-        let before = moveIDs(ctx)
-        var e = TimelineEdit()
-        e.added = try addTime(ctx, projectID: nil, in: onMs(span), taken: recorded, device: device, now: now, taskID: t.id).map(\.id)
-        guard !e.added.isEmpty else { if task == nil { ctx.delete(t) }; return nil }
+        var e = try claim(ctx, free, taskID: t.id, recorded: recorded, device: device, now: now)
         t.doneAt = min(span.end, now); t.updatedAt = now
-        e.moves = Array(moveIDs(ctx).subtracting(before))
         if task == nil { e.tasks = [t.id] }
         try ctx.save()
         return (t.id, e)

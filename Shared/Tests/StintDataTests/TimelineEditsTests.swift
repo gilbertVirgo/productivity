@@ -79,12 +79,25 @@ import Core
     @Test func aBlockOnEmptyTimeIsAddedTimeForANewTask() throws {
         let c = try ctx()
         let a = task(c, "Inbox"); try stint(c, a, 20, 40)
-        #expect(try Ledger.whole(c) { try Ledger.addBlock($0, iv(20, 40), recorded: recorded(c), device: Ledger.phone, now: at(600)) } == nil)
-        let made = try #require(try Ledger.whole(c) { try Ledger.addBlock($0, iv(0, 30), recorded: recorded(c), device: Ledger.phone, now: at(600)) })
+        #expect(try Ledger.whole(c) { try Ledger.addBlock($0, iv(20, 40), recorded: recorded(c), shown: recorded(c), device: Ledger.phone, now: at(600)) } == nil)
+        let made = try #require(try Ledger.whole(c) { try Ledger.addBlock($0, iv(0, 30), recorded: recorded(c), shown: recorded(c), device: Ledger.phone, now: at(600)) })
         let t = try #require(Ledger.task(c, made.task))
         #expect(t.title == "" && t.doneAt == at(30) && credited(c) == ["": 1200, "Inbox": 1200]) // recorded time stays the stint's
         try Ledger.whole(c) { try Ledger.undo($0, made.edit, device: Ledger.phone, now: at(601)) }
         #expect(credited(c) == ["Inbox": 1200] && Ledger.task(c, made.task)?.deletedAt != nil)
+    }
+
+    /// Pressed on time a deleted stint left looking empty: it's taken. On none that looks empty: no Untitled task is left behind.
+    @Test func aBlockOnDeletedTimeTakesItAndLeavesNoEmptyTask() throws {
+        let c = try ctx(), a = task(c, "Mouse perimeter"); try stint(c, a, 0, 60)
+        #expect(try Ledger.whole(c) { try Ledger.addBlock($0, iv(0, 30), recorded: recorded(c), shown: [iv(0, 60)], device: Ledger.phone, now: at(600)) } == nil)
+        #expect(try c.fetch(FetchDescriptor<TaskItem>()).count == 1)
+        _ = try edit(c) { try Ledger.remove($0, [iv(0, 60)], device: Ledger.mac, now: at(600)) }
+        #expect(credited(c).isEmpty)
+        let made = try #require(try Ledger.whole(c) { try Ledger.addBlock($0, iv(0, 30), recorded: recorded(c), shown: [], device: Ledger.phone, now: at(601)) })
+        #expect(credited(c) == ["": 1800] && Ledger.task(c, made.task)?.doneAt == at(30))
+        try Ledger.whole(c) { try Ledger.undo($0, made.edit, device: Ledger.phone, now: at(602)) }
+        #expect(credited(c).isEmpty)
     }
 
     @Test func aBarWithNoTaskGetsOne() throws {
