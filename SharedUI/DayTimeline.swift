@@ -168,6 +168,8 @@ struct DayScreen<Strip: View>: View {
     var talking = false
     /// The phone's conversation, over the lower half.
     var panel: AnyView?
+    /// The Mac: the week opens in its own window from the header, instead of sitting above the day.
+    var week: (() -> Void)? = nil
     @ViewBuilder let strip: Strip
     @Query private var tasks: [TaskItem]
     @Query private var dayPlans: [DayPlanRecord] // redraws when a plan syncs in
@@ -246,7 +248,9 @@ struct DayScreen<Strip: View>: View {
             ScrollView {
                 VStack(spacing: 0) {
                     // Above the day: pulling down shows it.
-                    WeekTotals(rows: source.weekTotals(now: now), now: now).padding(.horizontal, pad).padding(.top, 12).padding(.bottom, 24)
+                    if week == nil {
+                        WeekTotals(rows: source.weekTotals(now: now), now: now).padding(.horizontal, pad).padding(.top, 12).padding(.bottom, 24)
+                    }
                     DayTimeline(model: model, running: run, day: shown, now: today ? now : nil, scale: scale, name: name,
                                 selection: $selection, squeeze: $squeeze, resize: resize, earlier: earlier, addBlock: addBlock,
                                 plan: { source.plan($0, at: $1, minutes: $2) }, addPlanned: addPlanned, dayEnds: talking, popover: macPopover,
@@ -286,6 +290,11 @@ struct DayScreen<Strip: View>: View {
             .accessibilityLabel("Day: \(Self.title(shown, in: days))")
             Spacer()
             Text(spentText(total)).font(.stint(17, .semibold)).accessibilityLabel("\(spentText(total)) on this day")
+            if let week {
+                Button(action: week) { HStack(alignment: .firstTextBaseline, spacing: 4) { Text("Week").font(.stint(17)); Chevron.opens(size: 15) } }
+                    .buttonStyle(.plain).frame(minHeight: 44).contentShape(Rectangle()).padding(.leading, 12)
+                    .accessibilityLabel("Week").accessibilityHint("Opens this week's time by group")
+            }
             Button(action: settings) { Image(systemName: "gearshape").font(.system(size: 20)) }
                 .buttonStyle(.plain).frame(width: 44, height: 44).contentShape(Rectangle()).accessibilityLabel("Settings")
         }
@@ -650,9 +659,39 @@ struct DayTimeline: View {
             .onEnded { d in letGo(id, at: d.location) }
         v.gesture(slide, including: up ? .all : .subviews).gesture(press, including: up ? .subviews : .all)
         #else
-        v
+        // The Mac, like Calendar: click and drag moves it straight away; a click still opens the details.
+        if interactive {
+            v.gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .onChanged { d in moved(id, by: d.translation.height) }
+                .onEnded { d in letGo(id, at: d.location) })
+        } else { v }
         #endif
     }
+
+    /// The Mac, like Calendar: the top and bottom few points of a block drag its edges, with the resize cursor. No selecting first.
+    @ViewBuilder private func edges(_ id: String, top: Bool = true, bottom: Bool = true, height h: CGFloat) -> some View {
+        #if os(macOS)
+        if interactive {
+            let t = min(6, h / 3)
+            VStack(spacing: 0) {
+                if top { edgeZone(id, .start).frame(height: t) }
+                Spacer(minLength: 0)
+                if bottom { edgeZone(id, .end).frame(height: t) }
+            }
+        }
+        #endif
+    }
+
+    #if os(macOS)
+    private func edgeZone(_ id: String, _ edge: Timeline.Edge) -> some View {
+        Color.clear.contentShape(Rectangle())
+            .onContinuousHover { phase in if case .active = phase { NSCursor.resizeUpDown.set() } else { NSCursor.arrow.set() } }
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("timeline"))
+                .onChanged { v in NSCursor.resizeUpDown.set(); dragged(id, edge, v.location.y) }
+                .onEnded { _ in dropped(); NSCursor.arrow.set() })
+            .accessibilityHidden(true) // VoiceOver adjusts edges with the handles
+    }
+    #endif
 
     private func bar(_ b: DayBar) -> some View {
         let h = max(2, y(b.end) - y(b.start)), on = handles(b.id, lifted: isLifted(b), selected: selected(b))
@@ -665,6 +704,7 @@ struct DayTimeline: View {
         .overlay(alignment: .top) { Theme.paper.frame(height: 1) }
         .contentShape(Rectangle())
         .onTapGesture { if interactive { lifted = nil; selection = .bar(task: b.taskID, at: mid(b.span)) } }
+        .overlay { edges(b.id, height: h) }
         .overlay { if on { selectedFrame(top: true, bottom: true, id: b.id, height: h) } }
         .popover(isPresented: popoverShown(selected(b))) { if let s = selection, let p = popover { p(s, model, running, now ?? .now) } }
         .modifier(Apply { liftable($0, id: b.id, as: { .bar(task: b.taskID, at: mid(b.span)) }) })
@@ -688,6 +728,7 @@ struct DayTimeline: View {
         .background(Theme.signal).overlay(Rectangle().strokeBorder(Theme.ink, lineWidth: 2)).clipped()
         .contentShape(Rectangle())
         .onTapGesture { if interactive { lifted = nil; selection = .running } }
+        .overlay { if r.canStartEarlier { edges(Self.runningID, bottom: false, height: h) } }
         .overlay { if on, r.canStartEarlier { selectedFrame(top: true, bottom: false, id: Self.runningID, height: h) } }
         .popover(isPresented: popoverShown(selection == .running)) { if let p = popover { p(.running, model, running, now) } }
         .modifier(Apply { liftable($0, id: Self.runningID, as: { .id(Self.runningID) }) })
@@ -716,13 +757,8 @@ struct DayTimeline: View {
         .overlay { if b.taskID != nil { Rectangle().strokeBorder(Theme.ink, lineWidth: 2) } }
         .clipped().contentShape(Rectangle())
         .onTapGesture { if interactive { lifted = nil; selection = .planned(b.id) } }
-        .modifier(Apply { v in
-            #if os(macOS)
-            v.draggable(b.id) { Text(b.title).font(.stint(15, .semibold)).padding(8).background(Theme.paper) }
-            #else
-            liftable(v, id: b.id, as: { .id(b.id) })
-            #endif
-        })
+        .modifier(Apply { liftable($0, id: b.id, as: { .id(b.id) }) })
+        .overlay { edges(b.id, height: h) }
         .overlay { if on { selectedFrame(top: true, bottom: true, id: b.id, height: h) } }
         .popover(isPresented: popoverShown(selection == .planned(b.id))) { if let p = popover { p(.planned(b.id), model, running, now ?? .now) } }
         // Its own height: the clear half would otherwise fill the column and push the block down.

@@ -8,11 +8,13 @@ struct MainWindow: View {
     @Environment(AppState.self) private var app
     @Environment(SyncCoordinator.self) private var sync
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     @State private var talk: TalkModel?
 
     var body: some View {
         HStack(spacing: 0) {
-            DayScreen(source: app, settings: { openSettings() }, openSpeak: { app.talk = .plan }, talking: talk != nil) { MacStrip() }
+            DayScreen(source: app, settings: { openSettings() }, openSpeak: { app.talk = .plan }, talking: talk != nil,
+                      week: { openWindow(id: "week") }) { MacStrip() }
                 .padding(.top, 28) // the window's own buttons
                 .frame(maxWidth: .infinity)
             if let talk {
@@ -32,6 +34,18 @@ struct MainWindow: View {
             }
             app.talkOpener = nil
         }
+    }
+}
+
+/// This week's time by group, its own window (opened by Week in the day's header).
+struct WeekWindow: View {
+    @Environment(AppState.self) private var app
+    var body: some View {
+        TimelineView(.everyMinute) { tl in
+            ScrollView { WeekTotals(rows: app.weekTotals(now: tl.date), now: tl.date).padding(24).padding(.top, 12) }
+        }
+        .frame(minWidth: 360, minHeight: 300)
+        .stintLook()
     }
 }
 

@@ -46,6 +46,12 @@ struct StintApp: App {
         .defaultSize(width: 1040, height: 760)
         .modelContainer(container)
 
+        Window("Week", id: "week") {
+            WeekWindow().environment(app)
+        }
+        .defaultSize(width: 420, height: 480)
+        .modelContainer(container)
+
         Settings {
             SettingsScreen().environment(app).environment(sync)
         }

@@ -57,8 +57,9 @@ State changes 120 ms ease-out. Nothing loops except the voice level. Reduce Moti
 
 ## Structure
 One screen on both devices (spec 2026-12-15 §3): header (day, total, gear), the strip, the day's timeline, Not planned, Speak.
-The week's totals by group sit above the day: pull down. Time is changed on the timeline itself: tap a bar, drag its edges, press
-(Mac: drag) on empty past time to add a block; the running bar's top edge is Started earlier. Planned blocks are white with a 2 pt
+The week's totals by group sit above the day: pull down (Mac: Week in the header opens its own window). Time is changed on the
+timeline itself: tap a bar, drag its edges (Mac, like Calendar: drag a bar or block to move it, drag its top or bottom edge to
+resize, no selecting first), press (Mac: drag) on empty past time to add a block; the running bar's top edge is Started earlier. Planned blocks are white with a 2 pt
 ink outline, breaks grey and labelled; drag them, or a Not planned row by its six-dot grip, onto the day, and back to Not planned;
 press on empty future time to plan a new task. Speak opens the conversation: over the lower half on the phone, a right-hand thread
 column on the Mac. Settings is one page: Groups, Workday, Reminders (phone), Account; on the Mac its own window.
