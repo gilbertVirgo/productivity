@@ -375,8 +375,25 @@ final class PhoneSync {
 
     /// Hands the snapshot to the widgets (spec §6.9: refresh on foreground and on realtime updates), and the plan's nudges and
     /// check-in to the notifications: so they follow every edit, sync and start.
+    @ObservationIgnored private var autoStopping = false
+
+    /// A check-in left unanswered stops the phone's own task at its end (spec §5), the first time the app runs after: what ran on
+    /// after the end counts for nothing. The Mac does this for its own.
+    private func stopIfUnanswered() {
+        guard !autoStopping, let r = running, r.onPhone,
+              let end = Planning.overdue(ctx, running: r.firstTaskID, started: r.startedAt, now: .now), end > r.startedAt else { return }
+        autoStopping = true
+        Task {
+            await send(.stop)
+            let stopped = Date.now
+            _ = save { try Ledger.remove($0, [DateInterval(start: end, end: max(end, stopped))], device: Ledger.phone, now: stopped) }
+            autoStopping = false
+        }
+    }
+
     private func publish() {
-        onPlanAlerts?(Planning.alerts(ctx, running: running?.firstTaskID, now: .now))
+        onPlanAlerts?(Planning.alerts(ctx, running: running?.firstTaskID, started: running?.startedAt, now: .now))
+        stopIfUnanswered()
         if snapshot != nil { snapshot?.day = dayLine((try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? []) }
         guard let url = SnapshotStore.defaultURL else {
             if !loggedGroupMissing { Self.log.notice("App Group unavailable; widgets keep their placeholder"); loggedGroupMissing = true }

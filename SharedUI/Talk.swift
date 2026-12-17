@@ -144,11 +144,12 @@ final class TalkModel: NSObject, AVSpeechSynthesizerDelegate {
     private func reply() async {
         let ctx = source.context, now = Date.now, day = Calendar.current.startOfDay(for: now)
         let usual = Planning.usual(ctx, stints: stints())
-        let todayMin = DayModel.make(source, day: day, all: true).bars.reduce(into: [UUID: Int]()) { m, b in
+        let bars = DayModel.make(source, day: day, all: true).bars
+        let todayMin = bars.reduce(into: [UUID: Int]()) { m, b in
             if let t = b.taskID { m[t, default: 0] += b.focusedSec / 60 }
         }
         let request = PlanRequest.make(ctx, turns: turns, mode: mode, plan: Planning.plan(ctx, day: day, workday: Workday.both), now: now,
-                                       usual: usual, todayMin: todayMin)
+                                       usual: usual, todayMin: todayMin, bars: bars.map { ($0.taskID, DateInterval(start: $0.start, end: $0.end)) })
         let r: PlanReply
         do { r = try await ask(request) } catch {
             guard !closed else { return }

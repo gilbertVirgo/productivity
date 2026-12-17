@@ -116,7 +116,7 @@ struct PhoneStrip: View {
         } else if r.offTask {
             let e = r.events.last { $0.type == .offtaskStart }
             Strip(tone: .ink, title: "Off task", group: e?.detail?["domain"], figure: runningText(Int(now.timeIntervalSince(e?.at ?? now)))) { stop }
-        } else if let t = task, timeIsUp(t, now: now) {
+        } else if let t = task, timeIsUp(t, started: r.startedAt, now: now) {
             // The check-in (spec §5): the same three as the notification.
             Strip(tone: .signal, title: title, figure: figure) {
                 Button("Done") { answer(PlanNote.done, t) }.disabled(sync.waiting).accessibilityLabel("Done, start what’s next")

@@ -69,17 +69,33 @@ public enum Planning {
         return !gone.isEmpty
     }
 
-    /// Nudges and the running block's check-in still to come (spec §5), for every open planned task on any day.
-    public static func alerts(_ ctx: ModelContext, running: UUID?, now: Date) -> [PlanAlert] {
+    /// Nudges and the running block's check-in still to come (spec §5), for every open planned task on any day. A running task
+    /// that isn't planned but has an estimate checks in that long after it `started`.
+    public static func alerts(_ ctx: ModelContext, running: UUID?, started: Date? = nil, now: Date) -> [PlanAlert] {
         let all = (try? ctx.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { $0.plannedAt != nil && $0.deletedAt == nil && $0.doneAt == nil }))) ?? []
-        return CheckIn.alerts(all.filter { $0.project?.archivedAt == nil }.map { ($0.id, $0.shownTitle, $0.plannedAt!, $0.estimateMin ?? defaultMinutes) },
-                              running: running, now: now, clock: clock)
+        var blocks = all.filter { $0.project?.archivedAt == nil }.map { ($0.id, $0.shownTitle, $0.plannedAt!, $0.estimateMin ?? defaultMinutes) }
+        if let started, let t = Ledger.task(ctx, running), t.plannedAt == nil, t.deletedAt == nil, let m = t.estimateMin {
+            blocks.append((t.id, t.shownTitle, started, m))
+        }
+        return CheckIn.alerts(blocks.map { (task: $0.0, title: $0.1, start: $0.2, minutes: $0.3) }, running: running, now: now, clock: clock)
+    }
+
+    /// The running task's end, once its check-in has gone unanswered for `CheckIn.grace`: it should have stopped then.
+    public static func overdue(_ ctx: ModelContext, running: UUID?, started: Date, now: Date) -> Date? {
+        guard let end = alerts(ctx, running: running, started: started, now: started).first(where: { $0.kind == .checkIn && $0.task == running })?.at,
+              now >= end.addingTimeInterval(CheckIn.grace) else { return nil }
+        return end
     }
 
     /// A check-in answered: Done marks the task done and gives the next block's task to start; 15 more stretches only its block.
     @discardableResult
     public static func answer(_ a: CheckIn.Answer, task: UUID, _ ctx: ModelContext, now: Date, workday: (start: Int, end: Int)) -> TaskItem? {
-        guard let t = Ledger.task(ctx, task), let at = t.plannedAt else { return nil }
+        guard let t = Ledger.task(ctx, task) else { return nil }
+        guard let at = t.plannedAt else {
+            // Not planned: its estimate is its end.
+            if a == .done { Board.complete(t, now: now) } else { t.estimateMin = (t.estimateMin ?? defaultMinutes) + CheckIn.more; t.updatedAt = now }
+            return nil
+        }
         let day = Calendar.current.startOfDay(for: at)
         let r = CheckIn.answer(a, task: task.uuidString, plan: plan(ctx, day: day, workday: workday))
         if a == .done { Board.complete(t, now: now) }
@@ -133,10 +149,16 @@ public enum Planning {
             case let .done(t):
                 if let x = task(t) { Board.complete(x, now: now); changes.append(.done(task: x.id.uuidString)) }
             case let .addPast(t, from, to):
+                // The range counts for the task, recorded or not: it also puts back time deleted from the timeline.
                 guard let x = task(t), let r = Planned.past(from, to), r.start < now else { continue }
-                if let made = try Ledger.addBlock(ctx, DateInterval(start: r.start, end: min(r.end, now)), task: x, recorded: recorded, device: device, now: now) {
-                    out.edits.append(made.edit)
-                }
+                let span = DateInterval(start: r.start, end: min(r.end, now))
+                out.edits.append(try Ledger.claim(ctx, [span], taskID: x.id, recorded: recorded, device: device, now: now))
+                if out.created.contains(x.id) { x.doneAt = span.end; x.updatedAt = now }
+            case let .removePast(from, to):
+                // Only what was recorded: never a running stint.
+                guard let r = Planned.past(from, to) else { continue }
+                let cut = recorded.compactMap { $0.intersection(with: DateInterval(start: r.start, end: max(r.start, min(r.end, now)))) }.filter { $0.duration > 0 }
+                if !cut.isEmpty { out.edits.append(try Ledger.remove(ctx, cut, device: device, now: now)) }
             case let .offerStart(t): out.offerStart = task(t)?.id
             case .offerPicture: out.picture = true
             case .addBreak, .removeBreak, .setDay: changes.append(c)

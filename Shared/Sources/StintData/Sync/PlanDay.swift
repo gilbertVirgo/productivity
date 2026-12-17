@@ -18,6 +18,8 @@ public struct PlanRequest: Encodable, Sendable {
     }
     struct Group: Encodable, Sendable { let id: UUID, name: String }
     struct Usual: Encodable, Sendable { let title: String, minutes: Int }
+    /// What was recorded today, for remove_past and corrections.
+    struct Past: Encodable, Sendable { let task: UUID?, from: String, to: String }
     let messages: [PlanTurn]
     let mode: String
     let now: String
@@ -25,11 +27,12 @@ public struct PlanRequest: Encodable, Sendable {
     let tasks: [TaskInfo]
     let groups: [Group]
     let usual: [Usual]
+    let today: [Past]
 
-    /// Open tasks, and those done today; `todayMin`: each task's focused minutes today.
+    /// Open tasks, and those done today; `todayMin`: each task's focused minutes today; `bars`: today's recorded time.
     @MainActor
     public static func make(_ ctx: ModelContext, turns: [PlanTurn], mode: TalkMode, plan: Plan, now: Date, usual: [String: Int],
-                            todayMin: [UUID: Int]) -> PlanRequest {
+                            todayMin: [UUID: Int], bars: [(task: UUID?, span: DateInterval)] = []) -> PlanRequest {
         let today = Calendar.current.dateInterval(of: .day, for: now)!
         let tasks = ((try? ctx.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { $0.deletedAt == nil }))) ?? [])
             .filter { $0.project?.archivedAt == nil && ($0.doneAt.map(today.contains) ?? true) && !$0.title.isEmpty }
@@ -41,7 +44,8 @@ public struct PlanRequest: Encodable, Sendable {
             tasks: tasks.map { TaskInfo(id: $0.id, title: $0.title, group_id: $0.project?.id, estimate_min: $0.estimateMin,
                                         usual_min: usual[$0.title.lowercased()], today_min: todayMin[$0.id] ?? 0, done: $0.doneAt != nil) },
             groups: groups.map { Group(id: $0.id, name: $0.name) },
-            usual: usual.sorted { $0.key < $1.key }.prefix(150).map { Usual(title: $0.key, minutes: $0.value) })
+            usual: usual.sorted { $0.key < $1.key }.prefix(150).map { Usual(title: $0.key, minutes: $0.value) },
+            today: bars.prefix(100).map { Past(task: $0.task, from: Planned.wireNow($0.span.start), to: Planned.wireNow($0.span.end)) })
     }
 }
 

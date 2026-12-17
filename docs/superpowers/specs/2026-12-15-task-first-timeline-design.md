@@ -188,6 +188,8 @@ You can drag blocks while it talks; it sees the change and says so in a few word
 - At a block's `planned_at`: iPhone local notification, Mac menu bar banner: "Invoice December, planned for now", with **Start** (switches if something is running). Ignored, nothing changes.
 - Rescheduled whenever `planned_at` changes or syncs; one nudge per block; none for blocks planned in the past.
 - **Check-in** at the end of a block that is running: "Invoice December's time is up. Write the outline is next, at 10:00." Done (marks it done and starts the next block), 15 more (stretches this block; later blocks stay, per decision 8), Talk (opens the conversation: "How much longer? 20 minutes means Write the outline starts at 10:20 … or we can shorten it."; nothing moves until you say). In the app, the same three on the strip.
+- (2026-12-17, after use) A running task that isn't planned but has an estimate checks in the same way, that long after it started. A check-in left unanswered for 10 minutes stops the task at its end: what ran on after counts for nothing (the Mac at once; the phone, for its own stints, the next time the app runs). The check-in says so: "If you don't answer by 13:10, it stops at 13:00."
+- (2026-12-17) Talking can fix recorded time: `add_past` counts its range for the task even over recorded time (it also brings back deleted time), and `remove_past {from, to}` takes recorded time off ("I forgot to stop it, I finished at 1"). plan-day is sent today's recorded bars for this.
 
 ## 6. Tests
 - Core: Credit vectors for each move kind, overlaps, undo, group-follows-task, taskless old stints. Same vectors in pgTAP.

@@ -88,6 +88,16 @@ Deno.test("spoken past time: today before now, or yesterday", () => {
   assertEquals(past("2026-12-16 09:00", "2026-12-16 09:30"), 0); // still to come
   assertEquals(past("2026-12-14 16:00", "2026-12-14 17:00"), 0);
   assertEquals(past("2026-12-16 08:10", "2026-12-16 07:30"), 0);
+  // Taking recorded time off: same rules, no task needed.
+  const cut = (from: string, to: string) => clean(reply([c("remove_past", { from, to })]), state).changes;
+  assertEquals(cut("2026-12-16 07:30", "2026-12-16 08:10"), [{ type: "remove_past", from: "2026-12-16 07:30", to: "2026-12-16 08:10" }]);
+  assertEquals(cut("2026-12-16 09:00", "2026-12-16 09:30"), []);
+});
+
+Deno.test("today's recorded bars go to Claude with their titles", () => {
+  const s = read(body({ today: [{ task: T1, from: "2026-12-16 07:30", to: "2026-12-16 08:10" }, { task: null, from: "x", to: 3 }] })) as State;
+  assertEquals(s.today.length, 1);
+  assertEquals((messages(s)[2].content as string).includes('Today: [{"task":"' + T1 + '","from":"2026-12-16 07:30","to":"2026-12-16 08:10","title":"Invoice December"}]'), true);
 });
 
 Deno.test("turns alternate from the person, the state goes with their latest words", () => {

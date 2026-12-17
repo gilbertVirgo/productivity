@@ -28,10 +28,10 @@ import Testing
 
     @Test func theRunningBlockChecksInAtItsEnd() {
         let x = CheckIn.alerts(blocks, running: a, now: at(545), clock: clock)
-        #expect(x.first == PlanAlert(kind: .checkIn, task: a, at: at(600), title: "Invoice December’s time is up", body: "Write the outline is next, at 10:00."))
+        #expect(x.first == PlanAlert(kind: .checkIn, task: a, at: at(600), title: "Invoice December’s time is up", body: "Write the outline is next, at 10:00. If you don’t answer by 10:10, it stops at 10:00."))
         #expect(x.filter { $0.kind == .nudge }.map(\.task) == [c]) // b starts as a ends: the check-in says so
-        // The last block: no second sentence. Already over: nothing.
-        #expect(CheckIn.alerts(blocks, running: c, now: at(670), clock: clock).first?.body == "")
+        // The last block: nothing is next. Already over: nothing.
+        #expect(CheckIn.alerts(blocks, running: c, now: at(670), clock: clock).first?.body == "If you don’t answer by 11:40, it stops at 11:30.")
         #expect(CheckIn.alerts(blocks, running: a, now: at(605), clock: clock).allSatisfy { $0.kind == .nudge })
     }
 

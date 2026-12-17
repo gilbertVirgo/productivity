@@ -5,7 +5,7 @@ import { type Caller, clock, type State } from "./plan.ts";
 
 const nul = <T extends z.ZodTypeAny>(t: T) => t.nullable();
 const Change = z.object({
-  type: z.enum(["add_task", "place", "set_length", "remove", "done", "add_break", "remove_break", "set_day", "add_past", "offer_start", "offer_picture"]),
+  type: z.enum(["add_task", "place", "set_length", "remove", "done", "add_break", "remove_break", "set_day", "add_past", "remove_past", "offer_start", "offer_picture"]),
   task: nul(z.string()), ref: nul(z.string()), title: nul(z.string()), group_id: nul(z.string()), new_group: nul(z.string()),
   start: nul(z.string()), end: nul(z.string()), minutes: nul(z.number()), name: nul(z.string()), from: nul(z.string()), to: nul(z.string()),
 });
@@ -21,7 +21,8 @@ Changes (every field you don't use is null; times of day are "HH:mm"):
 - set_length {task, minutes}. remove {task}: back to Not planned. done {task}: it's finished.
 - add_break {name, start, minutes}: lunch and other breaks ("Lunch" unless they say). The same name again moves it. remove_break {name}.
 - set_day {start, end}: only when they say today's hours differ.
-- add_past {task, from, to}: work already done ("I did", "I forgot to enter", "between 1:30 and 2:10 I picked up a gazebo"). from and to are "YYYY-MM-DD HH:mm" read against now: today, or yesterday if they say so, never later than now. A vague time ("around 2") gives a 30 minute range. Add the task first if it's new.
+- add_past {task, from, to}: work already done ("I did", "I forgot to enter", "between 1:30 and 2:10 I picked up a gazebo"). from and to are "YYYY-MM-DD HH:mm" read against now: today, or yesterday if they say so, never later than now. A vague time ("around 2") gives a 30 minute range. Add the task first if it's new. It counts even over recorded time, so it also corrects which task a stretch was, and puts back time they deleted ("mouse perimeter was 11:30 to 1").
+- remove_past {from, to}: recorded time that shouldn't count, same format. Use Today (what was recorded, task by id) to find it: "I forgot to stop it, I finished at 1" removes from 13:00 to that bar's end; "I only started at 10" removes from the bar's start to 10:00. Never past now.
 - offer_start {task}: when the plan is done, offer to start the first block now. offer_picture: at the end of winding down, offer to share the day's picture.
 
 Planning (mode "plan"):
@@ -41,7 +42,8 @@ function context(s: State): string {
     breaks: s.plan.breaks.map((b) => ({ name: b.name, start: clock(b.start), minutes: b.minutes })),
     blocks: s.plan.blocks.map((b) => ({ task: b.task, title: title.get(b.task) ?? null, start: clock(b.start), minutes: b.minutes })),
   };
-  return `Mode: ${s.mode}\nNow: ${s.now}\nPlan: ${JSON.stringify(plan)}\nTasks: ${JSON.stringify(s.tasks)}\nGroups: ${JSON.stringify(s.groups)}\nUsual lengths: ${JSON.stringify(s.usual)}`;
+  const today = s.today.map((p) => ({ ...p, title: p.task ? title.get(p.task) ?? null : null }));
+  return `Mode: ${s.mode}\nNow: ${s.now}\nPlan: ${JSON.stringify(plan)}\nToday: ${JSON.stringify(today)}\nTasks: ${JSON.stringify(s.tasks)}\nGroups: ${JSON.stringify(s.groups)}\nUsual lengths: ${JSON.stringify(s.usual)}`;
 }
 
 /** Turns as alternating messages, starting with the person; the state goes with their latest words. */

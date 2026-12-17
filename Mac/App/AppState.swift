@@ -619,9 +619,20 @@ final class AppState: TimelineSource {
     /// longer applies (its task started, or stopped running) goes.
     func checkPlan(at now: Date = .now) {
         if let a = planAlert, (a.kind == .nudge) == (trackedID == a.task) { planAlert = nil }
-        let due = Planning.alerts(ctx, running: trackedID, now: planCheckedAt).last { $0.at <= now }
+        let due = Planning.alerts(ctx, running: trackedID, started: tracker.engine?.startedAt, now: planCheckedAt).last { $0.at <= now }
         planCheckedAt = now
         if let due { planAlert = due }
+        stopIfUnanswered(now)
+    }
+
+    /// A check-in left unanswered stops the task at its end (spec §5): what ran on after it counts for nothing.
+    private func stopIfUnanswered(_ now: Date) {
+        guard isTracking, let started = tracker.engine?.startedAt,
+              let end = Planning.overdue(ctx, running: tracker.currentID, started: started, now: now), end > started else { return }
+        planAlert = nil
+        stop()
+        let stopped = Date.now
+        _ = save { try Ledger.remove($0, [DateInterval(start: end, end: max(end, stopped))], device: Ledger.mac, now: stopped) }
     }
 
     /// A nudge's Start: switches, if something else is running.

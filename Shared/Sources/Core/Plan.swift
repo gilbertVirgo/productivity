@@ -60,7 +60,7 @@ public struct Plan: Equatable, Sendable {
                 p.breaks.removeAll { $0.name.caseInsensitiveCompare(name) == .orderedSame }
             case let .setDay(start, end):
                 p.start = start; p.end = end
-            case .addTask, .addPast, .offerStart, .offerPicture:
+            case .addTask, .addPast, .removePast, .offerStart, .offerPicture:
                 break
             }
         }
@@ -84,6 +84,8 @@ public enum PlanChange: Equatable, Sendable {
     case setDay(start: Int, end: Int)
     /// Work already done (the old Speak's spoken past).
     case addPast(task: String, from: String, to: String)
+    /// Recorded time that shouldn't count ("I forgot to stop it at 1").
+    case removePast(from: String, to: String)
     /// "Start Invoice December now?" with Start and Not yet.
     case offerStart(task: String)
     /// Wind down ends by offering the day's picture.
@@ -109,6 +111,7 @@ extension PlanChange: Decodable {
         case "remove_break": self = .removeBreak(name: try s(.name))
         case "set_day": self = .setDay(start: try i(.start), end: try i(.end))
         case "add_past": self = .addPast(task: try s(.task), from: try s(.from), to: try s(.to))
+        case "remove_past": self = .removePast(from: try s(.from), to: try s(.to))
         case "offer_start": self = .offerStart(task: try s(.task))
         case "offer_picture": self = .offerPicture
         default: throw Unknown()

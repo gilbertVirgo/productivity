@@ -9,11 +9,12 @@ export type Plan = { start: number; end: number; breaks: Break[]; blocks: Block[
 export type Task = { id: string; title: string; group_id: string | null; estimate_min: number | null; usual_min: number | null; today_min: number; done: boolean };
 export type Group = { id: string; name: string };
 export type Usual = { title: string; minutes: number };
+export type Past = { task: string | null; from: string; to: string };
 /** What Claude is given: everything as the apps sent it, cleaned. */
-export type State = { messages: Turn[]; mode: "plan" | "wind_down"; now: string; plan: Plan; tasks: Task[]; groups: Group[]; usual: Usual[] };
+export type State = { messages: Turn[]; mode: "plan" | "wind_down"; now: string; plan: Plan; tasks: Task[]; groups: Group[]; usual: Usual[]; today: Past[] };
 export type Caller = (s: State) => Promise<unknown>;
 
-const TYPES = ["add_task", "place", "set_length", "remove", "done", "add_break", "remove_break", "set_day", "add_past", "offer_start", "offer_picture"] as const;
+const TYPES = ["add_task", "place", "set_length", "remove", "done", "add_break", "remove_break", "set_day", "add_past", "remove_past", "offer_start", "offer_picture"] as const;
 export type Change = { type: (typeof TYPES)[number] } & Record<string, unknown>;
 
 const str = (v: unknown, max: number) => typeof v === "string" ? v.trim().slice(0, max) : "";
@@ -59,7 +60,9 @@ export function read(body: Record<string, unknown>): State | { error: string; st
     const m = int(u?.minutes, 1, 1440), t = str(u?.title, 200);
     return m !== null && t ? [{ title: t, minutes: m }] : [];
   }).slice(0, 150);
-  return { messages, mode: body.mode === "wind_down" ? "wind_down" : "plan", now: body.now as string, plan, tasks, groups, usual };
+  const today = arr(body.today).filter((p) => typeof p?.from === "string" && typeof p?.to === "string").slice(0, 100)
+    .map((p) => ({ task: typeof p.task === "string" ? p.task : null, from: p.from as string, to: p.to as string }));
+  return { messages, mode: body.mode === "wind_down" ? "wind_down" : "plan", now: body.now as string, plan, tasks, groups, usual, today };
 }
 
 /** Keeps the words and each well-formed change: tasks it knows (or added earlier in the same reply), times of day as minutes,
@@ -92,6 +95,7 @@ export function clean(raw: unknown, s: State): { say: string; changes: Change[] 
         return start !== null && end !== null && end > start ? [{ type: "set_day", start, end }] : [];
       }
       case "add_past": return t && pastOk(c.from, c.to, s.now) ? [{ type: "add_past", task: t, from: c.from, to: c.to }] : [];
+      case "remove_past": return pastOk(c.from, c.to, s.now) ? [{ type: "remove_past", from: c.from, to: c.to }] : [];
       case "offer_picture": return [{ type: "offer_picture" }];
       default: return [];
     }

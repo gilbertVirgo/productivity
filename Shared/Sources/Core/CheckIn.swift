@@ -15,6 +15,8 @@ public enum CheckIn {
     public enum Answer: Sendable { case done, more }
     /// 15 more.
     public static let more = 15
+    /// Unanswered this long after its end, a check-in stops the task at its end.
+    public static let grace: TimeInterval = 10 * 60
 
     /// What is due after `now`: a nudge at each block's start (none for the running task's), and the running block's check-in
     /// at its end. Ignored, nothing changes; blocks in the past give none. A block starting as the running one ends gets no nudge:
@@ -28,8 +30,9 @@ public enum CheckIn {
             if b.task == running {
                 guard end > now else { continue }
                 let next = sorted.first { $0.task != b.task && $0.start >= b.start }
+                let stops = "If you don’t answer by \(clock(end.addingTimeInterval(grace))), it stops at \(clock(end))."
                 out.append(PlanAlert(kind: .checkIn, task: b.task, at: end, title: "\(b.title)’s time is up",
-                                     body: next.map { "\($0.title) is next, at \(clock($0.start))." } ?? ""))
+                                     body: (next.map { "\($0.title) is next, at \(clock($0.start)). " } ?? "") + stops))
             } else if b.start > now {
                 out.append(PlanAlert(kind: .nudge, task: b.task, at: b.start, title: "\(b.title), planned for now", body: "\(clock(b.start)) to \(clock(end))"))
             }

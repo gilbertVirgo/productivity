@@ -92,7 +92,7 @@ struct MacStrip: View {
                     Button("Back to \(e.lastOnTaskBundleID.map(appName) ?? "work")") { app.backToTask() }
                     stop
                 }
-            } else if timeIsUp(t, now: app.now) {
+            } else if timeIsUp(t, started: e.startedAt, now: app.now) {
                 // The check-in (spec §5): the same three as the panel.
                 Strip(tone: .signal, title: t.shownTitle, figure: runningText(says?.sec ?? 0, of: t)) {
                     Button("Done") { app.checkIn(.done, task: t.id) }.accessibilityLabel("Done, start what’s next")

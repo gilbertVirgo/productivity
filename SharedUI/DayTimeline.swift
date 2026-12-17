@@ -148,10 +148,12 @@ func runningText(_ sec: Int, of task: TaskItem?) -> String {
     return "\(runningText(sec)) of \(spentText((t.estimateMin ?? Planning.defaultMinutes) * 60))"
 }
 
-/// The running planned task's time is up: the strip offers Done, 15 more and Talk (spec §5).
-func timeIsUp(_ t: TaskItem?, now: Date) -> Bool {
-    guard let t, let at = t.plannedAt else { return false }
-    return at.addingTimeInterval(Double(t.estimateMin ?? Planning.defaultMinutes) * 60) <= now
+/// The running task's time is up: the strip offers Done, 15 more and Talk (spec §5). Not planned, its estimate counts from `started`.
+func timeIsUp(_ t: TaskItem?, started: Date?, now: Date) -> Bool {
+    guard let t else { return false }
+    if let at = t.plannedAt { return at.addingTimeInterval(Double(t.estimateMin ?? Planning.defaultMinutes) * 60) <= now }
+    guard let started, let m = t.estimateMin else { return false }
+    return started.addingTimeInterval(Double(m) * 60) <= now
 }
 
 // MARK: the one screen
@@ -615,6 +617,8 @@ struct DayTimeline: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(name(b.taskID, b.projectID)), \(clockText(b.start)) to \(clockText(b.end)), \(spentText(b.focusedSec))")
         .accessibilityAddTraits(.isButton)
+        // Selected, above breaks and blocks drawn later, so both handles can be reached.
+        .zIndex(on ? 1 : 0)
     }
 
     private func runningBar(_ r: RunningBar, _ now: Date) -> some View {
@@ -665,6 +669,7 @@ struct DayTimeline: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(b.title), \(b.taskID == nil ? "break, " : "planned, ")\(clockText(start)) to \(clockText(end))")
             .accessibilityAddTraits(.isButton)
+            .zIndex(on ? 1 : 0)
     }
 
     private func idleBox(_ i: Timeline.Idle) -> some View {
