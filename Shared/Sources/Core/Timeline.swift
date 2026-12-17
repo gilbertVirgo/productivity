@@ -31,6 +31,16 @@ public enum Timeline {
         return out.filter { $0.end > $0.start }
     }
 
+    /// A bar moved whole so it starts at `start` (kept inside `bounds`): neighbours it now covers are pushed back as by an edge.
+    public static func move(_ bars: [Bar], id: String, to start: Date, bounds: DateInterval) -> [Bar] {
+        guard let b = bars.first(where: { $0.id == id }) else { return bars }
+        let len = b.end.timeIntervalSince(b.start)
+        guard bounds.duration >= len else { return bars }
+        let s = min(max(start, bounds.start), bounds.end.addingTimeInterval(-len)), later = s > b.start
+        let first = push(bars, id: id, edge: later ? .end : .start, to: later ? s.addingTimeInterval(len) : s, bounds: bounds)
+        return push(first, id: id, edge: later ? .start : .end, to: later ? s : s.addingTimeInterval(len), bounds: bounds)
+    }
+
     /// Where a dragged edge lands (decision 19): an edge within `reach` (nearby bars, the now line), else the nearest `step`.
     public static func snap(_ t: Date, to edges: [Date], reach: TimeInterval, step: TimeInterval = 300) -> Date {
         if let e = edges.min(by: { abs($0.timeIntervalSince(t)) < abs($1.timeIntervalSince(t)) }), abs(e.timeIntervalSince(t)) <= reach { return e }

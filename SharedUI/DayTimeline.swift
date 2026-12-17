@@ -178,6 +178,7 @@ struct DayScreen<Strip: View>: View {
     @State private var squeeze: String?
     @State private var showAll = false
     @State private var openList = false
+    @State private var notPlannedFrame: CGRect = .zero
     @State private var failed = false
     @State private var fresh: String?
     #if os(macOS)
@@ -248,7 +249,8 @@ struct DayScreen<Strip: View>: View {
                     WeekTotals(rows: source.weekTotals(now: now), now: now).padding(.horizontal, pad).padding(.top, 12).padding(.bottom, 24)
                     DayTimeline(model: model, running: run, day: shown, now: today ? now : nil, scale: scale, name: name,
                                 selection: $selection, squeeze: $squeeze, resize: resize, earlier: earlier, addBlock: addBlock,
-                                plan: { source.plan($0, at: $1, minutes: $2) }, addPlanned: addPlanned, dayEnds: talking, popover: macPopover)
+                                plan: { source.plan($0, at: $1, minutes: $2) }, addPlanned: addPlanned, dayEnds: talking, popover: macPopover,
+                                notPlanned: notPlannedFrame)
                         .padding(.horizontal, pad).padding(.vertical, 12)
                     if model.hidden > 0 {
                         HStack(spacing: 4) {
@@ -307,6 +309,7 @@ struct DayScreen<Strip: View>: View {
             SpeakKey(height: 56, action: openSpeak).padding(.vertical, 8)
         }
         .padding(.horizontal, pad)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { notPlannedFrame = $0 }
         // A block dragged here goes back to Not planned.
         .dropDestination(for: String.self) { ids, _ in ids.forEach { source.plan($0, at: nil) }; return !ids.isEmpty }
     }
@@ -361,7 +364,9 @@ struct DayScreen<Strip: View>: View {
     private func resize(_ b: DayBar, _ to: DateInterval) {
         let spans = source.recordedSpans(now: .now)
         if keep(source.save { try Ledger.resize($0, from: b.span, to: to, taskID: b.taskID, recorded: spans, device: source.device, now: .now) }) {
+            #if os(macOS)
             selection = .bar(task: b.taskID, at: to.start + to.duration / 2)
+            #endif
         }
     }
 
@@ -371,11 +376,11 @@ struct DayScreen<Strip: View>: View {
         keep(source.save { try Ledger.claim($0, [DateInterval(start: start, end: run.start)], taskID: task, recorded: spans, device: source.device, now: .now) })
     }
 
-    private func addBlock(_ span: DateInterval) {
+    private func addBlock(_ span: DateInterval, shown: [DateInterval]) {
         let spans = source.recordedSpans(now: .now)
         var made: (task: UUID, edit: TimelineEdit)?
         guard source.save({ ctx in
-            made = try Ledger.addBlock(ctx, span, recorded: spans, device: source.device, now: .now)
+            made = try Ledger.addBlock(ctx, span, recorded: spans, shown: shown, device: source.device, now: .now)
             return made?.edit ?? TimelineEdit()
         }) != nil else { failed = true; speak(cantSave); return }
         if let made { edits.append(made.edit); selection = .block(task: made.task, span: span, edit: made.edit) }
@@ -453,7 +458,8 @@ struct DayTimeline: View {
     @Binding var squeeze: String?
     var resize: (DayBar, DateInterval) -> Void = { _, _ in }
     var earlier: (Date, RunningBar) -> Void = { _, _ in }
-    var addBlock: (DateInterval) -> Void = { _ in }
+    /// Past time, and the bars drawn there.
+    var addBlock: (DateInterval, [DateInterval]) -> Void = { _, _ in }
     /// Moves (start), resizes (minutes) or unplans (nil) a planned block or break by its id.
     var plan: (String, Date?, Int?) -> Void = { _, _, _ in }
     var addPlanned: (DateInterval) -> Void = { _ in }
@@ -463,7 +469,14 @@ struct DayTimeline: View {
     var popover: ((Selection, DayModel, RunningBar?, Date) -> AnyView)? = nil
     /// Only the hours around now (the Mac's menu bar panel).
     var around: TimeInterval? = nil
+    /// The phone: Not planned, in global space. A lifted block let go there goes back to it.
+    var notPlanned: CGRect = .zero
     @State private var drag: Drag?
+    /// The phone: what a long press lifted, like Calendar's: its handles show and it can be dragged. Tapping elsewhere sets it down.
+    @State private var lifted: Lifted?
+    private enum Lifted: Equatable { case bar(task: UUID?, at: Date), id(String) }
+    /// Edges, moves and new blocks land on the quarter hour (or on a neighbour's edge).
+    private static let step: TimeInterval = 900
     @State private var phantom: DateInterval?
     @State private var resizing: Resizing?
     @State private var unfolded = false
@@ -535,7 +548,7 @@ struct DayTimeline: View {
                 // A block or a Not planned task, its middle where it was let go, never before now.
                 guard interactive, let id = ids.first, let from = planFrom else { return false }
                 let half = (model.planned.first { $0.id == id }.map { $0.end.timeIntervalSince($0.start) } ?? 1800) / 2
-                plan(id, max(from, Timeline.snap(time(at.y).addingTimeInterval(-half), to: [], reach: 0)), nil)
+                plan(id, max(from, Timeline.snap(time(at.y).addingTimeInterval(-half), to: [], reach: 0, step: Self.step)), nil)
                 return true
             }
         }
@@ -600,8 +613,42 @@ struct DayTimeline: View {
         }
     }
 
+    private func isLifted(_ b: DayBar) -> Bool {
+        if case let .bar(t, at)? = lifted { return t == b.taskID && b.start <= at && b.end >= at }
+        return false
+    }
+
+    /// The handles: on the phone once lifted (a long press; a tap opens the details instead), on the Mac once selected.
+    private func handles(_ id: String, lifted up: Bool, selected: Bool) -> Bool {
+        #if os(iOS)
+        up || drag?.id == id || resizing?.id == id
+        #else
+        selected || drag?.id == id
+        #endif
+    }
+
+    /// The phone: a long press lifts it, and the same press can drag it on; lifted, it drags straight away.
+    @ViewBuilder private func liftable<V: View>(_ v: V, id: String, as l: @escaping () -> Lifted) -> some View {
+        #if os(iOS)
+        let up = lifted == l()
+        let press = LongPressGesture(minimumDuration: 0.4).sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
+            .onChanged { v in
+                guard case .second(true, let d) = v else { return }
+                if lifted != l() { lifted = l(); selection = nil }
+                if let d { moved(id, by: d.translation.height) }
+            }
+            .onEnded { v in if case .second(true, let d?) = v { letGo(id, at: d.location) } }
+        let slide = DragGesture(minimumDistance: 4, coordinateSpace: .global)
+            .onChanged { d in moved(id, by: d.translation.height) }
+            .onEnded { d in letGo(id, at: d.location) }
+        v.gesture(slide, including: up ? .all : .subviews).gesture(press, including: up ? .subviews : .all)
+        #else
+        v
+        #endif
+    }
+
     private func bar(_ b: DayBar) -> some View {
-        let h = max(2, y(b.end) - y(b.start)), on = selected(b) || drag?.id == b.id
+        let h = max(2, y(b.end) - y(b.start)), on = handles(b.id, lifted: isLifted(b), selected: selected(b))
         return HStack(alignment: .firstTextBaseline) {
             if h >= 14 { Text(name(b.taskID, b.projectID)).font(.stint(h < 30 ? 13 : 15, .semibold)).lineLimit(1); Spacer(minLength: 4); Text(spentText(b.focusedSec)).font(.stint(h < 30 ? 13 : 15)) }
         }
@@ -610,9 +657,10 @@ struct DayTimeline: View {
         .foregroundStyle(Theme.paper).background(Theme.ink).clipped()
         .overlay(alignment: .top) { Theme.paper.frame(height: 1) }
         .contentShape(Rectangle())
-        .onTapGesture { if interactive { selection = .bar(task: b.taskID, at: mid(b.span)) } }
+        .onTapGesture { if interactive { lifted = nil; selection = .bar(task: b.taskID, at: mid(b.span)) } }
         .overlay { if on { selectedFrame(top: true, bottom: true, id: b.id, height: h) } }
         .popover(isPresented: popoverShown(selected(b))) { if let s = selection, let p = popover { p(s, model, running, now ?? .now) } }
+        .modifier(Apply { liftable($0, id: b.id, as: { .bar(task: b.taskID, at: mid(b.span)) }) })
         .offset(y: y(b.start))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(name(b.taskID, b.projectID)), \(clockText(b.start)) to \(clockText(b.end)), \(spentText(b.focusedSec))")
@@ -624,7 +672,7 @@ struct DayTimeline: View {
     private func runningBar(_ r: RunningBar, _ now: Date) -> some View {
         let start = drag?.id == Self.runningID ? drag!.bars.first { $0.id == Self.runningID }!.start : r.start
         // At least 12 pt, ending at now, so a new stint reads as yellow, not as a line.
-        let h = max(12, y(now) - y(start)), on = selection == .running || drag?.id == Self.runningID
+        let h = max(12, y(now) - y(start)), on = handles(Self.runningID, lifted: lifted == .id(Self.runningID), selected: selection == .running)
         return HStack(alignment: .firstTextBaseline) {
             if h >= 14 { Text(runningName(r)).font(.stint(13, .semibold)).lineLimit(1); Spacer(minLength: 4); Text(runningText(r.focusedSec)).font(.stint(13)) }
         }
@@ -632,9 +680,10 @@ struct DayTimeline: View {
         .frame(maxWidth: .infinity, minHeight: h, maxHeight: h, alignment: .leading)
         .background(Theme.signal).overlay(Rectangle().strokeBorder(Theme.ink, lineWidth: 2)).clipped()
         .contentShape(Rectangle())
-        .onTapGesture { if interactive { selection = .running } }
+        .onTapGesture { if interactive { lifted = nil; selection = .running } }
         .overlay { if on, r.canStartEarlier { selectedFrame(top: true, bottom: false, id: Self.runningID, height: h) } }
         .popover(isPresented: popoverShown(selection == .running)) { if let p = popover { p(.running, model, running, now) } }
+        .modifier(Apply { liftable($0, id: Self.runningID, as: { .id(Self.runningID) }) })
         .offset(y: y(now) - h)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(runningName(r)), since \(clockText(r.start)), running")
@@ -646,7 +695,7 @@ struct DayTimeline: View {
     /// A planned task, white with a 2 pt outline, or a break, grey. Where the running bar overlaps it, it takes the right half.
     private func plannedBox(_ b: PlannedBlock) -> some View {
         let r = resizing?.id == b.id ? resizing : nil, start = r?.start ?? b.start, end = r?.end ?? b.end
-        let h = max(12, y(end) - y(start)), on = selection == .planned(b.id) || r != nil
+        let h = max(12, y(end) - y(start)), on = handles(b.id, lifted: lifted == .id(b.id), selected: selection == .planned(b.id))
         let half = running.map { run in now.map { start < $0 && end > run.start } ?? false } ?? false
         let box = HStack(alignment: .firstTextBaseline) {
             if h >= 14 {
@@ -659,8 +708,14 @@ struct DayTimeline: View {
         .foregroundStyle(Theme.ink).background(b.taskID == nil ? Theme.grey : Theme.paper)
         .overlay { if b.taskID != nil { Rectangle().strokeBorder(Theme.ink, lineWidth: 2) } }
         .clipped().contentShape(Rectangle())
-        .onTapGesture { if interactive { selection = .planned(b.id) } }
-        .draggable(b.id) { Text(b.title).font(.stint(15, .semibold)).padding(8).background(Theme.paper) }
+        .onTapGesture { if interactive { lifted = nil; selection = .planned(b.id) } }
+        .modifier(Apply { v in
+            #if os(macOS)
+            v.draggable(b.id) { Text(b.title).font(.stint(15, .semibold)).padding(8).background(Theme.paper) }
+            #else
+            liftable(v, id: b.id, as: { .id(b.id) })
+            #endif
+        })
         .overlay { if on { selectedFrame(top: true, bottom: true, id: b.id, height: h) } }
         .popover(isPresented: popoverShown(selection == .planned(b.id))) { if let p = popover { p(.planned(b.id), model, running, now ?? .now) } }
         // Its own height: the clear half would otherwise fill the column and push the block down.
@@ -714,7 +769,7 @@ struct DayTimeline: View {
                 .onChanged { v in dragged(id, edge, v.location.y) }
                 .onEnded { _ in dropped() })
             .accessibilityLabel(edge == .start ? "Move start" : "Move end")
-            .accessibilityAdjustableAction { dir in nudge(id, edge, dir == .increment ? 300 : -300) }
+            .accessibilityAdjustableAction { dir in nudge(id, edge, dir == .increment ? Self.step : -Self.step) }
     }
 
     // MARK: gestures
@@ -734,17 +789,43 @@ struct DayTimeline: View {
     private func dragged(_ id: String, _ edge: Timeline.Edge, _ at: CGFloat) {
         if let b = model.planned.first(where: { $0.id == id }) {
             // A block's edges change its start and length, 5 minutes at least, never before now.
-            let t = Timeline.snap(time(at), to: [], reach: 0)
+            let t = Timeline.snap(time(at), to: [], reach: 0, step: Self.step)
             var r = resizing ?? Resizing(id: id, start: b.start, end: b.end)
-            if edge == .start { r.start = min(max(t, planFrom ?? t), r.end - 300) } else { r.end = max(t, r.start + 300) }
+            if edge == .start { r.start = min(max(t, planFrom ?? t), r.end - Self.step) } else { r.end = max(t, r.start + Self.step) }
             resizing = r
             return
         }
         var d = drag ?? Drag(id: id, edge: edge, from: asBars, bars: asBars)
         let others = d.from.filter { $0.id != id }.flatMap { [$0.start, $0.end] } + [now].compactMap { $0 }
-        let t = Timeline.snap(time(at), to: others, reach: Double(10 / scale) * 3600)
+        let t = Timeline.snap(time(at), to: others, reach: Double(10 / scale) * 3600, step: Self.step)
         d.bars = Timeline.push(d.from, id: id, edge: edge, to: t, bounds: bounds(for: id))
         drag = d
+    }
+
+    /// The phone: a lifted bar or block dragged `dy` points, both edges together. A bar pushes its neighbours as an edge does;
+    /// a block never goes before now; the running bar stays put.
+    private func moved(_ id: String, by dy: CGFloat) {
+        let shift = Double(dy / scale) * 3600
+        if let b = model.planned.first(where: { $0.id == id }) {
+            let len = b.end.timeIntervalSince(b.start)
+            var s = Timeline.snap(b.start.addingTimeInterval(shift), to: [], reach: 0, step: Self.step)
+            if let from = planFrom { s = max(s, from) }
+            resizing = Resizing(id: id, start: s, end: s + len)
+            return
+        }
+        guard id != Self.runningID else { return }
+        var d = drag ?? Drag(id: id, edge: .start, from: asBars, bars: asBars)
+        guard let b = d.from.first(where: { $0.id == id }) else { return }
+        let others = d.from.filter { $0.id != id }.flatMap { [$0.start, $0.end] }
+        let s = Timeline.snap(b.start.addingTimeInterval(shift), to: others, reach: Double(10 / scale) * 3600, step: Self.step)
+        d.bars = Timeline.move(d.from, id: id, to: s, bounds: bounds(for: id))
+        drag = d
+    }
+
+    /// Let go after moving: a block over Not planned goes back to it; otherwise it's set where it is, and stays lifted.
+    private func letGo(_ id: String, at p: CGPoint) {
+        if model.planned.contains(where: { $0.id == id }), notPlanned.contains(p) { resizing = nil; lifted = nil; plan(id, nil, nil); return }
+        dropped()
     }
 
     private func dropped() {
@@ -752,12 +833,14 @@ struct DayTimeline: View {
         guard let d = drag else { return }
         drag = nil; squeeze = nil
         guard let after = d.bars.first(where: { $0.id == d.id }), let before = d.from.first(where: { $0.id == d.id }), after != before else { return }
+        // Still lifted where it now is.
+        if case let .bar(t, _)? = lifted { lifted = .bar(task: t, at: mid(DateInterval(start: after.start, end: after.end))) }
         if d.id == Self.runningID { if let running { earlier(after.start, running) }; return }
         guard let b = model.bars.first(where: { $0.id == d.id }) else { return }
         resize(b, DateInterval(start: after.start, end: after.end))
     }
 
-    /// VoiceOver: 5 minutes a step.
+    /// VoiceOver: 15 minutes a step.
     private func nudge(_ id: String, _ edge: Timeline.Edge, _ by: TimeInterval) {
         guard let b = asBars.first(where: { $0.id == id }) ?? model.planned.first(where: { $0.id == id }).map({ Timeline.Bar(id: id, start: $0.start, end: $0.end) })
         else { return }
@@ -777,7 +860,7 @@ struct DayTimeline: View {
     /// Empty time takes a press and hold (Mac: a drag across it): past time records a block, future time plans a task.
     @ViewBuilder private func background(_ height: CGFloat) -> some View {
         let area = Color.clear.frame(maxWidth: .infinity, minHeight: height, maxHeight: height).contentShape(Rectangle())
-            .onTapGesture { selection = nil }
+            .onTapGesture { selection = nil; lifted = nil }
         if !interactive { area } else {
             #if os(macOS)
             area.gesture(DragGesture(minimumDistance: 4, coordinateSpace: .named("timeline"))
@@ -793,26 +876,26 @@ struct DayTimeline: View {
 
     private var pastEnd: Date { min(running?.start ?? .distantFuture, now ?? Calendar.current.dateInterval(of: .day, for: day)!.end) }
 
-    /// The phone: a 30 minute block under the finger, in 5 minute steps.
+    /// The phone: a 30 minute block under the finger, on the quarter hour.
     private func draw(at y: CGFloat) {
-        let start = Timeline.snap(time(y - scale / 4), to: [], reach: 0)
+        let start = Timeline.snap(time(y - scale / 4), to: [], reach: 0, step: Self.step)
         if start < pastEnd { phantom = DateInterval(start: max(range.start, start), end: min(pastEnd, start + 1800)) }
-        else if let from = planFrom, start >= from - 300 { let s = max(start, from); phantom = DateInterval(start: s, end: s + 1800) }
+        else if let from = planFrom, start >= from - Self.step { let s = max(start, from); phantom = DateInterval(start: s, end: s + 1800) }
         else { phantom = nil }
     }
 
-    /// The Mac: from where the drag began to where it is, in 5 minute steps.
+    /// The Mac: from where the drag began to where it is, in quarter hours.
     private func draw(from a: CGFloat, to b: CGFloat) {
-        let s = Timeline.snap(time(min(a, b)), to: [], reach: 0), e = Timeline.snap(time(max(a, b)), to: [], reach: 0)
-        if s < pastEnd { phantom = DateInterval(start: max(range.start, s), end: max(min(pastEnd, e), min(pastEnd, s + 300))) }
-        else if let from = planFrom, s >= from - 300 { let s = max(s, from); phantom = DateInterval(start: s, end: max(e, s + 300)) }
+        let s = Timeline.snap(time(min(a, b)), to: [], reach: 0, step: Self.step), e = Timeline.snap(time(max(a, b)), to: [], reach: 0, step: Self.step)
+        if s < pastEnd { phantom = DateInterval(start: max(range.start, s), end: max(min(pastEnd, e), min(pastEnd, s + Self.step))) }
+        else if let from = planFrom, s >= from - Self.step { let s = max(s, from); phantom = DateInterval(start: s, end: max(e, s + Self.step)) }
         else { phantom = nil }
     }
 
     private func commit() {
         defer { phantom = nil }
         guard let p = phantom, p.duration >= 60 else { return }
-        if let from = planFrom, p.start >= from { addPlanned(p) } else { addBlock(p) }
+        if let from = planFrom, p.start >= from { addPlanned(p) } else { addBlock(p, model.bars.map(\.span)) }
     }
 
     private func popoverShown(_ on: Bool) -> Binding<Bool> {
@@ -1097,4 +1180,11 @@ struct SpeakKey: View {
         }
         .buttonStyle(.plain).accessibilityHint("Plans the day by talking")
     }
+}
+
+/// Applies a view builder as a modifier, to keep one chain.
+private struct Apply<Out: View>: ViewModifier {
+    let f: (AnyView) -> Out
+    init(@ViewBuilder _ f: @escaping (AnyView) -> Out) { self.f = f }
+    func body(content: Content) -> some View { f(AnyView(content)) }
 }

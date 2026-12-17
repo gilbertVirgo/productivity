@@ -8,6 +8,16 @@ import Testing
     var bars: [Timeline.Bar] { [.init(id: "a", start: t(10, 10), end: t(10, 20)), .init(id: "b", start: t(11, 29), end: t(11, 32))] }
     var bounds: DateInterval { DateInterval(start: Self.day, end: t(11, 35)) } // now is 11:35
 
+    @Test func movingABarKeepsItsLengthPushesNeighboursAndStaysInBounds() {
+        // Later, onto b: b keeps what's left after it.
+        #expect(Timeline.move(bars, id: "a", to: t(11, 25), bounds: bounds) == [.init(id: "a", start: t(11, 25), end: t(11, 35)), .init(id: "b", start: t(11, 35), end: t(11, 32))].filter { $0.end > $0.start })
+        // Earlier, clear of anything: just moves. Past the start of the day: held at it.
+        #expect(Timeline.move(bars, id: "b", to: t(10, 45), bounds: bounds) == [bars[0], .init(id: "b", start: t(10, 45), end: t(10, 48))])
+        #expect(Timeline.move(bars, id: "a", to: t(-1, 0), bounds: bounds)[0] == .init(id: "a", start: Self.day, end: t(0, 10)))
+        // Never past now (the bounds' end).
+        #expect(Timeline.move(bars, id: "b", to: t(11, 40), bounds: bounds)[1] == .init(id: "b", start: t(11, 32), end: t(11, 35)))
+    }
+
     @Test func stretchingIntoANeighbourShrinksIt() {
         let out = Timeline.push(bars, id: "a", edge: .end, to: t(11, 30), bounds: bounds)
         #expect(out == [.init(id: "a", start: t(10, 10), end: t(11, 30)), .init(id: "b", start: t(11, 30), end: t(11, 32))])
