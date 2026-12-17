@@ -199,19 +199,25 @@ public enum Talk {
         }
     }
 
-    /// Whether words the mic heard while Stint talked are only Stint's own voice: they follow `said` (what it has spoken so
-    /// far) in order, allowing one misheard word in four. Anything else is you cutting in.
+    /// Whether words the mic heard while Stint talked are (or may yet be) only Stint's own voice: under three words is too
+    /// little to tell; otherwise they follow `said` (what it has spoken so far) in order, allowing one misheard word in three.
+    /// Anything else is you cutting in.
     public static func isEcho(_ heard: String, said: String) -> Bool {
         let h = words(heard), s = words(said)
-        guard !h.isEmpty else { return true }
+        guard h.count >= 3 else { return true }
         var at = s.startIndex, misses = 0
         for w in h {
             if let i = s[at...].firstIndex(of: w) { at = i + 1 } else { misses += 1 }
         }
-        return misses <= h.count / 4
+        return misses <= h.count / 3
     }
 
+    /// Lowercased words, numbers spelled out ("11" → "eleven"): the recogniser writes digits where Stint's text has words.
     private static func words(_ s: String) -> [String] {
-        s.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        let spell = NumberFormatter(); spell.numberStyle = .spellOut; spell.locale = Locale(identifier: "en")
+        return s.lowercased().split { !$0.isLetter && !$0.isNumber }.flatMap { w -> [String] in
+            guard let n = Int(w), let t = spell.string(from: n as NSNumber) else { return [String(w)] }
+            return t.split { !$0.isLetter }.map(String.init)
+        }
     }
 }

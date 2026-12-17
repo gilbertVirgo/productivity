@@ -75,15 +75,17 @@ import Testing
     }
 
     @Test func echoIsStintsOwnWordsInOrder() {
-        let said = "Invoice December and Tidy receipts aren’t finished. Leave them"
-        #expect(Talk.isEcho("invoice december and tidy", said: said))
-        #expect(Talk.isEcho("Tidy receipts aren't finished leave", said: said))
-        #expect(Talk.isEcho("invoice december and tiny receipts", said: said)) // one misheard word in five
-        #expect(Talk.isEcho("", said: said))
-        #expect(!Talk.isEcho("stop", said: said))
-        #expect(!Talk.isEcho("invoice is done", said: said))
-        #expect(!Talk.isEcho("receipts invoice", said: said)) // out of order
-        #expect(!Talk.isEcho("leave them", said: "Invoice December")) // not spoken yet
+        let said = "Invoice December runs until eleven, lunch for forty five minutes. Leave them"
+        #expect(Talk.isEcho("invoice december runs until", said: said))
+        #expect(Talk.isEcho("runs Until 11", said: said)) // the recogniser writes digits
+        #expect(Talk.isEcho("lunch for 45 minutes", said: said))
+        #expect(Talk.isEcho("invoice december rums until 11", said: said)) // one misheard word in three
+        #expect(Talk.isEcho("Until 11", said: said)) // under three words: too soon to tell
+        #expect(Talk.isEcho("stop", said: said))
+        #expect(!Talk.isEcho("move the client call to four", said: said))
+        #expect(!Talk.isEcho("invoice is done now", said: said))
+        #expect(!Talk.isEcho("minutes lunch invoice", said: said)) // out of order
+        #expect(!Talk.isEcho("leave them alone please", said: "Invoice December")) // not spoken yet
     }
 
     @Test func pastRanges() {
