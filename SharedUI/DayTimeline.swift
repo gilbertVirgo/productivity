@@ -653,7 +653,8 @@ struct DayTimeline: View {
         .draggable(b.id) { Text(b.title).font(.stint(15, .semibold)).padding(8).background(Theme.paper) }
         .overlay { if on { selectedFrame(top: true, bottom: true, id: b.id, height: h) } }
         .popover(isPresented: popoverShown(selection == .planned(b.id))) { if let p = popover { p(.planned(b.id), model, running, now ?? .now) } }
-        return HStack(spacing: 0) { if half { Color.clear.frame(maxWidth: .infinity) }; box.frame(maxWidth: .infinity) }
+        // Its own height: the clear half would otherwise fill the column and push the block down.
+        return HStack(spacing: 0) { if half { Color.clear.frame(maxWidth: .infinity) }; box.frame(maxWidth: .infinity) }.frame(height: h)
             .offset(y: y(start))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(b.title), \(b.taskID == nil ? "break, " : "planned, ")\(clockText(start)) to \(clockText(end))")
