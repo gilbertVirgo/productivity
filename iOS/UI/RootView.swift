@@ -22,14 +22,15 @@ struct RootView: View {
                 // Launch starts signed out until the session resumes: only a real sign-out clears the pings.
                 if now { pings.start() } else if was { pings.stop(); talk = nil; settings = false }
             }
-            .task(id: Trigger(route: pings.route, ready: signedIn)) { await follow() }
+            .task(id: Trigger(route: pings.route, checkIn: pings.checkIn, ready: signedIn)) { await follow() }
     }
 
-    private struct Trigger: Equatable { var route: Ping?; var ready: Bool }
+    private struct Trigger: Equatable { var route: Ping?; var checkIn: UUID?; var ready: Bool }
 
-    /// The morning reminder opens planning, the evening one winding down; not over a conversation already open.
+    /// The morning reminder opens planning, the evening one winding down, a check-in's Talk the conversation about its task;
+    /// not over a conversation already open.
     private func follow() async {
-        guard let ping = pings.route, signedIn else { return }
+        guard pings.route != nil || pings.checkIn != nil, signedIn else { return }
         if talk == nil {
             if settings || picture {
                 settings = false; picture = false
@@ -37,20 +38,23 @@ struct RootView: View {
                 try? await Task.sleep(for: .milliseconds(800))
                 guard !Task.isCancelled else { return }
             }
-            open(ping == .morning ? .plan : .windDown)
+            if let id = pings.checkIn { talkAbout(id) } else { open(pings.route == .morning ? .plan : .windDown) }
         }
-        pings.route = nil
+        pings.route = nil; pings.checkIn = nil
     }
 
-    private func open(_ mode: TalkMode) {
+    private func open(_ mode: TalkMode, opener: String? = nil) {
         guard talk == nil else { return }
-        talk = TalkModel(mode: mode, source: sync, ask: { [sync] in try await sync.planDay($0) }, stints: { [sync] in sync.pastStints })
+        talk = TalkModel(mode: mode, source: sync, ask: { [sync] in try await sync.planDay($0) }, stints: { [sync] in sync.pastStints }, opener: opener)
     }
+
+    /// A check-in's Talk: "How much longer?" Nothing moves until you say (decision 37).
+    private func talkAbout(_ task: UUID) { open(.plan, opener: Planning.opener(ctx, task: task, now: .now, workday: Workday.both)) }
 
     @ViewBuilder private var content: some View {
         if signedIn {
             DayScreen(source: sync, settings: { settings = true }, openSpeak: { open(.plan) }, talking: talk != nil,
-                      panel: talk.map { m in AnyView(TalkView(model: m, close: { talk = nil }, share: { picture = true })) }) { PhoneStrip() }
+                      panel: talk.map { m in AnyView(TalkView(model: m, close: { talk = nil }, share: { picture = true })) }) { PhoneStrip(talk: talkAbout) }
                 .fullScreenCover(isPresented: $picture) {
                     SharePicture(title: "Share today’s picture", namesKey: "day.names", dismissTitle: "Not now", close: { picture = false }) {
                         GoalsPicture(date: .now, tasks: doneToday, names: $0)
@@ -73,6 +77,8 @@ struct RootView: View {
 struct PhoneStrip: View {
     @Environment(PhoneSync.self) private var sync
     @Environment(\.modelContext) private var ctx
+    /// Its time is up, Talk: opens the conversation about the task.
+    let talk: (UUID) -> Void
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { tl in
@@ -110,10 +116,19 @@ struct PhoneStrip: View {
         } else if r.offTask {
             let e = r.events.last { $0.type == .offtaskStart }
             Strip(tone: .ink, title: "Off task", group: e?.detail?["domain"], figure: runningText(Int(now.timeIntervalSince(e?.at ?? now)))) { stop }
+        } else if let t = task, timeIsUp(t, now: now) {
+            // The check-in (spec §5): the same three as the notification.
+            Strip(tone: .signal, title: title, figure: figure) {
+                Button("Done") { answer(PlanNote.done, t) }.disabled(sync.waiting).accessibilityLabel("Done, start what’s next")
+                Button("15 more") { answer(PlanNote.more, t) }.accessibilityLabel("15 more minutes")
+                Button("Talk") { talk(t.id) }.accessibilityLabel("Talk it through")
+            }
         } else {
             Strip(tone: .signal, title: title, group: group, figure: figure) { stop }
         }
     }
+
+    private func answer(_ action: String, _ t: TaskItem) { Task { await sync.answerPlan(action, task: t.id) } }
 
     private var stop: some View { Button("Stop") { send(.stop) }.disabled(sync.waiting).accessibilityLabel("Stop tracking") }
     private func send(_ c: SessionCommand) { Task { await sync.send(c) } }

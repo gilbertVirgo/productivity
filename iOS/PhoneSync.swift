@@ -38,6 +38,8 @@ final class PhoneSync {
     let configured: Bool
     let cal = PeriodCalendar(timeZone: .current)
     @ObservationIgnored let live = LiveActivities()
+    /// The plan's nudges and check-in still to come; wired to Pings.
+    @ObservationIgnored var onPlanAlerts: (([PlanAlert]) -> Void)?
     static let deviceIDKey = "deviceID"
 
     @ObservationIgnored private let ctx: ModelContext
@@ -371,8 +373,10 @@ final class PhoneSync {
         shownStart = running.map { Ledger.chainStart(ctx, taskID: $0.firstTaskID, projectID: $0.projectID, startedAt: $0.startedAt) }
     }
 
-    /// Hands the snapshot to the widgets (spec §6.9: refresh on foreground and on realtime updates).
+    /// Hands the snapshot to the widgets (spec §6.9: refresh on foreground and on realtime updates), and the plan's nudges and
+    /// check-in to the notifications: so they follow every edit, sync and start.
     private func publish() {
+        onPlanAlerts?(Planning.alerts(ctx, running: running?.firstTaskID, now: .now))
         if snapshot != nil { snapshot?.day = dayLine((try? ctx.fetch(FetchDescriptor<TaskItem>())) ?? []) }
         guard let url = SnapshotStore.defaultURL else {
             if !loggedGroupMissing { Self.log.notice("App Group unavailable; widgets keep their placeholder"); loggedGroupMissing = true }
@@ -493,6 +497,27 @@ final class PhoneSync {
         if action == StintReminder.stillAction {
             defaults.set(Date.now, forKey: StintReminder.stillKey)
             StintReminder.update(running: RunningSession(r), defaults: defaults)
+        }
+    }
+
+    /// A nudge's Start, or a check-in's Done or 15 more (spec 2026-12-15 §5), from a notification or the strip. Awaited: iOS may
+    /// have just launched us for it. Done starts the next block, or stops with none, only if the task is still the one running.
+    func answerPlan(_ action: String, task: UUID) async {
+        await resumed?.value
+        let now = Date.now
+        switch action {
+        case PlanNote.start:
+            guard let t = Ledger.task(ctx, task), t.deletedAt == nil else { return }
+            Board.makeCurrent(t, now: now); boardChanged()
+            if running?.firstTaskID != t.id || !isRecording { await send(.switchTo(taskID: t.id)) }
+        case PlanNote.more:
+            Planning.answer(.more, task: task, ctx, now: now, workday: Workday.both); boardChanged()
+        case PlanNote.done:
+            let next = Planning.answer(.done, task: task, ctx, now: now, workday: Workday.both)
+            boardChanged()
+            guard running?.firstTaskID == task else { return }
+            if let next { Board.makeCurrent(next, now: now); boardChanged(); await send(.switchTo(taskID: next.id)) } else { await send(.stop) }
+        default: break
         }
     }
 

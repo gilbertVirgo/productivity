@@ -16,6 +16,8 @@ struct StintPhoneApp: App {
         container = c
         let s = PhoneSync(context: c.mainContext), p = Pings()
         p.onReminder = { await s.answerReminder($0) }
+        p.onPlan = { await s.answerPlan($0, task: $1) }
+        s.onPlanAlerts = { p.plan($0) }
         _sync = State(initialValue: s)
         _pings = State(initialValue: p)
     }

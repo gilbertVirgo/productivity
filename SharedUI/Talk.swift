@@ -32,11 +32,13 @@ final class TalkModel: NSObject, AVSpeechSynthesizerDelegate {
     @ObservationIgnored private var pause: Task<Void, Never>?
     @ObservationIgnored private var asking: Task<Void, Never>?
     @ObservationIgnored private var closed = false
+    @ObservationIgnored private let opener: String?
 
-    /// `ask`: the `plan-day` call; `stints`: past stints' tasks and focused seconds, for usual lengths.
+    /// `ask`: the `plan-day` call; `stints`: past stints' tasks and focused seconds, for usual lengths. `opener`: Stint's first
+    /// words when not its usual ones (a check-in's Talk).
     init(mode: TalkMode, source: TimelineSource, ask: @escaping (PlanRequest) async throws -> PlanReply,
-         stints: @escaping () -> [(taskID: UUID?, sec: Int)]) {
-        self.mode = mode; self.source = source; self.ask = ask; self.stints = stints
+         stints: @escaping () -> [(taskID: UUID?, sec: Int)], opener: String? = nil) {
+        self.mode = mode; self.source = source; self.ask = ask; self.stints = stints; self.opener = opener
         opening = Planning.Opening.take(source.context, day: .now)
         super.init()
         voice.delegate = self
@@ -47,6 +49,7 @@ final class TalkModel: NSObject, AVSpeechSynthesizerDelegate {
     /// Stint's first words.
     func start() {
         guard turns.isEmpty else { return }
+        if let opener { say(opener); return }
         let planned = Planning.planned(source.context, day: .now)
         say(Talk.opener(mode, unfinished: planned.map(\.shownTitle), morning: planned.isEmpty && Calendar.current.component(.hour, from: .now) < 12))
     }

@@ -60,10 +60,40 @@ enum Ping: String, CaseIterable {
     }
 }
 
+/// A planned block's nudge and the running block's check-in, as notifications (spec 2026-12-15 §5).
+enum PlanNote {
+    static let start = "start", done = "done", more = "more", talk = "talk"
+
+    static var categories: [UNNotificationCategory] {
+        [UNNotificationCategory(identifier: "plan.\(PlanAlert.Kind.nudge.rawValue)", actions: [
+            UNNotificationAction(identifier: start, title: "Start", options: []),
+         ], intentIdentifiers: []),
+         UNNotificationCategory(identifier: "plan.\(PlanAlert.Kind.checkIn.rawValue)", actions: [
+            UNNotificationAction(identifier: done, title: "Done", options: []),
+            UNNotificationAction(identifier: more, title: "15 more minutes", options: []),
+            UNNotificationAction(identifier: talk, title: "Talk it through", options: [.foreground]),
+         ], intentIdentifiers: [])]
+    }
+
+    static func request(_ a: PlanAlert, now: Date) -> UNNotificationRequest {
+        let c = UNMutableNotificationContent()
+        c.title = a.title; c.body = a.body; c.sound = .default
+        c.categoryIdentifier = "plan.\(a.kind.rawValue)"; c.userInfo = ["task": a.task.uuidString]
+        return UNNotificationRequest(identifier: a.id, content: c,
+                                     trigger: UNTimeIntervalNotificationTrigger(timeInterval: max(1, a.at.timeIntervalSince(now)), repeats: false))
+    }
+}
+
 @MainActor @Observable
 final class Pings: NSObject, UNUserNotificationCenterDelegate {
     /// Set by a tapped ping; RootView opens it and clears it.
     var route: Ping?
+    /// A check-in answered Talk: RootView opens the conversation about this task and clears it.
+    var checkIn: UUID?
+    /// A nudge's Start, a check-in's Done or 15 more: the action and the task.
+    @ObservationIgnored var onPlan: ((String, UUID) async -> Void)?
+    @ObservationIgnored private var planned: [PlanAlert]?
+    @ObservationIgnored private var planning: Task<Void, Never>?
     private(set) var status: UNAuthorizationStatus?
     private(set) var asked: Bool
     var on: Bool { didSet { defaults.set(on, forKey: "pings.on"); reschedule() } }
@@ -81,7 +111,7 @@ final class Pings: NSObject, UNUserNotificationCenterDelegate {
         on = defaults.object(forKey: "pings.on") as? Bool ?? true
         super.init()
         center.delegate = self
-        center.setNotificationCategories(Set(Ping.allCases.map(\.category) + [StintReminder.category]))
+        center.setNotificationCategories(Set(Ping.allCases.map(\.category) + [StintReminder.category] + PlanNote.categories))
     }
 
     var shouldAsk: Bool { status == .notDetermined && !asked && on }
@@ -91,7 +121,7 @@ final class Pings: NSObject, UNUserNotificationCenterDelegate {
     func setMinute(_ p: Ping, _ m: Int) { defaults.set(m, forKey: p.minuteKey); reschedule() }
 
     func start() { active = true; reschedule() }
-    func stop() { active = false; route = nil; clear(); center.removeAllDeliveredNotifications() }
+    func stop() { active = false; route = nil; checkIn = nil; clear(); plan([]); center.removeAllDeliveredNotifications() }
 
     func dismissAsk() { asked = true; defaults.set(true, forKey: "pings.asked") }
 
@@ -118,6 +148,24 @@ final class Pings: NSObject, UNUserNotificationCenterDelegate {
 
     private func clear() { center.removePendingNotificationRequests(withIdentifiers: Ping.allIDs) }
 
+    /// Schedules the plan's nudges and check-in in place of the last ones, one at a time. The first plan asks for notifications
+    /// once, if nothing has asked yet.
+    func plan(_ alerts: [PlanAlert]) {
+        guard alerts != planned else { return }
+        planned = alerts
+        let prev = planning
+        planning = Task {
+            await prev?.value
+            if !alerts.isEmpty, !asked, await center.notificationSettings().authorizationStatus == .notDetermined { await requestPermission() }
+            let old = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("plan.") }
+            center.removePendingNotificationRequests(withIdentifiers: old)
+            for a in alerts {
+                do { try await center.add(PlanNote.request(a, now: .now)) }
+                catch { PhoneSync.log.error("plan alert: \(error.localizedDescription, privacy: .public)"); planned = nil }
+            }
+        }
+    }
+
     // Completion-handler forms: UIKit wants the handler called on the main thread, which the async forms don't promise.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                             withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
@@ -132,6 +180,15 @@ final class Pings: NSObject, UNUserNotificationCenterDelegate {
             let action = response.actionIdentifier
             Task { @MainActor in
                 await self.onReminder?(action)
+                done()
+            }
+            return
+        }
+        if n.request.content.categoryIdentifier.hasPrefix("plan."), let id = (n.request.content.userInfo["task"] as? String).flatMap(UUID.init) {
+            nonisolated(unsafe) let done = done // as above
+            let action = response.actionIdentifier
+            Task { @MainActor in
+                if action == PlanNote.talk { self.checkIn = id } else if action != UNNotificationDefaultActionIdentifier { await self.onPlan?(action, id) }
                 done()
             }
             return

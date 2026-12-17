@@ -148,6 +148,12 @@ func runningText(_ sec: Int, of task: TaskItem?) -> String {
     return "\(runningText(sec)) of \(spentText((t.estimateMin ?? Planning.defaultMinutes) * 60))"
 }
 
+/// The running planned task's time is up: the strip offers Done, 15 more and Talk (spec §5).
+func timeIsUp(_ t: TaskItem?, now: Date) -> Bool {
+    guard let t, let at = t.plannedAt else { return false }
+    return at.addingTimeInterval(Double(t.estimateMin ?? Planning.defaultMinutes) * 60) <= now
+}
+
 // MARK: the one screen
 
 /// Header, strip, the day's timeline, Not planned and the Speak key (spec 2026-12-15 §3). The details panel takes the bottom on
