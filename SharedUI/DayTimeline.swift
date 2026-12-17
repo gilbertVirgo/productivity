@@ -183,6 +183,7 @@ struct DayScreen<Strip: View>: View {
     @State private var notPlannedFrame: CGRect = .zero
     @State private var failed = false
     @State private var fresh: String?
+    @State private var holding = false
     #if os(macOS)
     private let scale: CGFloat = 68, pad: CGFloat = 24
     #else
@@ -254,7 +255,7 @@ struct DayScreen<Strip: View>: View {
                     DayTimeline(model: model, running: run, day: shown, now: today ? now : nil, scale: scale, name: name,
                                 selection: $selection, squeeze: $squeeze, resize: resize, earlier: earlier, addBlock: addBlock,
                                 plan: { source.plan($0, at: $1, minutes: $2) }, addPlanned: addPlanned, dayEnds: talking, popover: macPopover,
-                                notPlanned: notPlannedFrame)
+                                notPlanned: notPlannedFrame, hold: $holding)
                         .padding(.horizontal, pad).padding(.vertical, 12)
                     if model.hidden > 0 {
                         HStack(spacing: 4) {
@@ -265,6 +266,7 @@ struct DayScreen<Strip: View>: View {
                     }
                 }
             }
+            .scrollDisabled(holding)
             .onAppear { scroll.scrollTo(DayTimeline.anchor, anchor: .center) }
             .onChange(of: shown) { scroll.scrollTo(DayTimeline.anchor, anchor: .center) }
             #if os(iOS)
@@ -480,6 +482,11 @@ struct DayTimeline: View {
     var around: TimeInterval? = nil
     /// The phone: Not planned, in global space. A lifted block let go there goes back to it.
     var notPlanned: CGRect = .zero
+    /// The phone: a press has lifted something, so the screen stops scrolling under the finger.
+    var hold: Binding<Bool> = .constant(false)
+    /// The phone: the press and hold under way, on a bar or block (its id) or on empty time (""), and where it began.
+    @State private var press: Press?
+    private struct Press: Equatable { var id: String, from: CGPoint }
     @State private var drag: Drag?
     /// The phone: what a long press lifted, like Calendar's: its handles show and it can be dragged. Tapping elsewhere sets it down.
     @State private var lifted: Lifted?
@@ -566,6 +573,7 @@ struct DayTimeline: View {
         .frame(height: height)
         }
         .onChange(of: drag?.bars) { squeeze = drag.flatMap(words) }
+        .onChange(of: press) { hold.wrappedValue = press != nil }
     }
 
     private func earlier(_ fold: Date) -> some View {
@@ -647,17 +655,21 @@ struct DayTimeline: View {
     @ViewBuilder private func liftable<V: View>(_ v: V, id: String, as l: @escaping () -> Lifted) -> some View {
         #if os(iOS)
         let up = lifted == l()
-        let press = LongPressGesture(minimumDuration: 0.4).sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
-            .onChanged { v in
-                guard case .second(true, let d) = v else { return }
-                if lifted != l() { lifted = l(); selection = nil }
-                if let d { moved(id, by: d.translation.height) }
-            }
-            .onEnded { v in if case .second(true, let d?) = v { letGo(id, at: d.location) } }
         let slide = DragGesture(minimumDistance: 4, coordinateSpace: .global)
             .onChanged { d in moved(id, by: d.translation.height) }
             .onEnded { d in letGo(id, at: d.location) }
-        v.gesture(slide, including: up ? .all : .subviews).gesture(press, including: up ? .subviews : .all)
+        v.gesture(slide, including: up ? .all : .subviews).holdDrag { phase, _, at in
+            switch phase {
+            case .began:
+                guard lifted != l() else { return } // lifted already: the slide drags it
+                press = Press(id: id, from: at); lifted = l(); selection = nil
+            case .changed:
+                if let p = press, p.id == id { moved(id, by: at.y - p.from.y) }
+            case .ended, .cancelled:
+                guard press?.id == id else { return }
+                press = nil; letGo(id, at: at)
+            }
+        }
         #else
         // The Mac, like Calendar: click and drag moves it straight away; a click still opens the details.
         if interactive {
@@ -910,9 +922,14 @@ struct DayTimeline: View {
                 .onChanged { v in draw(from: v.startLocation.y, to: v.location.y) }
                 .onEnded { _ in commit() })
             #else
-            area.gesture(LongPressGesture(minimumDuration: 0.4).sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("timeline")))
-                .onChanged { v in if case .second(true, let d?) = v { draw(at: d.location.y) } }
-                .onEnded { _ in commit() })
+            area.holdDrag { phase, at, global in
+                switch phase {
+                case .began: press = Press(id: "", from: global); draw(at: at.y)
+                case .changed: if press?.id == "" { draw(at: at.y) }
+                case .ended: if press?.id == "" { press = nil; commit() }
+                case .cancelled: if press?.id == "" { press = nil; phantom = nil }
+                }
+            }
             #endif
         }
     }
@@ -1231,3 +1248,38 @@ private struct Apply<Out: View>: ViewModifier {
     init(@ViewBuilder _ f: @escaping (AnyView) -> Out) { self.f = f }
     func body(content: Content) -> some View { f(AnyView(content)) }
 }
+
+#if os(iOS)
+enum HoldPhase { case began, changed, ended, cancelled }
+
+extension View {
+    /// The phone's press and hold, then drag, with where the finger is in the timeline and on screen.
+    /// UIKit's long press: SwiftUI's LongPress→Drag inside a ScrollView swallows the scroll's pan on iOS 18+ (even as a
+    /// simultaneous gesture), so the day couldn't scroll.
+    @ViewBuilder func holdDrag(_ on: @escaping (HoldPhase, _ timeline: CGPoint, _ global: CGPoint) -> Void) -> some View {
+        // ponytail: iOS 17 gets no press and hold on the timeline; raise the deployment target to 18 to drop this check.
+        if #available(iOS 18.0, *) { gesture(HoldDrag(on: on)) } else { self }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct HoldDrag: UIGestureRecognizerRepresentable {
+    let on: (HoldPhase, CGPoint, CGPoint) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let g = UILongPressGestureRecognizer()
+        g.minimumPressDuration = 0.4
+        return g
+    }
+
+    func handleUIGestureRecognizerAction(_ g: UILongPressGestureRecognizer, context: Context) {
+        let phase: HoldPhase = switch g.state {
+        case .began: .began
+        case .changed: .changed
+        case .ended: .ended
+        default: .cancelled
+        }
+        on(phase, context.converter.location(in: .named("timeline")), context.converter.location(in: .global))
+    }
+}
+#endif
