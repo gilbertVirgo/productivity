@@ -242,7 +242,7 @@ struct TalkView: View {
                 Button("Done") { model.done(); close() }
             }
             .buttonStyle(WordStyle()).frame(minHeight: 44)
-            // A tap here stops Stint talking and listens, or ends your turn. Held: listens until you let go.
+            // A tap here stops Stint talking and listens, or ends your turn.
             VStack(alignment: .leading, spacing: 12) {
                 if thread { lines } else {
                     if !model.heard.isEmpty { Text(model.heard).font(.stint(15)).foregroundStyle(Theme.soft).lineLimit(3) }
@@ -254,10 +254,9 @@ struct TalkView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .contentShape(Rectangle())
             .onTapGesture { model.tap() }
-            .onLongPressGesture(minimumDuration: 0.3, perform: model.holdStart) { if !$0 { model.holdEnd() } }
-            .accessibilityAction(named: "Hold to talk") { model.holding ? model.holdEnd() : model.holdStart() }
             if let m = model.message { Text(m).font(.stint(15)).foregroundStyle(Theme.error).fixedSize(horizontal: false, vertical: true) }
             offers
+            if !model.typing { TalkKey(model: model) }
             controls
         }
         .padding(16)
@@ -325,11 +324,33 @@ struct TalkView: View {
         case .listening: model.holding ? "Let go to send" : "Listening"
         case .thinking: "Thinking"
         case .speaking: model.muted || model.typing ? "Speaking" : "Talk to cut in"
-        case .waiting: model.muted ? "Muted. Hold to talk" : model.typing ? "" : "Tap or hold to talk"
+        case .waiting: model.muted ? "Muted" : model.typing ? "" : "Tap to talk"
         }
     }
 
     private func sendTyped() { model.send(typed); typed = "" }
+}
+
+/// The Speak key in the conversation (DESIGN.md "Speak key"): hold to talk until you let go; a tap does what a tap on the
+/// panel does. Signal while it hears you.
+private struct TalkKey: View {
+    let model: TalkModel
+
+    var body: some View {
+        let live = model.phase == .listening
+        HStack(spacing: 10) {
+            Image(systemName: "mic.fill").accessibilityHidden(true)
+            Text(model.holding ? "Let go to send" : "Hold to talk")
+        }
+        .font(.stint(17, .semibold)).foregroundStyle(live ? Theme.ink : Theme.paper)
+        .frame(maxWidth: .infinity, minHeight: 56).background(live ? Theme.signal : Theme.ink).contentShape(Rectangle())
+        .onTapGesture { model.tap() }
+        .onLongPressGesture(minimumDuration: 0.3, perform: model.holdStart) { if !$0 { model.holdEnd() } }
+        .accessibilityElement(children: .ignore).accessibilityLabel(model.holding ? "Let go to send" : "Hold to talk")
+        .accessibilityAddTraits(.isButton).accessibilityHint("Listens until you let go. Double-tap to talk or stop Stint.")
+        .accessibilityAction { model.tap() }
+        .accessibilityAction(named: "Hold to talk") { model.holding ? model.holdEnd() : model.holdStart() }
+    }
 }
 
 /// The voice level: bars that follow the microphone while listening.
