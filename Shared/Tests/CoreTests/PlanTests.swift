@@ -74,18 +74,27 @@ import Testing
         #expect(Talk.opener(.windDown, unfinished: ["A"], morning: false).hasPrefix("A isn’t finished."))
     }
 
-    @Test func echoIsStintsOwnWordsInOrder() {
+    @Test func cutInNeedsThreeWordsOfYourOwn() {
         let said = "Invoice December runs until eleven, lunch for forty five minutes. Leave them"
-        #expect(Talk.isEcho("invoice december runs until", said: said))
-        #expect(Talk.isEcho("runs Until 11", said: said)) // the recogniser writes digits
-        #expect(Talk.isEcho("lunch for 45 minutes", said: said))
-        #expect(Talk.isEcho("invoice december rums until 11", said: said)) // one misheard word in three
-        #expect(Talk.isEcho("Until 11", said: said)) // under three words: too soon to tell
-        #expect(Talk.isEcho("stop", said: said))
-        #expect(!Talk.isEcho("move the client call to four", said: said))
-        #expect(!Talk.isEcho("invoice is done now", said: said))
-        #expect(Talk.isEcho("Invoices until until 11", said: said)) // heard on the Mac's speakers: plural, repeated
-        #expect(!Talk.isEcho("leave them alone please", said: "Invoice December")) // not spoken yet
+        #expect(Talk.cutIn("invoice december runs until", said: said) == nil)
+        #expect(Talk.cutIn("runs Until 11", said: said) == nil) // the recogniser writes digits
+        #expect(Talk.cutIn("lunch for 45 minutes", said: said) == nil)
+        #expect(Talk.cutIn("invoice december rums until 11", said: said) == nil) // misheard
+        #expect(Talk.cutIn("Invoices until until 11", said: said) == nil) // heard on the Mac's speakers: plural, repeated
+        #expect(Talk.cutIn("invoice is done now", said: said) == nil) // two words of yours: too soon to tell
+        #expect(Talk.cutIn("move the client call to four", said: said) == 0)
+        #expect(Talk.cutIn("stop", said: said) == 0)
+        #expect(Talk.cutIn("leave them alone please", said: "Invoice December") == 0) // not spoken yet
+        // Your words after Stint's echo, in one take: they start where you do.
+        #expect(Talk.cutIn("Invoice December runs until no move the client call", said: said) == 4)
+        #expect(Talk.cutIn("Invoice December runs until wait", said: said) == 4)
+    }
+
+    @Test func trailingOff() {
+        #expect(Talk.trailsOff("move the call to four and"))
+        #expect(Talk.trailsOff("I think um"))
+        #expect(!Talk.trailsOff("move the call to four"))
+        #expect(!Talk.trailsOff(""))
     }
 
     @Test func pastRanges() {

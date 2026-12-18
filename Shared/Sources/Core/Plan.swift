@@ -199,14 +199,40 @@ public enum Talk {
         }
     }
 
-    /// Whether words the mic heard while Stint talked are (or may yet be) only Stint's own voice: under three words is too
-    /// little to tell; otherwise at least two in three are words it has already said (`said`), in any order, since the
-    /// recogniser repeats and revises words. Anything else is you cutting in.
-    public static func isEcho(_ heard: String, said: String) -> Bool {
-        let h = words(heard), s = Set(words(said))
-        guard h.count >= 3 else { return true }
-        return h.filter { !s.contains($0) }.count <= h.count / 3
+    /// Where you cut in, in words the mic heard while Stint talked (`said`: what it has said so far): the index of your first
+    /// word among `heard`'s space-separated words, or nil while it is all (or may still be) Stint's own voice. You need three
+    /// words of your own, with at most one of Stint's per three of yours, since the Mac's mic mishears its voice from the
+    /// speakers and the recogniser repeats and revises words; small words (the, to, it…) count for neither. "Stop" or
+    /// "wait" said last cuts in alone.
+    public static func cutIn(_ heard: String, said: String) -> Int? {
+        let s = Set(words(said))
+        // Per token: nil a small word, true yours, false Stint's.
+        let mine: [Bool?] = heard.split(whereSeparator: \.isWhitespace).map { t in
+            let w = words(String(t)).filter { !small.contains($0) }
+            return w.isEmpty ? nil : w.contains { !s.contains($0) }
+        }
+        if let last = heard.split(whereSeparator: \.isWhitespace).last, ["stop", "wait"].contains(words(String(last)).first ?? ""),
+           !s.contains(words(String(last))[0]) { return mine.count - 1 }
+        var yours = 0, stints = 0, from: Int?
+        for i in mine.indices.reversed() {
+            guard let m = mine[i] else { continue }
+            if m { yours += 1 } else { stints += 1 }
+            if yours >= 3, stints * 3 <= yours { from = i }
+        }
+        guard var i = from else { return nil }
+        while i < mine.count, mine[i] != true { i += 1 } // start at your first own word
+        return i
     }
+
+    /// Words that end a sentence mid-thought ("…and", "um"): Stint waits longer for the rest.
+    public static func trailsOff(_ heard: String) -> Bool {
+        guard let last = words(heard).last else { return false }
+        return ["and", "but", "so", "then", "because", "or", "um", "uh", "er", "erm", "like", "also", "with", "to", "the", "a",
+                "maybe", "until", "for", "at", "if", "which"].contains(last)
+    }
+
+    private static let small: Set<String> = ["the", "a", "an", "to", "at", "and", "or", "i", "it", "is", "of", "for", "on", "in",
+                                             "you", "that", "this", "my", "me", "we", "so", "be", "them", "um", "uh", "s"]
 
     /// Lowercased words, numbers spelled out ("11" → "eleven", as the recogniser writes digits where Stint's text has
     /// words), plurals singular ("invoices" → "invoice").

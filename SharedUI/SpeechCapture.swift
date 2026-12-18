@@ -44,7 +44,8 @@ final class SpeechCapture {
         let input = engine.inputNode
         #if os(iOS)
         // It listens while Stint talks (VOICE.md rule 9), so echo cancellation is on. The audio session is TalkModel's.
-        // Not on the Mac: there the mic delivers nothing with it on (Talk.isEcho does that job there).
+        // Not on the Mac: there the mic delivers nothing with it on (mic and speakers are often separate devices, which voice
+        // processing doesn't handle), and Stint's voice isn't this engine's output to cancel anyway. Talk.cutIn does that job there.
         if (try? input.setVoiceProcessingEnabled(true)) != nil {
             // Stint's voice isn't this engine's output, so it counts as other audio: don't duck it.
             input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)

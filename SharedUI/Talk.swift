@@ -4,7 +4,7 @@ import Observation
 import Core
 import StintData
 
-/// Planning by talking (spec 2026-12-15 §4.2). Stint speaks, then listens until a pause of about 1.2 s, asks `plan-day`,
+/// Planning by talking (spec 2026-12-15 §4.2). Stint speaks, then listens until a pause of 2.5 s (4 s after "and…", "um"), asks `plan-day`,
 /// puts its changes on the day at once and speaks again. It listens while it speaks too: your words cut it off (VOICE.md rule 9).
 /// Cancel puts the day back as it was when it opened; Done keeps it.
 @MainActor @Observable
@@ -39,6 +39,8 @@ final class TalkModel: NSObject, AVSpeechSynthesizerDelegate {
     @ObservationIgnored private let opener: String?
     /// How far into `said` the voice has got (UTF-16), for telling its echo from you.
     @ObservationIgnored private var spokenTo = 0
+    /// Words of this take before you cut in: Stint's echo, left out of your turn.
+    @ObservationIgnored private var cutAt = 0
 
     /// `ask`: the `plan-day` call; `stints`: past stints' tasks and focused seconds, for usual lengths. `opener`: Stint's first
     /// words when not its usual ones (a check-in's Talk).
@@ -139,15 +141,18 @@ final class TalkModel: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
-        // A fresh take, so Stint's echo isn't in your words.
-        Task { @MainActor in if self.phase == .speaking { self.speech.cancel(); self.listen() } }
+        // A fresh take, so Stint's echo isn't in your words: after a moment, so the speakers' last words aren't either.
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(600))
+            if self.phase == .speaking { self.speech.cancel(); self.listen() }
+        }
     }
 
     /// `over`: while Stint speaks, listening only for you cutting in; the phase stays `.speaking`.
     private func listen(over: Bool = false) {
         guard !closed else { return }
         guard (!muted || holding), !typing else { if !over { phase = .waiting }; return }
-        pause?.cancel(); heard = ""; message = nil
+        pause?.cancel(); heard = ""; message = nil; cutAt = 0
         if !over { phase = .listening }
         let want: Phase = over ? .speaking : .listening
         Task {
@@ -159,17 +164,21 @@ final class TalkModel: NSObject, AVSpeechSynthesizerDelegate {
 
     private func heard(_ text: String) {
         if phase == .speaking {
+            // Until you cut in, what the mic hears is only ever checked, never your turn: it may be Stint's own voice.
             let so = (said as NSString).substring(to: min(spokenTo, (said as NSString).length))
-            guard !Talk.isEcho(text, said: so) else { return }
-            voice.stopSpeaking(at: .immediate) // you cut in: this take is your turn, first words kept
+            guard let at = Talk.cutIn(text, said: so) else { return }
+            voice.stopSpeaking(at: .immediate) // you cut in: the rest of this take is your turn, from your first word
+            cutAt = at
             phase = .listening
         }
         guard phase == .listening else { return }
-        heard = text
+        heard = text.split(whereSeparator: \.isWhitespace).dropFirst(cutAt).joined(separator: " ")
         pause?.cancel()
         guard !holding else { return }
+        // Long enough to think mid-sentence; longer still when you trail off ("and…", "um").
+        let wait = Talk.trailsOff(heard) ? 4000 : 2500
         pause = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(1200))
+            try? await Task.sleep(for: .milliseconds(wait))
             guard !Task.isCancelled else { return }
             self?.endTurn()
         }
