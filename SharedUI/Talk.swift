@@ -18,6 +18,9 @@ final class TalkModel: NSObject, AVSpeechSynthesizerDelegate {
     var said = ""
     var turns: [PlanTurn] = []
     var muted = false
+    /// Held down: listening until you let go, whatever the pauses (VOICE.md rule 2). Works when muted too, so Mute plus
+    /// hold is push to talk.
+    var holding = false
     var typing = false
     var message: String?
     /// What Stint offered at the end: to start a task, or (winding down) the day's picture.
@@ -65,6 +68,23 @@ final class TalkModel: NSObject, AVSpeechSynthesizerDelegate {
         case .waiting: listen()
         case .thinking: break
         }
+    }
+
+    /// A press held on the panel: stops Stint talking and listens until `holdEnd`.
+    func holdStart() {
+        guard !closed, phase != .thinking else { return }
+        holding = true; pause?.cancel()
+        switch phase {
+        case .speaking: voice.stopSpeaking(at: .immediate); speech.cancel(); listen()
+        case .waiting: listen()
+        case .listening, .thinking: break
+        }
+    }
+
+    func holdEnd() {
+        guard holding else { return }
+        holding = false
+        endTurn()
     }
 
     func toggleMute() {
@@ -126,7 +146,7 @@ final class TalkModel: NSObject, AVSpeechSynthesizerDelegate {
     /// `over`: while Stint speaks, listening only for you cutting in; the phase stays `.speaking`.
     private func listen(over: Bool = false) {
         guard !closed else { return }
-        guard !muted, !typing else { if !over { phase = .waiting }; return }
+        guard (!muted || holding), !typing else { if !over { phase = .waiting }; return }
         pause?.cancel(); heard = ""; message = nil
         if !over { phase = .listening }
         let want: Phase = over ? .speaking : .listening
@@ -147,6 +167,7 @@ final class TalkModel: NSObject, AVSpeechSynthesizerDelegate {
         guard phase == .listening else { return }
         heard = text
         pause?.cancel()
+        guard !holding else { return }
         pause = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(1200))
             guard !Task.isCancelled else { return }
@@ -221,7 +242,7 @@ struct TalkView: View {
                 Button("Done") { model.done(); close() }
             }
             .buttonStyle(WordStyle()).frame(minHeight: 44)
-            // A tap here stops Stint talking and listens, or ends your turn.
+            // A tap here stops Stint talking and listens, or ends your turn. Held: listens until you let go.
             VStack(alignment: .leading, spacing: 12) {
                 if thread { lines } else {
                     if !model.heard.isEmpty { Text(model.heard).font(.stint(15)).foregroundStyle(Theme.soft).lineLimit(3) }
@@ -233,6 +254,8 @@ struct TalkView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .contentShape(Rectangle())
             .onTapGesture { model.tap() }
+            .onLongPressGesture(minimumDuration: 0.3, perform: model.holdStart) { if !$0 { model.holdEnd() } }
+            .accessibilityAction(named: "Hold to talk") { model.holding ? model.holdEnd() : model.holdStart() }
             if let m = model.message { Text(m).font(.stint(15)).foregroundStyle(Theme.error).fixedSize(horizontal: false, vertical: true) }
             offers
             controls
@@ -299,10 +322,10 @@ struct TalkView: View {
 
     private var word: String {
         switch model.phase {
-        case .listening: "Listening"
+        case .listening: model.holding ? "Let go to send" : "Listening"
         case .thinking: "Thinking"
         case .speaking: model.muted || model.typing ? "Speaking" : "Talk to cut in"
-        case .waiting: model.muted ? "Muted" : model.typing ? "" : "Tap to talk"
+        case .waiting: model.muted ? "Muted. Hold to talk" : model.typing ? "" : "Tap or hold to talk"
         }
     }
 
