@@ -168,7 +168,7 @@ struct DayScreen<Strip: View>: View {
     var talking = false
     /// The phone's conversation, over the lower half.
     var panel: AnyView?
-    /// The Mac: the week opens in its own window from the header, instead of sitting above the day.
+    /// Week in the header opens this week's time by group: a window on the Mac, a sheet on the phone.
     var week: (() -> Void)? = nil
     @ViewBuilder let strip: Strip
     @Query private var tasks: [TaskItem]
@@ -249,10 +249,6 @@ struct DayScreen<Strip: View>: View {
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(spacing: 0) {
-                    // Above the day: pulling down shows it.
-                    if week == nil {
-                        WeekTotals(rows: source.weekTotals(now: now), now: now).padding(.horizontal, pad).padding(.top, 12).padding(.bottom, 24)
-                    }
                     DayTimeline(model: model, running: run, day: shown, now: today ? now : nil, scale: scale, name: name,
                                 selection: $selection, squeeze: $squeeze, resize: resize, earlier: earlier, addBlock: addBlock,
                                 plan: { source.plan($0, at: $1, minutes: $2) }, addPlanned: addPlanned, dayEnds: talking, popover: macPopover,
@@ -1200,7 +1196,7 @@ struct Strip<Actions: View>: View {
     }
 }
 
-/// Pulled down above the day: this week's time by group (decision 51).
+/// This week's time by group (decision 51), opened by Week in the day's header.
 struct WeekTotals: View {
     let rows: [(name: String, sec: Int)]
     let now: Date

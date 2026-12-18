@@ -3,7 +3,7 @@ import SwiftData
 import StintData
 import Core
 
-/// One screen, the day's timeline (decision 47). Settings is a sheet from the gear; Speak and the reminders open the
+/// One screen, the day's timeline (decision 47). Settings and This week are sheets from the header; Speak and the reminders open the
 /// conversation over the lower half; winding down can end with the day's picture.
 struct RootView: View {
     @Environment(PhoneSync.self) private var sync
@@ -11,6 +11,7 @@ struct RootView: View {
     @Environment(\.modelContext) private var ctx
     @State private var talk: TalkModel?
     @State private var settings = false
+    @State private var week = false
     @State private var picture = false
     private var signedIn: Bool { if case .signedIn = sync.state { true } else { false } }
 
@@ -54,12 +55,15 @@ struct RootView: View {
     @ViewBuilder private var content: some View {
         if signedIn {
             DayScreen(source: sync, settings: { settings = true }, openSpeak: { open(.plan) }, talking: talk != nil,
-                      panel: talk.map { m in AnyView(TalkView(model: m, close: { talk = nil }, share: { picture = true })) }) { PhoneStrip(talk: talkAbout) }
+                      panel: talk.map { m in AnyView(TalkView(model: m, close: { talk = nil }, share: { picture = true })) }, week: { week = true }) { PhoneStrip(talk: talkAbout) }
                 .fullScreenCover(isPresented: $picture) {
                     SharePicture(title: "Share today’s picture", namesKey: "day.names", dismissTitle: "Not now", close: { picture = false }) {
                         GoalsPicture(date: .now, tasks: doneToday, names: $0)
                     }
                     .foregroundStyle(Theme.ink).tint(Theme.ink).font(.stint())
+                }
+                .sheet(isPresented: $week) {
+                    WeekSheet().foregroundStyle(Theme.ink).tint(Theme.ink).font(.stint()).presentationBackground(Theme.paper)
                 }
                 .sheet(isPresented: $settings) {
                     SettingsSheet().foregroundStyle(Theme.ink).tint(Theme.ink).font(.stint()).presentationBackground(Theme.paper)
@@ -70,6 +74,21 @@ struct RootView: View {
     private var doneToday: [TaskItem] {
         ((try? ctx.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { $0.doneAt != nil && $0.deletedAt == nil }))) ?? [])
             .filter { Calendar.current.isDateInToday($0.doneAt!) }.sorted { $0.doneAt! < $1.doneAt! }
+    }
+}
+
+/// This week's time by group (decision 51), from Week in the day's header.
+struct WeekSheet: View {
+    @Environment(PhoneSync.self) private var sync
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack { Spacer(); Button("Close") { dismiss() }.buttonStyle(WordStyle()) }
+                .padding(.horizontal, 16).padding(.top, 8).dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            TimelineView(.everyMinute) { tl in
+                ScrollView { WeekTotals(rows: sync.weekTotals(now: tl.date), now: tl.date).padding(16) }
+            }
+        }
     }
 }
 
