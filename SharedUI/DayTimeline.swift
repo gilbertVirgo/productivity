@@ -181,6 +181,7 @@ struct DayScreen<Strip: View>: View {
     @State private var showAll = false
     @State private var openList = false
     @State private var notPlannedFrame: CGRect = .zero
+    @State private var incoming: Incoming?
     @State private var failed = false
     @State private var fresh: String?
     @State private var holding = false
@@ -255,7 +256,7 @@ struct DayScreen<Strip: View>: View {
                     DayTimeline(model: model, running: run, day: shown, now: today ? now : nil, scale: scale, name: name,
                                 selection: $selection, squeeze: $squeeze, resize: resize, earlier: earlier, addBlock: addBlock,
                                 plan: { source.plan($0, at: $1, minutes: $2) }, addPlanned: addPlanned, dayEnds: talking, popover: macPopover,
-                                notPlanned: notPlannedFrame, hold: $holding)
+                                notPlanned: notPlannedFrame, hold: $holding, incoming: $incoming)
                         .padding(.horizontal, pad).padding(.vertical, 12)
                     if model.hidden > 0 {
                         HStack(spacing: 4) {
@@ -315,7 +316,7 @@ struct DayScreen<Strip: View>: View {
             .buttonStyle(.plain).overlay(alignment: .top) { Theme.line.frame(height: 1) }
             .accessibilityLabel("Not planned, \(open.count) tasks").accessibilityHint(openList ? "Hides them" : "Shows them")
             if openList {
-                ScrollView { VStack(spacing: 0) { ForEach(open) { NotPlannedRow(task: $0, source: source) } } }.frame(maxHeight: 220)
+                ScrollView { VStack(spacing: 0) { ForEach(open) { NotPlannedRow(task: $0, source: source, incoming: $incoming) } } }.frame(maxHeight: 220)
             }
             SpeakKey(height: 56, action: openSpeak).padding(.vertical, 8)
         }
@@ -484,6 +485,9 @@ struct DayTimeline: View {
     var notPlanned: CGRect = .zero
     /// The phone: a press has lifted something, so the screen stops scrolling under the finger.
     var hold: Binding<Bool> = .constant(false)
+    /// The Mac: a Not planned task dragged onto the day. It slides in the column as a block and lands where let go.
+    var incoming: Binding<Incoming?> = .constant(nil)
+    @State private var column: CGRect = .zero
     /// The phone: the press and hold under way, on a bar or block (its id) or on empty time (""), and where it began.
     @State private var press: Press?
     private struct Press: Equatable { var id: String, from: CGPoint }
@@ -491,8 +495,12 @@ struct DayTimeline: View {
     /// The phone: what a long press lifted, like Calendar's: its handles show and it can be dragged. Tapping elsewhere sets it down.
     @State private var lifted: Lifted?
     private enum Lifted: Equatable { case bar(task: UUID?, at: Date), id(String) }
-    /// Edges, moves and new blocks land on the quarter hour (or on a neighbour's edge).
+    /// Edges, moves and new blocks land on the step (or on a neighbour's edge): 5 minutes on the Mac, the quarter hour on the phone.
+    #if os(macOS)
+    private static let step: TimeInterval = 300
+    #else
     private static let step: TimeInterval = 900
+    #endif
     @State private var phantom: DateInterval?
     @State private var resizing: Resizing?
     @State private var unfolded = false
@@ -554,6 +562,7 @@ struct DayTimeline: View {
                 }
                 if dayEnds, let e = model.dayEnd { dayEnd(e) }
                 if let phantom { phantomBox(phantom) }
+                if let i = incoming.wrappedValue, let g = ghost(i) { ghostBox(i, g) }
                 if let now { Theme.ink.frame(height: 2).padding(.leading, -8).offset(y: y(now) - 1).allowsHitTesting(false) }
                 // What the screen scrolls to: now, or a past day's first bar.
                 Color.clear.frame(width: 1, height: 1).id(Self.anchor).position(x: 0, y: y(now ?? model.bars.first?.start ?? r.start)).allowsHitTesting(false)
@@ -562,6 +571,7 @@ struct DayTimeline: View {
             // Only some hours shown: blocks reaching past them (a lunch break before) would draw over the panel's header and Speak.
             .modifier(Apply { if around == nil { $0 } else { $0.mask { Rectangle().padding(.leading, -8) } } })
             .coordinateSpace(name: "timeline")
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { column = $0 }
             .dropDestination(for: String.self) { ids, at in
                 // A block or a Not planned task, its middle where it was let go, never before now.
                 guard interactive, let id = ids.first, let from = planFrom else { return false }
@@ -574,6 +584,11 @@ struct DayTimeline: View {
         }
         .onChange(of: drag?.bars) { squeeze = drag.flatMap(words) }
         .onChange(of: press) { hold.wrappedValue = press != nil }
+        .onChange(of: incoming.wrappedValue) { _, i in
+            guard let i, i.ended else { return }
+            if let g = ghost(i) { plan(i.id, g.start, nil) }
+            incoming.wrappedValue = nil
+        }
     }
 
     private func earlier(_ fold: Date) -> some View {
@@ -958,6 +973,24 @@ struct DayTimeline: View {
         if let from = planFrom, p.start >= from { addPlanned(p) } else { addBlock(p, model.bars.map(\.span)) }
     }
 
+    /// Where a dragged Not planned task would land: its top under the pointer's step, never before now. Off the column, nowhere.
+    private func ghost(_ i: Incoming) -> DateInterval? {
+        guard interactive, let from = planFrom, column.contains(i.at), notPlanned == .zero || i.at.y < notPlanned.minY else { return nil }
+        let s = max(from, Timeline.snap(time(i.at.y - column.minY), to: [], reach: 0, step: Self.step))
+        return DateInterval(start: s, end: s + Double(i.minutes) * 60)
+    }
+
+    private func ghostBox(_ i: Incoming, _ g: DateInterval) -> some View {
+        let h = max(12, y(g.end) - y(g.start))
+        return HStack(alignment: .firstTextBaseline) {
+            Text(i.title).font(.stint(15, .semibold)).lineLimit(1); Spacer(minLength: 4); Text(clockText(g.start)).font(.stint(15))
+        }
+        .padding(.horizontal, 8).padding(.top, h < 30 ? 0 : 4)
+        .frame(maxWidth: .infinity, minHeight: h, maxHeight: h, alignment: h < 30 ? .leading : .topLeading)
+        .foregroundStyle(Theme.ink).background(Theme.paper).overlay(Rectangle().strokeBorder(Theme.ink, lineWidth: 2)).clipped()
+        .offset(y: y(g.start)).allowsHitTesting(false).accessibilityHidden(true).zIndex(2)
+    }
+
     private func popoverShown(_ on: Bool) -> Binding<Bool> {
         Binding(get: { popover != nil && on && drag == nil }, set: { if !$0, on { selection = nil } })
     }
@@ -1187,10 +1220,14 @@ struct WeekTotals: View {
     }
 }
 
+/// The Mac: a Not planned task being dragged, where the pointer is (global), and whether it was let go.
+struct Incoming: Equatable { var id: String, title: String, minutes: Int, at: CGPoint, ended: Bool }
+
 /// An open task under the day: tap starts it; its grip drags it onto the day.
 private struct NotPlannedRow: View {
     let task: TaskItem
     let source: TimelineSource
+    @Binding var incoming: Incoming?
     var body: some View {
         HStack(spacing: 0) {
             Canvas { ctx, size in
@@ -1201,12 +1238,26 @@ private struct NotPlannedRow: View {
                 }
             }
                 .frame(width: 44, height: 44).contentShape(Rectangle()).padding(.leading, -14)
-                .draggable("task:\(task.id.uuidString)") { Text(task.shownTitle).font(.stint(15, .semibold)).padding(8).background(Theme.paper) }
+                .modifier(Apply { grip($0) })
                 .accessibilityLabel("Drag onto the day")
                 .accessibilityAction(named: "Plan next") { source.planNext(task) }
             row
         }
         .overlay(alignment: .top) { Theme.line.frame(height: 1) }
+    }
+
+    /// The Mac: the task slides as a block in the day's column, not as a floating picture. The phone: a system drag.
+    @ViewBuilder private func grip<V: View>(_ v: V) -> some View {
+        #if os(macOS)
+        let at = { (p: CGPoint, ended: Bool) in
+            Incoming(id: "task:\(task.id.uuidString)", title: task.shownTitle, minutes: task.estimateMin ?? Planning.defaultMinutes, at: p, ended: ended)
+        }
+        v.gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+            .onChanged { incoming = at($0.location, false) }
+            .onEnded { incoming = at($0.location, true) })
+        #else
+        v.draggable("task:\(task.id.uuidString)") { Text(task.shownTitle).font(.stint(15, .semibold)).padding(8).background(Theme.paper) }
+        #endif
     }
 
     private var row: some View {
